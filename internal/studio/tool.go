@@ -1,0 +1,471 @@
+package studio
+
+import (
+	"build-studio/internal/process"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gogf/gf/v2/database/gdb"
+)
+
+var versionLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$`)
+
+func (s *Studio) toolConfiguration() (map[string]string, map[string][]ToolVersion, error) {
+	tx, err := s.db.Begin(context.Background())
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	defaults, err := tx.Model("toolchain").Fields("name,path").All()
+	if err != nil {
+		return nil, nil, err
+	}
+	paths := make(map[string]string, len(defaults))
+	for _, row := range defaults {
+		paths[row["name"].String()] = row["path"].String()
+	}
+	rows, err := tx.Model("tool_version").Fields("name,version,path,managed").OrderDesc("rowid").All()
+	if err != nil {
+		return nil, nil, err
+	}
+	versions := make(map[string][]ToolVersion)
+	for _, row := range rows {
+		name := row["name"].String()
+		version := ToolVersion{Version: row["version"].String(), Path: row["path"].String(), Managed: row["managed"].Bool()}
+		_, err := explicitTool(version.Path)
+		version.Available = err == nil
+		versions[name] = append(versions[name], version)
+	}
+	return paths, versions, nil
+}
+
+func (s *Studio) toolCatalog() ([]Tool, error) {
+	custom, err := listJSON[ToolDefinition](s.db.Model("custom_tool").OrderAsc("name"), "definition")
+	if err != nil {
+		return nil, err
+	}
+	result := append([]Tool{}, tools...)
+	for _, item := range custom {
+		tool := Tool{Name: item.Name, Label: item.Label, VersionArg: item.VersionArgs}
+		if i := slices.IndexFunc(result, func(entry Tool) bool { return entry.Name == item.Name }); i >= 0 {
+			result[i] = tool
+		} else {
+			result = append(result, tool)
+		}
+	}
+	return result, nil
+}
+
+func (s *Studio) findTool(name string) (Tool, error) {
+	custom, err := readJSON[ToolDefinition](s.db.Model("custom_tool").Where("name", name), "definition")
+	if err == errRecordMissing {
+		return findTool(name)
+	}
+	return Tool{Name: custom.Name, Label: custom.Label, VersionArg: custom.VersionArgs}, err
+}
+
+var toolNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+func (s *Studio) AddTool(item ToolDefinition) error {
+	item.Name = strings.ToLower(strings.TrimSpace(item.Name))
+	item.Label = strings.TrimSpace(item.Label)
+	if !toolNamePattern.MatchString(item.Name) || item.Label == "" || len(item.Label) > 100 {
+		return fmt.Errorf("请输入有效的工具标识和显示名称")
+	}
+	if _, err := findTool(item.Name); err == nil {
+		return fmt.Errorf("工具 %s 已存在", item.Name)
+	}
+	path, err := explicitTool(strings.TrimSpace(item.Path))
+	if err != nil {
+		return err
+	}
+	item.Path = ""
+	if len(item.VersionArgs) == 0 {
+		item.VersionArgs = []string{"--version"}
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	err = s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
+		if _, err := tx.Model("custom_tool").Insert(gdb.Map{"name": item.Name, "definition": string(data)}); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+				return fmt.Errorf("工具 %s 已存在", item.Name)
+			}
+			return err
+		}
+		return setToolPath(tx, item.Name, path)
+	})
+	if err == nil {
+		s.changed()
+	}
+	return err
+}
+
+func (s *Studio) Tools() ([]Tool, error) {
+	catalog, err := s.toolCatalog()
+	if err != nil {
+		return nil, err
+	}
+	paths, versions, err := s.toolConfiguration()
+	if err != nil {
+		return nil, err
+	}
+	for i, item := range catalog {
+		catalog[i] = configuredTool(item, paths, versions[item.Name])
+	}
+	return catalog, nil
+}
+
+func configuredTool(item Tool, paths map[string]string, versions []ToolVersion) Tool {
+	item.Configured = paths[item.Name]
+	item.Path, _ = resolveTool(item.Name, "", nil, paths)
+	item.Presets = presetVersions(item.Name)
+	item.Versions = append([]ToolVersion{}, versions...)
+	for _, version := range versions {
+		if version.Path == item.Configured {
+			item.DefaultVersion = version.Version
+			break
+		}
+	}
+	return item
+}
+
+func setToolPath(db modeler, name, path string) error {
+	_, err := db.Model("toolchain").OnConflict("name").Save(gdb.Map{"name": name, "path": path})
+	return err
+}
+
+func (s *Studio) SetTool(name, path string) error {
+	if _, err := s.findTool(name); err != nil {
+		return err
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		_, err := s.db.Model("toolchain").Where("name", name).Delete()
+		return err
+	}
+	resolved, err := explicitTool(path)
+	if err != nil {
+		return err
+	}
+	return setToolPath(s.db, name, resolved)
+}
+
+func (s *Studio) AddToolVersion(name, version, path string) error {
+	if _, err := s.findTool(name); err != nil {
+		return err
+	}
+	version = strings.TrimSpace(version)
+	if !versionLabel.MatchString(version) {
+		return fmt.Errorf("请输入版本号，例如 1.2.3，最多 64 个字母、数字或版本符号")
+	}
+	path, err := explicitTool(strings.TrimSpace(path))
+	if err != nil {
+		return err
+	}
+	return s.saveToolVersion(name, version, path, false)
+}
+
+func (s *Studio) SetToolVersion(name, version string) error {
+	if _, err := s.findTool(name); err != nil {
+		return err
+	}
+	return s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
+		path, err := tx.Model("tool_version").Where("name", name).Where("version", version).Value("path")
+		if err != nil {
+			return err
+		}
+		if path.IsNil() {
+			return fmt.Errorf("%s %s 尚未配置", name, version)
+		}
+		if _, err := explicitTool(path.String()); err != nil {
+			return err
+		}
+		return setToolPath(tx, name, path.String())
+	})
+}
+
+func (s *Studio) saveToolVersion(name, version, path string, managed bool) error {
+	return s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
+		row, err := tx.Model("tool_version").Where("name", name).Where("version", version).One()
+		if err != nil {
+			return err
+		}
+		var previous string
+		if !row.IsEmpty() {
+			previous = row["path"].String()
+			if managed != row["managed"].Bool() {
+				return fmt.Errorf("%s %s 已通过另一种方式配置", name, version)
+			}
+			if managed {
+				if _, err := explicitTool(previous); err == nil {
+					return fmt.Errorf("%s %s 已安装", name, version)
+				}
+			}
+		}
+		conflicting, err := tx.Model("tool_version").Where("name", name).Where("path", path).WhereNot("version", version).Value("version")
+		if err != nil {
+			return err
+		}
+		if !conflicting.IsNil() {
+			return fmt.Errorf("该路径已登记为版本 %s", conflicting.String())
+		}
+		if _, err := tx.Model("tool_version").OnConflict("name,version").Save(gdb.Map{
+			"name": name, "version": version, "path": path, "managed": managed,
+		}); err != nil {
+			return err
+		}
+		current, err := tx.Model("toolchain").Where("name", name).Value("path")
+		if err != nil {
+			return err
+		}
+		if current.IsNil() || current.String() == previous {
+			return setToolPath(tx, name, path)
+		}
+		return nil
+	})
+}
+
+func (s *Studio) CheckTool(ctx context.Context, name string) (Tool, error) {
+	item, err := s.findTool(name)
+	if err != nil {
+		return item, err
+	}
+	paths, versions, err := s.toolConfiguration()
+	if err != nil {
+		return item, err
+	}
+	item = configuredTool(item, paths, versions[name])
+	item.Path, err = resolveTool(item.Name, "", nil, paths)
+	if err != nil {
+		return item, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	var output bytes.Buffer
+	env, err := toolEnvironment(name, "", nil, paths, versions)
+	if err != nil {
+		return item, err
+	}
+	err = process.Run(ctx, item.Path, s.root, item.VersionArg, environmentPairs(env), &output, &output)
+	if err != nil {
+		return item, fmt.Errorf("版本检测失败: %w", err)
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(output.String()), "\n")
+	item.Version = strings.TrimSpace(first)
+	return item, nil
+}
+
+func findTool(name string) (Tool, error) {
+	for _, item := range tools {
+		if item.Name == name {
+			return item, nil
+		}
+	}
+	return Tool{}, fmt.Errorf("未知工具 %s", name)
+}
+
+func resolveTool(name, dir string, overrides, defaults map[string]string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("请选择或创建一条有效的流水线")
+	}
+	if path := overrides[name]; path != "" {
+		return explicitTool(path)
+	}
+	if filepath.IsAbs(name) {
+		return explicitTool(name)
+	}
+	if dir != "" {
+		var wrapper string
+		switch name {
+		case "mvn":
+			wrapper = "mvnw"
+		case "gradle":
+			wrapper = "gradlew"
+		}
+		if wrapper != "" {
+			if runtime.GOOS == "windows" {
+				wrapper += ".cmd"
+				if name == "gradle" {
+					wrapper = "gradlew.bat"
+				}
+			}
+			candidate := filepath.Join(dir, wrapper)
+			if _, err := os.Lstat(candidate); err == nil {
+				return explicitTool(candidate)
+			}
+		}
+	}
+	if path := defaults[name]; path != "" {
+		return explicitTool(path)
+	}
+	if name == "npm" || name == "npx" {
+		if node := selectedPath("node", overrides, defaults); node != "" {
+			if path, err := explicitTool(filepath.Join(filepath.Dir(node), name)); err == nil {
+				return path, nil
+			}
+		}
+	}
+	if name == "java" && os.Getenv("JAVA_HOME") != "" {
+		if path, err := exec.LookPath(filepath.Join(os.Getenv("JAVA_HOME"), "bin", "java")); err == nil {
+			return path, nil
+		}
+	}
+	if name == "bash" && runtime.GOOS == "windows" {
+		return windowsBash(overrides, defaults)
+	}
+	if path, err := exec.LookPath(name); err == nil && filepath.IsAbs(path) {
+		return path, nil
+	}
+	if name == "python" {
+		if path, err := exec.LookPath("python3"); err == nil && filepath.IsAbs(path) {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("未找到 %s，请检查项目或工具链配置", name)
+}
+
+func windowsBash(overrides, defaults map[string]string) (string, error) {
+	if path, err := exec.LookPath("bash"); err == nil && filepath.IsAbs(path) {
+		dir := filepath.Dir(path)
+		windows := os.Getenv("SystemRoot")
+		if !strings.EqualFold(dir, filepath.Join(windows, "System32")) && !strings.EqualFold(dir, filepath.Join(windows, "SysWOW64")) {
+			return path, nil
+		}
+	}
+	git, err := resolveTool("git", "", overrides, defaults)
+	if err == nil {
+		root := filepath.Dir(filepath.Dir(git))
+		if strings.HasPrefix(strings.ToLower(filepath.Base(root)), "mingw") {
+			root = filepath.Dir(root)
+		}
+		if path, err := explicitTool(filepath.Join(root, "bin", "bash.exe")); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("未找到 Bash，请安装 Git Bash 或在工具链中指定 Bash 路径")
+}
+
+func explicitTool(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("工具必须使用绝对路径: %s", path)
+	}
+	if resolved, err := exec.LookPath(filepath.Clean(path)); err == nil {
+		return resolved, nil
+	}
+	return "", fmt.Errorf("工具路径不可执行: %s", path)
+}
+
+func selectedPath(name string, overrides, defaults map[string]string) string {
+	if path := overrides[name]; path != "" {
+		return path
+	}
+	return defaults[name]
+}
+
+func toolVersionAtPath(versions []ToolVersion, path string) string {
+	for _, version := range versions {
+		if pathKey(version.Path) == pathKey(path) {
+			return version.Version
+		}
+	}
+	return ""
+}
+
+func availableToolVersion(versions []ToolVersion, name, version string) (ToolVersion, error) {
+	index := slices.IndexFunc(versions, func(item ToolVersion) bool { return item.Version == version && item.Available })
+	if index < 0 {
+		return ToolVersion{}, fmt.Errorf("%s %s 不可用，请在工具链中安装或登记该版本", name, version)
+	}
+	return versions[index], nil
+}
+
+func toolEnvironment(name, pinnedPath string, overrides, defaults map[string]string, versions map[string][]ToolVersion) (map[string]string, error) {
+	env := make(map[string]string)
+	var dirs []string
+	seen := make(map[string]bool)
+	addDir := func(path string) {
+		dir := filepath.Dir(path)
+		if key := pathKey(dir); !seen[key] {
+			seen[key] = true
+			dirs = append(dirs, dir)
+		}
+	}
+	if pinnedPath != "" {
+		addDir(pinnedPath)
+	}
+	// Explicit project choices take priority over global defaults in child processes.
+	for _, paths := range []map[string]string{overrides, defaults} {
+		for _, key := range slices.Sorted(maps.Keys(paths)) {
+			path := paths[key]
+			if path == "" || path != selectedPath(key, overrides, defaults) {
+				continue
+			}
+			if resolved, err := explicitTool(path); err == nil {
+				addDir(resolved)
+			}
+		}
+	}
+	if len(dirs) > 0 {
+		if system := os.Getenv("PATH"); system != "" {
+			dirs = append(dirs, system)
+		}
+		env["PATH"] = strings.Join(dirs, string(os.PathListSeparator))
+	}
+	if toolVersionAtPath(versions["go"], selectedPath("go", overrides, defaults)) != "" {
+		env["GOTOOLCHAIN"] = "local"
+		env["GOROOT"] = ""
+	}
+	if name == "mvn" || name == "gradle" || toolVersionAtPath(versions["java"], selectedPath("java", overrides, defaults)) != "" {
+		javaHome, err := configuredJavaHome(overrides, defaults)
+		if err != nil {
+			return nil, err
+		}
+		if javaHome != "" {
+			env["JAVA_HOME"] = javaHome
+		}
+	}
+	if len(env) == 0 {
+		return nil, nil
+	}
+	return env, nil
+}
+
+func environmentPairs(values map[string]string) []string {
+	env := make([]string, 0, len(values))
+	for key, value := range values {
+		env = append(env, key+"="+value)
+	}
+	return env
+}
+
+func configuredJavaHome(overrides, defaults map[string]string) (string, error) {
+	path := selectedPath("java", overrides, defaults)
+	if path == "" {
+		return "", nil
+	}
+	path, err := explicitTool(path)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	dir := filepath.Dir(path)
+	if !strings.EqualFold(filepath.Base(dir), "bin") {
+		return "", fmt.Errorf("配置的 Java 可执行文件必须位于 JDK 的 bin 目录")
+	}
+	return filepath.Dir(dir), nil
+}

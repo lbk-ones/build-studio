@@ -1,0 +1,311 @@
+package studio
+
+import (
+	"build-studio/internal/process"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/gogf/gf/v2/database/gdb"
+)
+
+var scpGit = regexp.MustCompile(`^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+:[^\s]+$`)
+
+func (s *Studio) Projects() ([]Project, error) {
+	return listJSON[Project](s.db.Model("project").Order("json_extract(definition, '$.name') COLLATE NOCASE"), "definition")
+}
+
+func (s *Studio) project(projectID string) (Project, error) {
+	return readJSON[Project](s.db.Model("project").Where("id", projectID), "definition")
+}
+
+func (s *Studio) Import(ctx context.Context, request ImportRequest) (Project, error) {
+	p := Project{ID: id(), Name: strings.TrimSpace(request.Name), Source: request.Source}
+	value := strings.TrimSpace(request.Value)
+	if value == "" {
+		return p, fmt.Errorf("请选择项目目录或输入 Git 仓库地址")
+	}
+	dir := value
+	if p.Source == "git" {
+		if !validGit(value) {
+			return p, fmt.Errorf("请输入 HTTPS 或 SSH 仓库地址")
+		}
+		if p.Name == "" {
+			p.Name = strings.TrimSuffix(path.Base(strings.TrimRight(value, "/")), ".git")
+			if scpGit.MatchString(value) {
+				_, gitPath, _ := strings.Cut(value, ":")
+				p.Name = strings.TrimSuffix(path.Base(gitPath), ".git")
+			}
+		}
+		if err := validateName(p.Name); err != nil {
+			return p, err
+		}
+		git, err := exec.LookPath("git")
+		if err != nil {
+			return p, fmt.Errorf("未找到 Git，请在系统 PATH 中配置 Git")
+		}
+		workspaces := filepath.Join(s.root, "workspaces")
+		if err := os.MkdirAll(workspaces, 0700); err != nil {
+			return p, err
+		}
+		dir = filepath.Join(workspaces, p.ID)
+		imported := false
+		defer func() {
+			if !imported {
+				_ = os.RemoveAll(dir)
+			}
+		}()
+		cloneCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		var args []string
+		env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"}
+		if request.CredentialID != "" {
+			repo, err := url.Parse(value)
+			if err != nil || repo.Scheme != "https" {
+				return p, fmt.Errorf("Git 仓库凭证用于 HTTPS 克隆")
+			}
+			credential, secret, err := s.credentialSecret(request.CredentialID, "")
+			if err != nil {
+				return p, err
+			}
+			_, repoHost, repoErr := endpoint(repo.Host, "443")
+			_, credentialHost, credentialErr := endpoint(credential.Host, "443")
+			if repoErr != nil || credentialErr != nil || credential.Kind != "git" || repoHost != credentialHost {
+				return p, fmt.Errorf("Git 仓库地址与所选凭证的类型或主机不匹配")
+			}
+			args = []string{"-c", "credential.helper=", "-c", "http.followRedirects=false"}
+			env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://"+repo.Host+"/.extraHeader",
+				"GIT_CONFIG_VALUE_0=Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte(credential.Username+":"+secret.Secret)),
+				"GIT_TRACE=0", "GIT_TRACE_CURL=0", "GIT_CURL_VERBOSE=0", "GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0")
+		}
+		var output bytes.Buffer
+		err = process.Run(cloneCtx, git, workspaces, append(args, "clone", "--", value, dir), env, &output, &output)
+		if err != nil {
+			if request.CredentialID != "" {
+				return p, fmt.Errorf("克隆失败，请检查仓库地址、凭证权限和网络连接: %w", err)
+			}
+			return p, fmt.Errorf("克隆失败: %s", strings.TrimSpace(output.String())+" "+err.Error())
+		}
+		p, err = s.addProject(ctx, p, dir)
+		imported = err == nil
+		return p, err
+	}
+	if p.Source != "local" {
+		return p, fmt.Errorf("未知项目来源")
+	}
+	return s.addProject(ctx, p, dir)
+}
+
+func validGit(value string) bool {
+	if scpGit.MatchString(value) {
+		return true
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || u.Path == "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); hasPassword || u.Scheme == "https" {
+			return false
+		}
+	}
+	return u.Scheme == "https" || u.Scheme == "ssh"
+}
+
+func (s *Studio) addProject(ctx context.Context, p Project, dir string) (Project, error) {
+	root, err := canonicalDir(dir)
+	if err != nil {
+		return p, err
+	}
+	p.Path, p.WorkDir = root, "."
+	if p.Name == "" {
+		p.Name = filepath.Base(root)
+	}
+	if err := validateName(p.Name); err != nil {
+		return p, err
+	}
+	p.Kind = detectKind(root)
+	p.PipelineID = p.Kind
+	for _, template := range templates {
+		if template.ID == p.PipelineID {
+			break
+		}
+		if template.ID == "custom" {
+			p.PipelineID = "custom"
+		}
+	}
+	refreshGit(ctx, &p)
+	data, err := json.Marshal(p)
+	if err != nil {
+		return p, err
+	}
+	if _, err := s.db.Model("project").Ctx(ctx).Insert(gdb.Map{"id": p.ID, "path_key": pathKey(root), "definition": string(data)}); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed: project.path_key") {
+			return p, fmt.Errorf("这个目录已经导入")
+		}
+		return p, err
+	}
+	s.changed()
+	return p, nil
+}
+
+func (s *Studio) SaveProject(p Project) (Project, error) {
+	tx, err := s.db.Begin(context.Background())
+	if err != nil {
+		return p, err
+	}
+	defer tx.Rollback()
+	existing, err := readJSON[Project](tx.Model("project").Where("id", p.ID), "definition")
+	if err != nil {
+		return p, err
+	}
+	p.Name, p.Group = strings.TrimSpace(p.Name), strings.TrimSpace(p.Group)
+	if err := validateName(p.Name); err != nil {
+		return p, err
+	}
+	p.Path, p.Source = existing.Path, existing.Source
+	p.Remote, p.Branch, p.Commit, p.Dirty = existing.Remote, existing.Branch, existing.Commit, existing.Dirty
+	dir, err := workDir(p)
+	if err != nil {
+		return p, err
+	}
+	if p.Kind == "" {
+		p.Kind = detectKind(dir)
+	}
+	if _, err := pipelineDefinition(tx, p.PipelineID); err != nil {
+		return p, err
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return p, err
+	}
+	if _, err := tx.Model("project").Where("id", p.ID).Update(gdb.Map{"definition": string(data)}); err != nil {
+		return p, err
+	}
+	if err := tx.Commit(); err != nil {
+		return p, err
+	}
+	s.changed()
+	return p, nil
+}
+
+func (s *Studio) DeleteProject(projectID string) error {
+	_, err := s.db.Model("project").Where("id", projectID).Delete()
+	if err == nil {
+		s.changed()
+	}
+	return err
+}
+
+func detectKind(dir string) string {
+	markers := []struct{ file, kind string }{
+		{"pom.xml", "maven"}, {"build.gradle", "gradle"}, {"build.gradle.kts", "gradle"},
+		{"go.mod", "go"}, {"pnpm-lock.yaml", "pnpm"}, {"package-lock.json", "npm"},
+		{"yarn.lock", "yarn"}, {"package.json", "npm"}, {"pubspec.yaml", "flutter"},
+		{"Cargo.toml", "cargo"}, {"*.csproj", "dotnet"}, {"CMakeLists.txt", "cmake"},
+		{"pyproject.toml", "python"}, {"Dockerfile", "docker"}, {"Makefile", "make"},
+	}
+	for _, marker := range markers {
+		files, _ := filepath.Glob(filepath.Join(dir, marker.file))
+		for _, file := range files {
+			if stat, err := os.Stat(file); err == nil && stat.Mode().IsRegular() {
+				return marker.kind
+			}
+		}
+	}
+	return "custom"
+}
+
+func refreshGit(ctx context.Context, p *Project) {
+	p.Commit, p.Branch, p.Remote, p.Dirty = "", "", "", false
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return
+	}
+	ctx, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	call := func(args ...string) string {
+		var out bytes.Buffer
+		if process.Run(ctx, git, p.Path, args, []string{"GIT_OPTIONAL_LOCKS=0"}, &out, nil) != nil {
+			return ""
+		}
+		return strings.TrimSpace(out.String())
+	}
+	if call("rev-parse", "--is-inside-work-tree") != "true" {
+		return
+	}
+	p.Commit = call("rev-parse", "HEAD")
+	p.Branch = call("branch", "--show-current")
+	p.Dirty = call("-c", "core.fsmonitor=false", "status", "--porcelain") != ""
+	remote := call("remote", "get-url", "origin")
+	if parsed, err := url.Parse(remote); err == nil && parsed.Hostname() != "" {
+		if parsed.Scheme != "ssh" {
+			parsed.User = nil
+		} else if parsed.User != nil {
+			parsed.User = url.User(parsed.User.Username())
+		}
+		parsed.RawQuery, parsed.Fragment = "", ""
+		p.Remote = parsed.String()
+	} else if scpGit.MatchString(remote) {
+		p.Remote = remote
+	}
+}
+
+func canonicalDir(value string) (string, error) {
+	dir, err := filepath.Abs(value)
+	if err == nil {
+		dir, err = filepath.EvalSymlinks(dir)
+	}
+	if err != nil {
+		return "", fmt.Errorf("目录不可用: %w", err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("目录不可用: %s", dir)
+	}
+	return dir, nil
+}
+
+func pathKey(p string) string {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+func workDir(p Project) (string, error) {
+	if p.WorkDir == "" {
+		p.WorkDir = "."
+	}
+	if !filepath.IsLocal(p.WorkDir) {
+		return "", fmt.Errorf("工作目录必须位于项目内")
+	}
+	dir, err := canonicalDir(filepath.Join(p.Path, p.WorkDir))
+	if err != nil {
+		return "", err
+	}
+	relative, err := filepath.Rel(p.Path, dir)
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", fmt.Errorf("工作目录必须位于项目内")
+	}
+	return dir, nil
+}
+
+func validateName(value string) error {
+	if value == "" || value == "." || value == ".." || len(value) > 150 ||
+		strings.Trim(value, ". ") != value || strings.ContainsAny(value, "/\\:*?\"<>|\r\n\x00") {
+		return fmt.Errorf("请输入有效名称（最多 150 字节，不含文件路径字符）")
+	}
+	return nil
+}

@@ -1,0 +1,101 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { CircleAlert, Play, RefreshCw } from 'lucide-vue-next'
+import Modal from './Modal.vue'
+import { api, errorText, pairText, parsePairs, useStudio, type Pipeline, type Plan } from '../studio'
+
+const store = useStudio()
+const router = useRouter()
+const plan = ref<Plan>()
+const pipelines = ref<Pipeline[]>([])
+const chosen = ref('')
+const parameters = ref('')
+const needsPreview = ref(false)
+const busy = ref(false)
+const problem = ref('')
+const historical = Boolean(store.runRequest?.rerunId)
+
+function close() { store.runRequest = undefined }
+
+async function preview(loadDefaults = false) {
+  if (!store.runRequest) return
+  busy.value = true
+  problem.value = ''
+  try {
+    const params = loadDefaults ? {} : parsePairs(parameters.value)
+    plan.value = await api.Preview({ ...store.runRequest, pipelineId: chosen.value, params })
+    parameters.value = pairText(plan.value.params)
+    needsPreview.value = false
+  } catch (reason) {
+    problem.value = errorText(reason)
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(() => {
+  void preview(true)
+  if (!historical) void api.Pipelines().then(all => { pipelines.value = all ?? [] }).catch(reason => { problem.value = errorText(reason) })
+})
+
+async function start() {
+  if (!plan.value || !store.runRequest || needsPreview.value) return
+  busy.value = true
+  problem.value = ''
+  try {
+    const run = await api.Start({ ...store.runRequest, pipelineId: chosen.value, params: parsePairs(parameters.value), approval: plan.value.approval })
+    close()
+    await router.push('/executions/' + run.id)
+    void store.refresh()
+    store.tell('构建已加入执行队列')
+  } catch (reason) {
+    problem.value = errorText(reason)
+    needsPreview.value = true
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <Modal :title="historical ? '使用历史配置重跑' : '预览并执行构建'" wide :busy="busy" @close="close">
+    <div v-if="busy && !plan" class="empty-state compact">正在解析流水线…</div>
+    <el-form v-if="plan" :disabled="busy" label-position="top" class="form-stack" @submit.prevent>
+      <div class="build-preview-head"><strong>{{ plan.project.name }}</strong><el-tag>{{ plan.pipeline.name }} · v{{ plan.pipeline.version }}</el-tag></div>
+      <el-form-item v-if="!historical" label="流水线">
+        <el-select v-model="chosen" @change="preview(true)">
+          <el-option value="" label="项目默认流水线" />
+          <el-option v-for="p in pipelines" :key="p.id" :value="p.id" :label="p.name" />
+        </el-select>
+      </el-form-item>
+      <div class="preview-location"><strong>工作目录</strong><code>{{ plan.dir }}</code></div>
+      <el-form-item label="运行参数">
+        <el-input v-model="parameters" type="textarea" :rows="2" placeholder="名称=值，每行一项" @input="needsPreview = true" />
+      </el-form-item>
+      <div class="info-line"><CircleAlert :size="17" /><span>{{ historical ? '本次重跑使用历史流水线配置与当前工作目录内容。' : '确认后将在本机执行以下步骤，构建可能写入项目目录。' }}<template v-if="plan.project.dirty"> 当前 Git 工作树存在未提交修改。</template></span></div>
+      <ol class="preview-steps">
+        <li v-for="(step, i) in plan.steps" :key="i">
+          <div class="preview-step-heading">
+            <strong>{{ step.stage }} / {{ step.name }}</strong>
+            <el-tag v-if="step.tool" size="small" type="info">{{ step.tool }}{{ step.toolVersion ? ' · ' + step.toolVersion : '' }}</el-tag>
+          </div>
+          <code v-if="step.path">{{ [step.path, ...(step.args ?? [])].map(value => JSON.stringify(value)).join(' ') }}</code>
+          <code v-else class="delivery-detail">{{ step.detail || step.pattern }}</code>
+          <details v-if="step.settings?.source === 'inline' && step.settings?.script" class="script-preview">
+            <summary>查看内联脚本</summary>
+            <code class="delivery-detail">{{ step.settings.script }}</code>
+          </details>
+          <small v-if="step.credentialName">凭证 · {{ step.credentialName }}</small>
+        </li>
+      </ol>
+      <ul v-if="plan.problems?.length" class="inline-error preview-problems"><li v-for="p in plan.problems" :key="p">{{ p }}</li></ul>
+    </el-form>
+    <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
+    <div class="dialog-actions">
+      <el-button :disabled="busy" @click="close">返回</el-button>
+      <el-button v-if="needsPreview || problem" :disabled="busy" @click="preview()"><RefreshCw :size="15" />重新预览</el-button>
+      <el-button type="primary" :disabled="busy || needsPreview || !plan || !!plan.problems?.length" @click="start"><Play :size="15" />确认执行</el-button>
+    </div>
+  </Modal>
+</template>

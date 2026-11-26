@@ -1,0 +1,153 @@
+package studio
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	_ "github.com/gogf/gf/contrib/drivers/sqlite/v2"
+	"github.com/gogf/gf/v2/database/gdb"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS project (
+	id TEXT PRIMARY KEY,
+	path_key TEXT NOT NULL UNIQUE,
+	definition TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pipeline (
+	id TEXT PRIMARY KEY,
+	version INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS pipeline_version (
+	id TEXT NOT NULL REFERENCES pipeline(id) ON DELETE CASCADE,
+	version INTEGER NOT NULL,
+	definition TEXT NOT NULL,
+	PRIMARY KEY (id, version)
+);
+CREATE TABLE IF NOT EXISTS execution (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	number INTEGER NOT NULL,
+	created_at TEXT NOT NULL,
+	status TEXT NOT NULL,
+	record TEXT NOT NULL,
+	snapshot TEXT NOT NULL,
+	UNIQUE (project_id, number)
+);
+CREATE INDEX IF NOT EXISTS execution_created_at ON execution(created_at DESC);
+CREATE TABLE IF NOT EXISTS artifact (
+	id TEXT PRIMARY KEY,
+	execution_id TEXT NOT NULL REFERENCES execution(id),
+	size INTEGER NOT NULL,
+	created_at TEXT NOT NULL,
+	record TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS toolchain (
+	name TEXT PRIMARY KEY,
+	path TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tool_version (
+	name TEXT NOT NULL,
+	version TEXT NOT NULL,
+	path TEXT NOT NULL,
+	managed INTEGER NOT NULL,
+	PRIMARY KEY (name, version),
+	UNIQUE (name, path)
+);
+CREATE TABLE IF NOT EXISTS custom_tool (
+	name TEXT PRIMARY KEY,
+	definition TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS credential (
+	id TEXT PRIMARY KEY,
+	metadata TEXT NOT NULL,
+	secret TEXT NOT NULL
+);
+PRAGMA user_version = 3;
+`
+
+func openStore(root string) (gdb.DB, error) {
+	ctx := context.Background()
+	dir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	path := filepath.ToSlash(filepath.Join(dir, "build-studio.db"))
+	if runtime.GOOS == "windows" && len(path) >= 2 && path[1] == ':' {
+		path = "/" + path
+	}
+	uri := url.URL{Scheme: "file", Path: path}
+	uri.RawQuery = "_pragma=busy_timeout%285000%29&_pragma=foreign_keys%281%29&_pragma=synchronous%28NORMAL%29"
+	db, err := gdb.New(gdb.ConfigNode{Type: "sqlite", Name: uri.String(), MaxOpenConnCount: 1, MaxIdleConnCount: 1})
+	if err != nil {
+		return nil, err
+	}
+	version, err := db.GetValue(ctx, "PRAGMA user_version")
+	if err != nil {
+		db.Close(ctx)
+		return nil, err
+	}
+	if version.Int() > 3 {
+		db.Close(ctx)
+		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
+	}
+	if _, err := db.Exec(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+		db.Close(ctx)
+		return nil, err
+	}
+	err = db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+		_, err := tx.Exec(schema)
+		return err
+	})
+	if err != nil {
+		db.Close(ctx)
+		return nil, err
+	}
+	return db, nil
+}
+
+type modeler interface {
+	Model(...any) *gdb.Model
+}
+
+var errRecordMissing = errors.New("记录不存在")
+
+func listJSON[T any](model *gdb.Model, field string) ([]T, error) {
+	rows, err := model.Fields(field).Array()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]T, 0, len(rows))
+	for _, value := range rows {
+		var item T
+		if err := json.Unmarshal(value.Bytes(), &item); err != nil {
+			return nil, err
+		}
+		result = append(result, item)
+	}
+	return result, nil
+}
+
+func readJSON[T any](model *gdb.Model, field string) (T, error) {
+	var item T
+	value, err := model.Value(field)
+	if err != nil {
+		return item, err
+	}
+	if value.IsNil() {
+		return item, errRecordMissing
+	}
+	err = json.Unmarshal(value.Bytes(), &item)
+	return item, err
+}
+
+func stamp() string {
+	return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
+}

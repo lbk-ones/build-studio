@@ -1,0 +1,127 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue'
+import type { FormInstance } from 'element-plus'
+import { KeyRound, Plus, Trash2 } from 'lucide-vue-next'
+import Modal from '../components/Modal.vue'
+import { api, credentialKinds, errorText, requiredField, useStudio, type Credential, type CredentialRequest } from '../studio'
+
+const store = useStudio()
+const items = ref<Credential[]>([])
+const draft = ref<CredentialRequest>()
+const removal = ref<Credential>()
+const form = ref<FormInstance>()
+const busy = ref(false)
+const problem = ref('')
+
+async function load() {
+  try {
+    items.value = await api.Credentials() ?? []
+  } catch (error) {
+    problem.value = errorText(error)
+  }
+}
+onMounted(load)
+
+function edit(id?: string) {
+  const item = items.value.find(entry => entry.id === id)
+  draft.value = { credential: item ? { ...item } : { id: '', name: '', kind: 'ssh', host: '', username: '', auth: 'password', hostKey: '', revision: '' }, secret: '', passphrase: '' }
+  problem.value = ''
+}
+
+async function save() {
+  if (!draft.value || busy.value) return
+  busy.value = true
+  problem.value = ''
+  try {
+    if (!await form.value?.validate().catch(() => false)) return
+    await api.SaveCredential(draft.value)
+    draft.value = undefined
+    await load()
+    store.tell('凭证已保存')
+  } catch (error) {
+    problem.value = errorText(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function remove() {
+  if (!removal.value || busy.value) return
+  busy.value = true
+  problem.value = ''
+  try {
+    await api.DeleteCredential(removal.value.id)
+    removal.value = undefined
+    await load()
+    store.tell('凭证已删除')
+  } catch (error) {
+    problem.value = errorText(error)
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="page">
+    <header class="page-heading">
+      <div><h1>凭证管理</h1><p>保存流水线和 Git 导入使用的连接凭证。</p></div>
+      <el-button type="primary" @click="edit()"><Plus :size="16" />新增凭证</el-button>
+    </header>
+    <div v-if="problem && !draft && !removal" class="inline-error" role="alert">{{ problem }}</div>
+    <section class="card">
+      <div v-if="!items.length" class="empty-state"><span class="empty-icon"><KeyRound :size="24" /></span><strong>暂无凭证</strong></div>
+      <el-table v-else :data="items" row-key="id" class="studio-table">
+        <el-table-column prop="name" label="名称" min-width="130" show-overflow-tooltip />
+        <el-table-column label="类型" min-width="124"><template #default="{ row }"><el-tag size="small">{{ credentialKinds[row.kind] }}</el-tag></template></el-table-column>
+        <el-table-column prop="host" label="主机" min-width="125" show-overflow-tooltip />
+        <el-table-column prop="username" label="用户名" min-width="100" show-overflow-tooltip />
+        <el-table-column label="操作" width="118">
+          <template #default="{ row }"><div class="row-actions">
+            <el-button text type="primary" @click="edit(row.id)">编辑</el-button>
+            <el-button class="icon-button" text type="danger" aria-label="删除凭证" title="删除凭证" @click="removal = items.find(item => item.id === row.id); problem = ''"><Trash2 :size="16" /></el-button>
+          </div></template>
+        </el-table-column>
+      </el-table>
+    </section>
+  </div>
+  <Modal v-if="draft" :title="draft.credential.id ? '编辑凭证' : '新增凭证'" :busy="busy" @close="draft = undefined; problem = ''">
+    <el-form id="credential-form" ref="form" :model="draft" :disabled="busy" label-position="top" class="form-stack" @submit.prevent="save">
+      <div class="form-grid">
+        <el-form-item label="名称" prop="credential.name" :rules="requiredField('名称')"><el-input v-model="draft.credential.name" /></el-form-item>
+        <el-form-item label="凭证类型"><el-select v-model="draft.credential.kind" :disabled="!!draft.credential.id">
+          <el-option v-for="(label, kind) in credentialKinds" :key="kind" :label="label" :value="kind" />
+        </el-select></el-form-item>
+      </div>
+      <div v-if="draft.credential.kind !== 'generic'" class="form-grid">
+        <el-form-item label="主机" prop="credential.host" :rules="requiredField('主机')"><el-input v-model="draft.credential.host" placeholder="主机名或主机名:端口" /></el-form-item>
+        <el-form-item label="用户名" prop="credential.username" :rules="requiredField('用户名')"><el-input v-model="draft.credential.username" /></el-form-item>
+      </div>
+      <template v-if="draft.credential.kind === 'ssh'">
+        <el-form-item label="认证方式"><el-select v-model="draft.credential.auth">
+          <el-option value="password" label="密码" /><el-option value="key" label="SSH 私钥" />
+        </el-select></el-form-item>
+        <el-form-item label="SSH 主机指纹">
+          <el-input v-model="draft.credential.hostKey" placeholder="SHA256:…" />
+          <small>留空时使用本机 known_hosts 验证服务器。</small>
+        </el-form-item>
+      </template>
+      <template v-if="draft.credential.kind === 'ssh' && draft.credential.auth === 'key'">
+        <el-form-item label="SSH 私钥" prop="secret" :rules="draft.credential.id ? undefined : requiredField('SSH 私钥')">
+          <el-input v-model="draft.secret" type="textarea" :rows="4" :placeholder="draft.credential.id ? '留空保留原私钥' : '粘贴 OpenSSH 或 PEM 私钥'" autocomplete="off" />
+        </el-form-item>
+        <el-form-item label="私钥口令"><el-input v-model="draft.passphrase" type="password" autocomplete="new-password" placeholder="填写新私钥时可选" /></el-form-item>
+      </template>
+      <el-form-item v-else label="密码或令牌" prop="secret" :rules="draft.credential.id ? undefined : requiredField('密码或令牌')">
+        <el-input v-model="draft.secret" type="password" autocomplete="new-password" :placeholder="draft.credential.id ? '留空保留原密码或令牌' : ''" />
+      </el-form-item>
+      <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
+    </el-form>
+    <template #footer><div class="row-actions dialog-footer-actions"><el-button :disabled="busy" @click="draft = undefined; problem = ''">取消</el-button><el-button type="primary" native-type="submit" form="credential-form" :loading="busy">保存凭证</el-button></div></template>
+  </Modal>
+  <Modal v-if="removal" title="删除凭证" :busy="busy" @close="removal = undefined; problem = ''">
+    <p>永久删除「{{ removal.name }}」？</p>
+    <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
+    <template #footer><div class="row-actions dialog-footer-actions"><el-button :disabled="busy" @click="removal = undefined; problem = ''">取消</el-button><el-button type="danger" :loading="busy" @click="remove">删除</el-button></div></template>
+  </Modal>
+</template>

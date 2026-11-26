@@ -1,0 +1,31 @@
+@forward 'element-plus/theme-chalk/src/mixins/config.scss' with ($namespace: 'ep');
+@forward 'element-plus/theme-chalk/src/common/var.scss' with (
+  $colors: (
+    'primary': ('base': #6252d9),
+    'success': ('base': #168360),
+    'warning': ('base': #a16a21),
+    'danger': ('base': #a8223b),
+    'info': ('base': #646d83),
+  ),
+  $border-radius: ('base': 7px),
+);
+
+@use 'element-plus/theme-chalk/src/base.scss';
+@use 'element-plus/theme-chalk/src/button.scss';
+@use 'element-plus/theme-chalk/src/checkbox.scss';
+@use 'element-plus/theme-chalk/src/dialog.scss';
+@use 'element-plus/theme-chalk/src/form.scss';
+@use 'element-plus/theme-chalk/src/form-item.scss';
+@use 'element-plus/theme-chalk/src/input.scss';
+@use 'element-plus/theme-chalk/src/input-number.scss';
+@use 'element-plus/theme-chalk/src/option.scss';
+@use 'element-plus/theme-chalk/src/overlay.scss';
+@use 'element-plus/theme-chalk/src/popper.scss';
+@use 'element-plus/theme-chalk/src/progress.scss';
+@use 'element-plus/theme-chalk/src/radio.scss';
+@use 'element-plus/theme-chalk/src/radio-group.scss';
+@use 'element-plus/theme-chalk/src/scrollbar.scss';
+@use 'element-plus/theme-chalk/src/select.scss';
+@use 'element-plus/theme-chalk/src/table.scss';
+@use 'element-plus/theme-chalk/src/tag.scss';
+@use 'element-plus/theme-chalk/src/tooltip.scss';
