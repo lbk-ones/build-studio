@@ -7,6 +7,7 @@ const settings = computed(() => props.step.settings ?? {})
 const credentialKind = computed(() => {
   switch (props.step.component) {
     case 'upload': return settings.value.protocol === 'sftp' ? 'ssh' : 'ftp'
+    case 's3-upload': return 's3'
     case 'ssh': return 'ssh'
     case 'notify': return settings.value.channel === 'email' ? 'smtp' : ''
     case 'docker-build': case 'docker-push': return 'registry'
@@ -36,8 +37,19 @@ function update(key: string, value: string) {
       <small>上传时保留文件相对于工作目录的路径。</small>
     </el-form-item>
   </div>
+  <div v-if="step.component === 's3-upload'" class="form-stack">
+    <el-form-item label="本地文件规则">
+      <el-input :model-value="settings.source" placeholder="例如 dist/**/*" @update:model-value="update('source', $event)" />
+      <small>使用相对于工作目录的 Glob。上传时保留匹配文件的相对路径。</small>
+    </el-form-item>
+    <div class="form-grid">
+      <el-form-item label="存储桶"><el-input :model-value="settings.bucket" placeholder="例如 build-releases" @update:model-value="update('bucket', $event)" /></el-form-item>
+      <el-form-item label="区域"><el-input :model-value="settings.region" placeholder="默认 us-east-1" @update:model-value="update('region', $event)" /></el-form-item>
+    </div>
+    <el-form-item label="对象键前缀"><el-input :model-value="settings.prefix" placeholder="可选，例如 releases/v1" @update:model-value="update('prefix', $event)" /></el-form-item>
+  </div>
   <el-form-item v-if="step.component === 'ssh'" label="远程命令">
-    <el-input :model-value="settings.script" type="textarea" :rows="3" placeholder="在目标服务器上运行的命令" @update:model-value="update('script', $event)" />
+    <el-input :model-value="settings.script" type="textarea" :autosize="{ minRows: 3, maxRows: 12 }" resize="none" placeholder="在目标服务器上运行的命令" @update:model-value="update('script', $event)" />
   </el-form-item>
   <div v-if="step.component === 'notify'" class="form-stack">
     <el-form-item label="通知方式"><el-select :model-value="settings.channel" @update:model-value="update('channel', $event)">
@@ -53,7 +65,7 @@ function update(key: string, value: string) {
       </div>
     </template>
     <el-form-item label="通知标题"><el-input :model-value="settings.title" @update:model-value="update('title', $event)" /></el-form-item>
-    <el-form-item label="通知正文"><el-input :model-value="settings.message" type="textarea" :rows="2" @update:model-value="update('message', $event)" /></el-form-item>
+    <el-form-item label="通知正文"><el-input :model-value="settings.message" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" resize="none" @update:model-value="update('message', $event)" /></el-form-item>
   </div>
   <el-form-item v-if="step.component === 'docker-build' || step.component === 'docker-push'" label="镜像名称">
     <el-input :model-value="settings.image" placeholder="例如 harbor.example.com/team/app:latest" @update:model-value="update('image', $event)" />
@@ -66,7 +78,7 @@ function update(key: string, value: string) {
     <el-select v-model="step.credentialId" filterable placeholder="选择凭证">
       <el-option v-if="credentialKind === 'registry'" value="" label="使用 Docker 默认认证" />
       <el-option v-if="step.credentialId && !matching.some(item => item.id === step.credentialId)" :value="step.credentialId" label="凭证不可用" disabled />
-      <el-option v-for="item in matching" :key="item.id" :label="item.name + ' · ' + item.host" :value="item.id" />
+      <el-option v-for="item in matching" :key="item.id" :label="item.host ? item.name + ' · ' + item.host : item.name" :value="item.id" />
     </el-select>
     <small v-if="!matching.length && credentialKind !== 'registry'">请先在「凭证管理」中新增对应凭证。</small>
   </el-form-item>

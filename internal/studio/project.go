@@ -42,7 +42,7 @@ func (s *Studio) Import(ctx context.Context, request ImportRequest) (Project, er
 	dir := value
 	if p.Source == "git" {
 		if !validGit(value) {
-			return p, fmt.Errorf("请输入 HTTPS 或 SSH 仓库地址")
+			return p, fmt.Errorf("请输入 HTTP、HTTPS 或 SSH 仓库地址")
 		}
 		if p.Name == "" {
 			p.Name = strings.TrimSuffix(path.Base(strings.TrimRight(value, "/")), ".git")
@@ -75,20 +75,24 @@ func (s *Studio) Import(ctx context.Context, request ImportRequest) (Project, er
 		env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"}
 		if request.CredentialID != "" {
 			repo, err := url.Parse(value)
-			if err != nil || repo.Scheme != "https" {
-				return p, fmt.Errorf("Git 仓库凭证用于 HTTPS 克隆")
+			if err != nil || (repo.Scheme != "http" && repo.Scheme != "https") {
+				return p, fmt.Errorf("Git 仓库凭证用于 HTTP 或 HTTPS 克隆")
 			}
 			credential, secret, err := s.credentialSecret(request.CredentialID, "")
 			if err != nil {
 				return p, err
 			}
-			_, repoHost, repoErr := endpoint(repo.Host, "443")
-			_, credentialHost, credentialErr := endpoint(credential.Host, "443")
-			if repoErr != nil || credentialErr != nil || credential.Kind != "git" || repoHost != credentialHost {
+			defaultPort := "443"
+			if repo.Scheme == "http" {
+				defaultPort = "80"
+			}
+			_, repoEndpoint, repoErr := endpoint(repo.Host, defaultPort)
+			_, credentialEndpoint, credentialErr := endpoint(credential.Host, defaultPort)
+			if repoErr != nil || credentialErr != nil || credential.Kind != "git" || repoEndpoint != credentialEndpoint {
 				return p, fmt.Errorf("Git 仓库地址与所选凭证的类型或主机不匹配")
 			}
 			args = []string{"-c", "credential.helper=", "-c", "http.followRedirects=false"}
-			env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.https://"+repo.Host+"/.extraHeader",
+			env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http."+repo.Scheme+"://"+repo.Host+"/.extraHeader",
 				"GIT_CONFIG_VALUE_0=Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte(credential.Username+":"+secret.Secret)),
 				"GIT_TRACE=0", "GIT_TRACE_CURL=0", "GIT_CURL_VERBOSE=0", "GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0")
 		}
@@ -119,11 +123,11 @@ func validGit(value string) bool {
 		return false
 	}
 	if u.User != nil {
-		if _, hasPassword := u.User.Password(); hasPassword || u.Scheme == "https" {
+		if _, hasPassword := u.User.Password(); hasPassword || u.Scheme != "ssh" {
 			return false
 		}
 	}
-	return u.Scheme == "https" || u.Scheme == "ssh"
+	return u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "ssh"
 }
 
 func (s *Studio) addProject(ctx context.Context, p Project, dir string) (Project, error) {
@@ -152,13 +156,17 @@ func (s *Studio) addProject(ctx context.Context, p Project, dir string) (Project
 		return p, err
 	}
 	if _, err := s.db.Model("project").Ctx(ctx).Insert(gdb.Map{"id": p.ID, "path_key": pathKey(root), "definition": string(data)}); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE constraint failed: project.path_key") {
-			return p, fmt.Errorf("这个目录已经导入")
-		}
-		return p, err
+		return p, projectWriteError(err)
 	}
 	s.changed()
 	return p, nil
+}
+
+func projectWriteError(err error) error {
+	if strings.Contains(err.Error(), "UNIQUE constraint failed: index 'project_path_name'") {
+		return fmt.Errorf("此目录下已有同名项目")
+	}
+	return err
 }
 
 func (s *Studio) SaveProject(p Project) (Project, error) {
@@ -197,7 +205,7 @@ func (s *Studio) SaveProject(p Project) (Project, error) {
 		return p, err
 	}
 	if _, err := tx.Model("project").Where("id", p.ID).Update(gdb.Map{"definition": string(data)}); err != nil {
-		return p, err
+		return p, projectWriteError(err)
 	}
 	if err := tx.Commit(); err != nil {
 		return p, err

@@ -1,10 +1,161 @@
 package studio
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestImportHTTPGitRepository(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("Git is required for HTTP import")
+	}
+	repo := t.TempDir()
+	const readme = "HTTP Git import\n"
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte(readme), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "--template=", "--initial-branch=main"},
+		{"-c", "core.autocrlf=false", "add", "--force", "README.md"},
+		{"-c", "user.name=Build Studio Test", "-c", "user.email=build-studio@example.invalid", "commit", "--no-gpg-sign", "-m", "Initial commit"},
+		{"update-server-info"},
+	} {
+		cmd := exec.CommandContext(t.Context(), git, args...)
+		cmd.Dir = repo
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", args[0], err, output)
+		}
+	}
+
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"anonymous", "authenticated"} {
+		t.Run(name, func(t *testing.T) {
+			const username, password = "test-user", "test-token"
+			prefix := "/" + name + ".git/"
+			files := http.StripPrefix(prefix, http.FileServer(http.Dir(filepath.Join(repo, ".git"))))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if name == "authenticated" {
+					user, pass, ok := r.BasicAuth()
+					if !ok || user != username || pass != password {
+						w.Header().Set("WWW-Authenticate", `Basic realm="test"`)
+						http.Error(w, "Authentication required", http.StatusUnauthorized)
+						return
+					}
+				}
+				files.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+
+			address := server.URL + strings.TrimSuffix(prefix, "/")
+			request := ImportRequest{Source: "git", Value: address}
+			if name == "authenticated" {
+				u, err := url.Parse(address)
+				if err != nil {
+					t.Fatal(err)
+				}
+				saveCredential := func(host string) string {
+					t.Helper()
+					credential, err := s.SaveCredential(CredentialRequest{
+						Credential: Credential{Name: "HTTP Git", Kind: "git", Host: host, Username: username},
+						Secret:     password,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return credential.ID
+				}
+				request.CredentialID = saveCredential(u.Hostname())
+				if _, err := s.Import(t.Context(), request); err == nil || !strings.Contains(err.Error(), "主机不匹配") {
+					t.Fatalf("want a credential port mismatch, got %v", err)
+				}
+				request.CredentialID = saveCredential(u.Host)
+			}
+
+			project, err := s.Import(t.Context(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if project.Name != name || project.Remote != address || project.Branch != "main" || project.Commit == "" {
+				t.Fatalf("unexpected imported project: %+v", project)
+			}
+			if _, err := os.Stat(filepath.Join(project.Path, "README.md")); err != nil {
+				t.Fatal(err)
+			}
+			if name == "anonymous" {
+				request.Name = "Second project"
+				second, err := s.Import(t.Context(), request)
+				if err != nil || second.Name != request.Name || second.Remote != address || second.Path == project.Path {
+					t.Fatalf("want a separate checkout for the same remote, got %+v (%v)", second, err)
+				}
+			}
+		})
+	}
+}
+
+func TestValidGitRejectsHTTPUserInfo(t *testing.T) {
+	for _, address := range []string{
+		"http://user@git.example.com/project.git",
+		"http://user:password@git.example.com/project.git",
+	} {
+		if validGit(address) {
+			t.Errorf("accepted an HTTP URL with user info: %s", address)
+		}
+	}
+}
+
+func TestOpenAllowsNamedProjectsInSameDirectory(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	old, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := ImportRequest{Source: "local", Value: workspace, Name: "First project"}
+	original, importErr := old.Import(t.Context(), request)
+	_, schemaErr := old.db.Exec(t.Context(), `
+		DROP TABLE project_pipeline;
+		CREATE TABLE project_v4 (id TEXT PRIMARY KEY, path_key TEXT NOT NULL UNIQUE, definition TEXT NOT NULL);
+		INSERT INTO project_v4 SELECT id, path_key, definition FROM project;
+		DROP TABLE project;
+		ALTER TABLE project_v4 RENAME TO project;
+		PRAGMA user_version = 4;
+	`)
+	old.Close()
+	if importErr != nil || schemaErr != nil {
+		t.Fatalf("seed version 4 database: %v, %v", importErr, schemaErr)
+	}
+	s, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	loaded, err := s.project(original.ID)
+	if err != nil || loaded.Name != original.Name || loaded.Path != original.Path {
+		t.Fatalf("legacy project was not preserved: %+v (%v)", loaded, err)
+	}
+	request.Name = "Second project"
+	second, err := s.Import(t.Context(), request)
+	if err != nil || second.ID == original.ID || second.Path != original.Path {
+		t.Fatalf("want another named project in the same directory, got %+v (%v)", second, err)
+	}
+	if _, err := s.Import(t.Context(), request); err == nil || !strings.Contains(err.Error(), "此目录下已有同名项目") {
+		t.Fatalf("want a duplicate error for the same name and directory, got %v", err)
+	}
+	second.Name = original.Name
+	if _, err := s.SaveProject(second); err == nil || !strings.Contains(err.Error(), "此目录下已有同名项目") {
+		t.Fatalf("want a duplicate error when renaming a project, got %v", err)
+	}
+}
 
 func TestImportSelectsTaskPipeline(t *testing.T) {
 	s, err := Open(t.TempDir(), nil)

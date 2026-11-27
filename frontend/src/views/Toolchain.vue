@@ -210,7 +210,7 @@ async function cancelInstall() {
       </div>
       <el-form-item label="可执行文件绝对路径" prop="path" :rules="requiredField('可执行文件绝对路径')"><el-input v-model="newTool.path" /></el-form-item>
       <el-form-item label="版本检测参数">
-        <el-input v-model="newTool.versionArgs" type="textarea" :rows="2" placeholder="每行一个参数，留空使用 --version" />
+        <el-input v-model="newTool.versionArgs" type="textarea" :autosize="{ minRows: 2, maxRows: 12 }" resize="none" placeholder="每行一个参数，留空使用 --version" />
         <small>支持以 # 开头的整行注释。</small>
       </el-form-item>
       <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>

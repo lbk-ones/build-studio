@@ -64,6 +64,9 @@ func (s *Service) Pipelines() ([]studio.Pipeline, error)                { return
 func (s *Service) SavePipeline(p studio.Pipeline) (studio.Pipeline, error) {
 	return s.core.SavePipeline(p)
 }
+func (s *Service) CreateProjectPipeline(projectID string, p studio.Pipeline) (studio.Pipeline, error) {
+	return s.core.CreateProjectPipeline(projectID, p)
+}
 func (s *Service) DeletePipeline(id string) error              { return s.core.DeletePipeline(id) }
 func (s *Service) PipelineTags() ([]studio.PipelineTag, error) { return s.core.PipelineTags() }
 func (s *Service) SavePipelineTag(tag studio.PipelineTag) (studio.PipelineTag, error) {

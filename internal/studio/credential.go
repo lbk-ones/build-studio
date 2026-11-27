@@ -27,14 +27,16 @@ type Credential struct {
 }
 
 type CredentialRequest struct {
-	Credential Credential `json:"credential"`
-	Secret     string     `json:"secret"`
-	Passphrase string     `json:"passphrase"`
+	Credential   Credential `json:"credential"`
+	Secret       string     `json:"secret"`
+	Passphrase   string     `json:"passphrase"`
+	SessionToken string     `json:"sessionToken,omitempty"`
 }
 
 type credentialSecret struct {
-	Secret     string
-	Passphrase string
+	Secret       string
+	Passphrase   string
+	SessionToken string `json:"SessionToken,omitempty"`
 }
 
 func (s *Studio) Credentials() ([]Credential, error) {
@@ -63,6 +65,22 @@ func (s *Studio) SaveCredential(request CredentialRequest) (Credential, error) {
 		}
 		if item.Username == "" || strings.ContainsAny(item.Username, "\r\n\x00") {
 			return item, fmt.Errorf("请输入有效的用户名")
+		}
+	case "s3":
+		var err error
+		item.Host, err = normalizeS3Endpoint(item.Host)
+		if err != nil {
+			return item, err
+		}
+		if item.Username == "" || strings.ContainsAny(item.Username, " /,\t\r\n\x00") {
+			return item, fmt.Errorf("请输入有效的 Access Key ID")
+		}
+		request.SessionToken = strings.TrimSpace(request.SessionToken)
+		if len(request.SessionToken) > 65536 || strings.ContainsAny(request.SessionToken, "\x00\r\n") {
+			return item, fmt.Errorf("S3 会话令牌过长或格式无效")
+		}
+		if request.SessionToken != "" && request.Secret == "" {
+			return item, fmt.Errorf("填写 S3 会话令牌时，请同时填写 Secret Access Key")
 		}
 	case "generic":
 	default:
@@ -118,7 +136,11 @@ func (s *Studio) SaveCredential(request CredentialRequest) (Credential, error) {
 			} else {
 				request.Passphrase = ""
 			}
-			plain, err := json.Marshal(credentialSecret{request.Secret, request.Passphrase})
+			secret := credentialSecret{Secret: request.Secret, Passphrase: request.Passphrase}
+			if item.Kind == "s3" {
+				secret.SessionToken = request.SessionToken
+			}
+			plain, err := json.Marshal(secret)
 			if err != nil {
 				return err
 			}

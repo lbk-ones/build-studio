@@ -21,14 +21,16 @@ var variable = regexp.MustCompile(`\$\{([^{}]+)\}`)
 const currentDateLayout = "20060102150405"
 
 func (s *Studio) Pipelines() ([]Pipeline, error) {
-	custom, err := listJSON[Pipeline](pipelineVersions(s.db).Order("json_extract(pv.definition, '$.name')"), "pv.definition")
+	// A pipeline keeps its original row as new revisions are saved.
+	query := pipelineVersions(s.db).LeftJoin("project_pipeline", "pp", "pp.pipeline_id=p.id").OrderDesc("p.rowid")
+	custom, err := listJSON[Pipeline](query, "json_patch(pv.definition, json_object('projectId', pp.project_id))")
 	if err != nil {
 		return nil, err
 	}
 	for i := range custom {
 		custom[i].TagID = pipelineTagID(custom[i].TagID)
 	}
-	return append(append([]Pipeline{}, templates...), custom...), nil
+	return append(custom, templates...), nil
 }
 
 func pipelineTagID(tagID string) string {
@@ -60,6 +62,17 @@ func pipelineDefinition(db modeler, pipelineID string) (Pipeline, error) {
 }
 
 func (s *Studio) SavePipeline(p Pipeline) (Pipeline, error) {
+	return s.savePipeline(p, "")
+}
+
+func (s *Studio) CreateProjectPipeline(projectID string, p Pipeline) (Pipeline, error) {
+	if projectID == "" || p.ID != "" {
+		return p, fmt.Errorf("请选择项目并创建新流水线")
+	}
+	return s.savePipeline(p, projectID)
+}
+
+func (s *Studio) savePipeline(p Pipeline, projectID string) (Pipeline, error) {
 	p.Name = strings.TrimSpace(p.Name)
 	if err := validateName(p.Name); err != nil {
 		return p, err
@@ -125,6 +138,7 @@ func (s *Studio) SavePipeline(p Pipeline) (Pipeline, error) {
 		return p, err
 	}
 	p.Builtin = false
+	p.ProjectID = ""
 	if p.ID == "" {
 		p.ID, p.Version = id(), 1
 		_, err = tx.Model("pipeline").Insert(gdb.Map{"id": p.ID, "version": p.Version})
@@ -154,9 +168,23 @@ func (s *Studio) SavePipeline(p Pipeline) (Pipeline, error) {
 	if _, err = tx.Model("pipeline_version").Insert(gdb.Map{"id": p.ID, "version": p.Version, "definition": string(data)}); err != nil {
 		return p, err
 	}
+	if projectID != "" {
+		result, err := tx.Exec("INSERT INTO project_pipeline (pipeline_id, project_id) SELECT ?, id FROM project WHERE id = ?", p.ID, projectID)
+		if err != nil {
+			return p, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return p, err
+		}
+		if count == 0 {
+			return p, fmt.Errorf("项目不存在")
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return p, err
 	}
+	p.ProjectID = projectID
 	s.changed()
 	return p, nil
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import type { FormInstance } from 'element-plus'
 import { KeyRound, Plus, Trash2 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
@@ -12,6 +12,9 @@ const removal = ref<Credential>()
 const form = ref<FormInstance>()
 const busy = ref(false)
 const problem = ref('')
+const s3Credential = computed(() => draft.value?.credential.kind === 's3')
+const usernameLabel = computed(() => s3Credential.value ? 'Access Key ID' : '用户名')
+const secretLabel = computed(() => s3Credential.value ? 'Secret Access Key' : '密码或令牌')
 
 async function load() {
   try {
@@ -24,7 +27,7 @@ onMounted(load)
 
 function edit(id?: string) {
   const item = items.value.find(entry => entry.id === id)
-  draft.value = { credential: item ? { ...item } : { id: '', name: '', kind: 'ssh', host: '', username: '', auth: 'password', hostKey: '', revision: '' }, secret: '', passphrase: '' }
+  draft.value = { credential: item ? { ...item } : { id: '', name: '', kind: 'ssh', host: '', username: '', auth: 'password', hostKey: '', revision: '' }, secret: '', passphrase: '', sessionToken: '' }
   problem.value = ''
 }
 
@@ -74,8 +77,10 @@ async function remove() {
       <el-table v-else :data="items" row-key="id" class="studio-table">
         <el-table-column prop="name" label="名称" min-width="130" show-overflow-tooltip />
         <el-table-column label="类型" min-width="124"><template #default="{ row }"><el-tag size="small">{{ credentialKinds[row.kind] }}</el-tag></template></el-table-column>
-        <el-table-column prop="host" label="主机" min-width="125" show-overflow-tooltip />
-        <el-table-column prop="username" label="用户名" min-width="100" show-overflow-tooltip />
+        <el-table-column label="主机 / 端点" min-width="125" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.host || (row.kind === 's3' ? 'AWS S3' : '') }}</template>
+        </el-table-column>
+        <el-table-column prop="username" label="用户名 / Access Key ID" min-width="140" show-overflow-tooltip />
         <el-table-column label="操作" width="118">
           <template #default="{ row }"><div class="row-actions">
             <el-button text type="primary" @click="edit(row.id)">编辑</el-button>
@@ -94,8 +99,13 @@ async function remove() {
         </el-select></el-form-item>
       </div>
       <div v-if="draft.credential.kind !== 'generic'" class="form-grid">
-        <el-form-item label="主机" prop="credential.host" :rules="requiredField('主机')"><el-input v-model="draft.credential.host" placeholder="主机名或主机名:端口" /></el-form-item>
-        <el-form-item label="用户名" prop="credential.username" :rules="requiredField('用户名')"><el-input v-model="draft.credential.username" /></el-form-item>
+        <el-form-item :label="s3Credential ? 'S3 端点' : '主机'" prop="credential.host" :rules="s3Credential ? undefined : requiredField('主机')">
+          <el-input v-model="draft.credential.host" :placeholder="s3Credential ? '留空使用 AWS S3' : '主机名或主机名:端口'" />
+          <small v-if="s3Credential">兼容存储填写端点，例如 http://minio:9000。</small>
+        </el-form-item>
+        <el-form-item :label="usernameLabel" prop="credential.username" :rules="requiredField(usernameLabel)">
+          <el-input v-model="draft.credential.username" />
+        </el-form-item>
       </div>
       <template v-if="draft.credential.kind === 'ssh'">
         <el-form-item label="认证方式"><el-select v-model="draft.credential.auth">
@@ -108,12 +118,16 @@ async function remove() {
       </template>
       <template v-if="draft.credential.kind === 'ssh' && draft.credential.auth === 'key'">
         <el-form-item label="SSH 私钥" prop="secret" :rules="draft.credential.id ? undefined : requiredField('SSH 私钥')">
-          <el-input v-model="draft.secret" type="textarea" :rows="4" :placeholder="draft.credential.id ? '留空保留原私钥' : '粘贴 OpenSSH 或 PEM 私钥'" autocomplete="off" />
+          <el-input v-model="draft.secret" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" resize="none" :placeholder="draft.credential.id ? '留空保留原私钥' : '粘贴 OpenSSH 或 PEM 私钥'" autocomplete="off" />
         </el-form-item>
         <el-form-item label="私钥口令"><el-input v-model="draft.passphrase" type="password" autocomplete="new-password" placeholder="填写新私钥时可选" /></el-form-item>
       </template>
-      <el-form-item v-else label="密码或令牌" prop="secret" :rules="draft.credential.id ? undefined : requiredField('密码或令牌')">
-        <el-input v-model="draft.secret" type="password" autocomplete="new-password" :placeholder="draft.credential.id ? '留空保留原密码或令牌' : ''" />
+      <el-form-item v-else :label="secretLabel" prop="secret" :rules="draft.credential.id ? undefined : requiredField(secretLabel)">
+        <el-input v-model="draft.secret" type="password" autocomplete="new-password" :placeholder="draft.credential.id ? (s3Credential ? '留空保留原密钥' : '留空保留原密码或令牌') : ''" />
+      </el-form-item>
+      <el-form-item v-if="s3Credential" label="Session Token">
+        <el-input v-model="draft.sessionToken" type="password" autocomplete="new-password" placeholder="使用临时凭证时填写" />
+        <small v-if="draft.credential.id">更新临时凭证时，请同时填写 Secret Access Key 和 Session Token。</small>
       </el-form-item>
       <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
     </el-form>

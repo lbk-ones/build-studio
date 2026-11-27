@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bmatcuk/doublestar/v4"
 	"github.com/jlaffaye/ftp"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -117,21 +116,9 @@ func uploadFiles(ctx context.Context, dir string, settings map[string]string, it
 		return err
 	}
 	defer local.Close()
-	var names []string
-	err = doublestar.GlobWalk(local.FS(), settings["source"], func(name string, entry os.DirEntry) error {
-		if entry.Type().IsRegular() {
-			if strings.ContainsAny(name, "\r\n\\") {
-				return fmt.Errorf("上传文件名包含协议不支持的字符")
-			}
-			names = append(names, name)
-		}
-		return ctx.Err()
-	}, doublestar.WithNoFollow(), doublestar.WithFailOnIOErrors())
+	names, err := matchingUploadFiles(ctx, local, settings["source"])
 	if err != nil {
 		return err
-	}
-	if len(names) == 0 {
-		return fmt.Errorf("未找到匹配 %s 的文件", settings["source"])
 	}
 	var store func(string, io.Reader) error
 	var mkdir, remove func(string) error
@@ -199,14 +186,9 @@ func uploadFiles(ctx context.Context, dir string, settings map[string]string, it
 			return fmt.Errorf("创建远程目录 %s: %w", path.Dir(target), err)
 		}
 		tmp := target + ".build-studio-" + id()
-		input, err := local.Open(filepath.FromSlash(name))
+		input, err := openUploadFile(local, name)
 		if err != nil {
 			return err
-		}
-		info, err := input.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			input.Close()
-			return fmt.Errorf("只能上传普通文件：%s", name)
 		}
 		err = store(tmp, &contextReader{ctx: ctx, reader: input})
 		input.Close()

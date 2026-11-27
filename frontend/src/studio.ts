@@ -35,7 +35,7 @@ export const scriptTools: Partial<Record<string, string>> = {
 }
 
 export const credentialKinds: Record<string, string> = {
-  ssh: 'SSH / SFTP', git: 'Git HTTPS', registry: 'Harbor / 镜像仓库', ftp: 'FTP / FTPS', smtp: 'SMTP 邮件', generic: '通用密文',
+  ssh: 'SSH / SFTP', git: 'Git HTTP / HTTPS', registry: 'Harbor / 镜像仓库', ftp: 'FTP / FTPS', s3: 'S3', smtp: 'SMTP 邮件', generic: '通用密文',
 }
 
 export function formatBytes(value: number) {
@@ -115,8 +115,8 @@ export const useStudio = defineStore('studio', () => {
     }
   }
 
-  function run(projectId: string, rerunId = '') {
-    runRequest.value = { projectId, pipelineId: '', rerunId, params: {}, approval: '' }
+  function run(projectId: string, rerunId = '', pipelineId = '') {
+    runRequest.value = { projectId, pipelineId, rerunId, params: {}, approval: '' }
   }
 
   function runWorkflow(executionId: string) {

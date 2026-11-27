@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, toRaw } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import type { FormInstance } from 'element-plus'
 import { ArrowDown, ArrowUp, Bell, Container, Copy, GripVertical, Plus, Search, Tags, Trash2, Upload } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import DeliveryFields from '../components/DeliveryFields.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
 import PipelineTagsDialog from '../components/PipelineTagsDialog.vue'
-import { api, defaultTagID, errorText, pairText, parameterLines, parsePairs, requiredField, scriptTools, useStudio, type Component, type Credential, type Pipeline, type PipelineTag, type Stage, type Step, type Tool } from '../studio'
+import { api, defaultTagID, errorText, pairText, parameterLines, parsePairs, requiredField, scriptTools, useStudio, type Component, type Credential, type Pipeline, type PipelineTag, type Project, type Stage, type Step, type Tool } from '../studio'
 
 const store = useStudio()
+const route = useRoute()
+const router = useRouter()
 const items = ref<Pipeline[]>([])
 const tags = ref<PipelineTag[]>([])
 const tagsOpen = ref(false)
@@ -21,6 +24,7 @@ type PipelineDraft = Omit<Pipeline, 'stages'> & { stages: StageDraft[] }
 type OutlineEntry = StageDraft | StepDraft
 const form = ref<FormInstance>()
 const draft = ref<PipelineDraft>()
+const projectSource = ref<Project>()
 const activeSection = ref<OutlineEntry>()
 const dragSource = shallowRef<{ siblings: OutlineEntry[]; entry: OutlineEntry }>()
 const dropTarget = shallowRef<{ entry: OutlineEntry; after: boolean }>()
@@ -124,7 +128,26 @@ async function load() {
     problem.value = errorText(reason)
   }
 }
-onMounted(load)
+onMounted(async () => {
+  await load()
+  const { project, template } = route.query
+  if (problem.value || typeof project !== 'string' || typeof template !== 'string') return
+  try {
+    const source = (await api.Projects())?.find(item => item.id === project)
+    const base = items.value.find(item => item.builtin && item.id === template)
+    if (!source || !base) throw new Error('项目或流水线模板已不可用')
+    projectSource.value = source
+    edit(base, true)
+    if (draft.value) {
+      const suffix = ' 流水线'
+      const encoder = new TextEncoder()
+      const { read } = encoder.encodeInto(source.name, new Uint8Array(150 - encoder.encode(suffix).length))
+      draft.value.name = source.name.slice(0, read).trimEnd() + suffix
+    }
+  } catch (reason) {
+    problem.value = errorText(reason)
+  }
+})
 
 async function loadTools() {
   toolsLoading.value = true
@@ -176,6 +199,14 @@ function edit(p?: Pipeline, copy = false) {
   }
   params.value = pairText(draft.value?.params, draft.value?.paramComments)
   void loadTools()
+}
+
+function closeEditor() {
+  draft.value = undefined
+  if (projectSource.value) {
+    projectSource.value = undefined
+    void router.replace('/projects')
+  }
 }
 
 async function showSection(section?: StageDraft | StepDraft, stageIndex?: number, stepIndex?: number) {
@@ -302,7 +333,14 @@ async function save() {
         args: parameterLines(argsText),
       })),
     }))
-    await api.SavePipeline({ ...draft.value, stages, params: parsePairs(params.value) })
+    const pipeline = { ...draft.value, stages, params: parsePairs(params.value) }
+    if (projectSource.value) {
+      await api.CreateProjectPipeline(projectSource.value.id, pipeline)
+      closeEditor()
+      store.tell('已创建并关联到项目')
+      return
+    }
+    await api.SavePipeline(pipeline)
     draft.value = undefined
     await load()
     store.tell('已保存流水线版本')
@@ -370,7 +408,7 @@ async function remove() {
   </div>
   <PipelineTagsDialog v-if="tagsOpen" :tags="tags" @changed="updateTags" @close="tagsOpen = false" />
   <Modal v-if="draft" :title="draft.id ? '编辑流水线' : '新建流水线'" class="pipeline-dialog"
-    width="min(1080px, calc(100vw - 40px))" :busy="busy" @close="draft = undefined">
+    width="min(1080px, calc(100vw - 40px))" :busy="busy" @close="closeEditor">
     <nav class="pipeline-outline" aria-label="流水线阶段和步骤">
       <button type="button" class="outline-name" :aria-current="!activeSection ? 'location' : undefined" @click="showSection()">基本设置</button>
       <ol>
@@ -410,6 +448,7 @@ async function remove() {
     <el-form id="pipeline-editor" ref="form" :model="draft" :disabled="busy" scroll-to-error
       :scroll-into-view-options="{ block: 'nearest' }" label-position="top" class="form-stack pipeline-content" @submit.prevent="save">
       <div id="pipeline-details" class="form-stack">
+        <p v-if="projectSource" class="muted">保存后可在「{{ projectSource.name }}」的「执行」入口选择此流水线。</p>
         <div class="form-grid">
           <el-form-item label="名称" prop="name" :rules="requiredField('名称')"><el-input v-model="draft.name" /></el-form-item>
           <el-form-item label="描述"><el-input v-model="draft.description" /></el-form-item>
@@ -420,7 +459,7 @@ async function remove() {
           </el-select>
         </el-form-item>
         <el-form-item label="默认参数" for="pipeline-parameters">
-          <el-input id="pipeline-parameters" v-model="params" type="textarea" :rows="5"
+          <el-input id="pipeline-parameters" v-model="params" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none"
             spellcheck="false" placeholder="名称=值，每行一项" />
           <small>支持以 # 开头的整行注释。</small>
         </el-form-item>
@@ -479,7 +518,7 @@ async function remove() {
                 <el-input :model-value="step.settings?.file" placeholder="相对于项目工作目录" @update:model-value="updateScriptSetting(step, 'file', $event)" />
               </el-form-item>
               <el-form-item v-else label="脚本内容" :prop="`stages.${si}.steps.${i}.settings.script`" :rules="requiredField('脚本内容')">
-                <el-input :model-value="step.settings?.script" class="script-input" type="textarea" :rows="6" spellcheck="false" @update:model-value="updateScriptSetting(step, 'script', $event)" />
+                <el-input :model-value="step.settings?.script" class="script-input" type="textarea" :autosize="{ minRows: 6, maxRows: 12 }" resize="none" spellcheck="false" @update:model-value="updateScriptSetting(step, 'script', $event)" />
                 <small>脚本按原文执行，可通过下方参数传入流水线变量。</small>
               </el-form-item>
             </template>
@@ -487,12 +526,12 @@ async function remove() {
               <el-input :model-value="step.command" placeholder="命令名称、绝对路径或变量" @update:model-value="step.command = $event; step.selectedTool = ''" />
             </el-form-item>
             <el-form-item label="参数">
-              <el-input v-model="step.argsText" type="textarea" :rows="5" placeholder="每行一个参数" />
+              <el-input v-model="step.argsText" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none" placeholder="每行一个参数" />
               <small>支持以 # 开头的整行注释。</small>
             </el-form-item>
           </template>
           <el-form-item v-else-if="step.component === 'archive'" label="归档匹配规则" :prop="`stages.${si}.steps.${i}.pattern`" :rules="requiredField('归档匹配规则')">
-            <el-input v-model="step.pattern" type="textarea" :rows="4" spellcheck="false" :placeholder="'dist\ndeploy.sh\nconfig/*.yml'" />
+            <el-input v-model="step.pattern" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" resize="none" spellcheck="false" :placeholder="'dist\ndeploy.sh\nconfig/*.yml'" />
             <small>每行填写一个相对于项目工作目录的文件、目录或 Glob。目录会递归归档，重复匹配的文件只收录一次。</small>
           </el-form-item>
           <DeliveryFields v-else :step="step" :credentials="credentials" />
@@ -513,7 +552,7 @@ async function remove() {
           <el-button :disabled="busy || !imageDeployment" :title="imageDeployment?.description" @click="addDeployment(imageDeployment)"><Container :size="16" />镜像部署</el-button>
           <el-button :disabled="busy" @click="addNotification"><Bell :size="16" />桌面通知</el-button>
         </div>
-        <div class="row-actions"><el-button :disabled="busy" @click="draft = undefined">取消</el-button><el-button type="primary" native-type="submit" form="pipeline-editor" :loading="busy">保存版本</el-button></div>
+        <div class="row-actions"><el-button :disabled="busy" @click="closeEditor">取消</el-button><el-button type="primary" native-type="submit" form="pipeline-editor" :loading="busy">{{ projectSource ? '创建并关联' : '保存版本' }}</el-button></div>
       </div>
     </template>
   </Modal>

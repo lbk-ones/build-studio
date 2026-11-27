@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, toRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { FormInstance } from 'element-plus'
-import { FolderGit2, GitBranch, Play, Plus, Search, Settings2, Star, Trash2 } from 'lucide-vue-next'
+import { FolderGit2, GitBranch, GitFork, Play, Plus, Search, Settings2, Star, Trash2 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
 import { api, defaultTagID, errorText, kinds, pairText, parsePairs, requiredField, scriptTools, useStudio, type Pipeline, type PipelineTag, type Project, type Tool } from '../studio'
@@ -21,6 +21,14 @@ const tools = ref('')
 const toolVersions = ref<Record<string, string | undefined>>({})
 const toolchain = ref<Tool[]>([])
 const pipelines = ref<Pipeline[]>([])
+const catalogLoading = ref(false)
+const catalogProblem = ref('')
+const pipelinePicker = ref<{ project: Project; mode: 'run' | 'create' }>()
+const pickerPipelines = computed(() => {
+  const picker = pipelinePicker.value
+  if (!picker) return []
+  return pipelines.value.filter(pipeline => picker.mode === 'create' ? pipeline.builtin : pipeline.id !== picker.project.pipelineId)
+})
 const tags = ref<PipelineTag[]>([])
 const tagFilter = ref('')
 const tagsByID = computed(() => new Map(tags.value.map(tag => [tag.id, tag])))
@@ -77,12 +85,28 @@ onMounted(async () => {
 })
 
 async function loadPipelines() {
+  catalogLoading.value = true
+  catalogProblem.value = ''
   try {
-    tags.value = await api.PipelineTags() ?? []
-    pipelines.value = await api.Pipelines() ?? []
+    const [allTags, allPipelines] = await Promise.all([api.PipelineTags(), api.Pipelines()])
+    tags.value = allTags ?? []
+    pipelines.value = allPipelines ?? []
   } catch (reason) {
-    problem.value = errorText(reason)
+    catalogProblem.value = errorText(reason)
+  } finally {
+    catalogLoading.value = false
   }
+}
+
+function choosePipeline(pipeline: Pipeline) {
+  const picker = pipelinePicker.value
+  if (!picker) return
+  if (picker.mode === 'run') {
+    pipelinePicker.value = undefined
+    store.run(picker.project.id, '', pipeline.id)
+    return
+  }
+  void router.push({ path: '/pipelines', query: { project: picker.project.id, template: pipeline.id } })
 }
 
 function open(p: Project) {
@@ -151,7 +175,7 @@ async function remove() {
       </div>
       <span class="muted">{{ projects.length }} 个项目</span>
     </div>
-    <div v-if="problem && !draft && !removal" class="inline-error" role="alert">{{ problem }}</div>
+    <div v-if="(problem || catalogProblem) && !draft && !removal && !pipelinePicker" class="inline-error" role="alert">{{ problem || catalogProblem }}</div>
     <section v-for="group in projectGroups" :key="group.id" class="project-list collection">
       <h2 v-if="!tagFilter">{{ group.tag?.name ?? '未标记' }}</h2>
       <article v-for="p in group.items" :key="p.id" class="card project-row">
@@ -161,14 +185,42 @@ async function remove() {
           <div class="project-meta"><PipelineTagBadge :tag="group.tag" /><span>{{ kinds[p.kind] ?? p.kind }}</span><span v-if="p.group">{{ p.group }}</span><span v-if="p.branch"><GitBranch :size="13" />{{ p.branch }}</span><span v-if="p.dirty" class="warning-text">有未提交修改</span></div>
           <div class="truncate muted path-label" :title="p.path">{{ p.path }}</div>
         </div>
-        <el-button @click="store.run(p.id)"><Play :size="15" />构建</el-button>
-        <el-button class="icon-button" text :class="{ starred: p.favorite }" :aria-pressed="p.favorite" title="收藏项目" aria-label="收藏项目" @click="favorite(p)"><Star :size="18" /></el-button>
-        <el-button class="icon-button" text title="项目配置" aria-label="项目配置" @click="open(p)"><Settings2 :size="18" /></el-button>
-        <el-button class="icon-button destructive" type="danger" text title="移除项目" aria-label="移除项目" @click="removal = p; problem = ''"><Trash2 :size="17" /></el-button>
+        <div class="row-actions project-row-actions">
+          <el-button @click="store.run(p.id)"><Play :size="15" />构建</el-button>
+          <el-button @click="pipelinePicker = { project: p, mode: 'run' }">执行</el-button>
+          <el-button @click="pipelinePicker = { project: p, mode: 'create' }"><GitFork :size="15" />新建流水线</el-button>
+          <el-button class="icon-button" text :class="{ starred: p.favorite }" :aria-pressed="p.favorite" title="收藏项目" aria-label="收藏项目" @click="favorite(p)"><Star :size="18" /></el-button>
+          <el-button class="icon-button" text title="项目配置" aria-label="项目配置" @click="open(p)"><Settings2 :size="18" /></el-button>
+          <el-button class="icon-button destructive" type="danger" text title="移除项目" aria-label="移除项目" @click="removal = p; problem = ''"><Trash2 :size="17" /></el-button>
+        </div>
       </article>
     </section>
     <div v-if="!projects.length" class="card empty-state"><span class="empty-icon"><FolderGit2 :size="24" /></span><strong>{{ filter || tagFilter ? '未找到匹配项目' : '还没有项目' }}</strong><p>{{ filter || tagFilter ? '试试其他搜索词或标签。' : '添加本地目录或克隆 Git 仓库以开始构建。' }}</p><el-button v-if="!filter && !tagFilter" type="primary" @click="store.importOpen = true"><Plus :size="16" />添加项目</el-button></div>
   </div>
+  <Modal v-if="pipelinePicker" :title="pipelinePicker.mode === 'run' ? '执行额外流水线' : '选择流水线模板'"
+    wide @close="pipelinePicker = undefined">
+    <div class="form-stack">
+      <p class="muted">{{ pipelinePicker.project.name }}</p>
+      <div v-if="catalogLoading" class="empty-state compact">正在加载流水线…</div>
+      <div v-else-if="catalogProblem" class="inline-error" role="alert">
+        {{ catalogProblem }} <el-button size="small" @click="loadPipelines">重试</el-button>
+      </div>
+      <div v-else-if="!pickerPipelines.length" class="empty-state compact">暂无可选流水线</div>
+      <div v-else class="pipeline-picker-grid">
+        <button v-for="pipeline in pickerPipelines" :key="pipeline.id" type="button" class="card pipeline-choice"
+          @click="choosePipeline(pipeline)">
+          <strong>{{ pipeline.name }}</strong>
+          <span class="pipeline-choice-meta">
+            <span>{{ pipeline.builtin ? '内置模板' : `自定义 · v${pipeline.version}` }}</span>
+            <PipelineTagBadge :tag="tagsByID.get(pipeline.tagId ?? defaultTagID)" />
+            <el-tag v-if="pipeline.projectId === pipelinePicker.project.id" size="small">已关联</el-tag>
+            <el-tag v-else-if="pipeline.id === pipelinePicker.project.pipelineId" size="small">项目默认</el-tag>
+          </span>
+          <span v-if="pipeline.description" class="muted">{{ pipeline.description }}</span>
+        </button>
+      </div>
+    </div>
+  </Modal>
   <Modal v-if="draft" title="项目配置" wide :busy="busy" @close="draft = undefined">
     <el-form ref="form" :model="draft" :disabled="busy" label-position="top" class="form-stack" @submit.prevent="save">
       <div class="form-grid">
@@ -192,11 +244,11 @@ async function remove() {
       </div>
       <div class="form-grid">
         <el-form-item label="参数覆盖">
-          <el-input v-model="parameters" type="textarea" :rows="3" placeholder="entry=./cmd/app" />
+          <el-input v-model="parameters" type="textarea" :autosize="{ minRows: 3, maxRows: 12 }" resize="none" placeholder="entry=./cmd/app" />
           <small>支持以 # 开头的整行注释。</small>
         </el-form-item>
         <el-form-item label="工具路径覆盖">
-          <el-input v-model="tools" type="textarea" :rows="3" placeholder="java=JDK 中 java 的绝对路径" />
+          <el-input v-model="tools" type="textarea" :autosize="{ minRows: 3, maxRows: 12 }" resize="none" placeholder="java=JDK 中 java 的绝对路径" />
           <small>支持以 # 开头的整行注释。</small>
         </el-form-item>
       </div>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { FormInstance } from 'element-plus'
 import { FolderOpen, GitBranch } from 'lucide-vue-next'
@@ -17,7 +17,9 @@ const busy = ref(false)
 const problem = ref('')
 const credentialId = ref('')
 const gitCredentials = ref<Credential[]>([])
-const https = computed(() => remote.value.trim().startsWith('https://'))
+const gitProtocol = computed(() => remote.value.trim().match(/^(https?):\/\//i)?.[1]?.toLowerCase() ?? '')
+
+watch(gitProtocol, () => { credentialId.value = '' })
 
 onMounted(async () => {
   try {
@@ -45,7 +47,7 @@ async function add() {
   try {
     if (!await form.value?.validate().catch(() => false)) return
     const project = await api.Import({ source: source.value, value: source.value === 'local' ? folder.value : remote.value, name: name.value,
-      credentialId: source.value === 'git' && https.value ? credentialId.value : undefined })
+      credentialId: source.value === 'git' && gitProtocol.value ? credentialId.value : undefined })
     await store.refresh()
     close()
     await router.push({ path: '/projects', query: { project: project.id } })
@@ -72,10 +74,10 @@ async function add() {
         </div>
       </el-form-item>
       <el-form-item v-else key="remote" label="仓库地址" prop="remote" :rules="requiredField('仓库地址')">
-        <el-input v-model="remote" placeholder="https://… 或 git@host:org/repo.git" />
+        <el-input v-model="remote" placeholder="http://…、https://… 或 git@host:org/repo.git" />
         <small>SSH 仓库使用本机 SSH Agent 和 known_hosts。</small>
       </el-form-item>
-      <el-form-item v-if="source === 'git' && https" label="Git 凭证">
+      <el-form-item v-if="source === 'git' && gitProtocol" label="Git 凭证">
         <el-select v-model="credentialId">
           <el-option value="" label="使用 Git 默认认证" />
           <el-option v-for="item in gitCredentials" :key="item.id" :label="item.name + ' · ' + item.host" :value="item.id" />

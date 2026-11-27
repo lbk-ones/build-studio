@@ -18,7 +18,7 @@ import (
 const schema = `
 CREATE TABLE IF NOT EXISTS project (
 	id TEXT PRIMARY KEY,
-	path_key TEXT NOT NULL UNIQUE,
+	path_key TEXT NOT NULL,
 	definition TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS pipeline (
@@ -98,7 +98,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 4 {
+	if version.Int() > 5 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -110,14 +110,36 @@ func openStore(root string) (gdb.DB, error) {
 		if _, err := tx.Exec(schema); err != nil {
 			return err
 		}
-		if version.Int() >= 4 {
-			return nil
+		if version.Int() < 4 {
+			if _, err := tx.Exec(`
+				INSERT OR IGNORE INTO pipeline_tag (id, name, code) VALUES
+					(?, '开发', 'dev'), ('qa', '测试', 'qa'), ('pre', '预发布', 'pre'), ('prd', '生产', 'prd');
+			`, defaultTagID); err != nil {
+				return err
+			}
+		}
+		if version.Int() < 5 {
+			if _, err := tx.Exec(`
+				CREATE TABLE project_v5 (
+					id TEXT PRIMARY KEY,
+					path_key TEXT NOT NULL,
+					definition TEXT NOT NULL
+				);
+				INSERT INTO project_v5 SELECT id, path_key, definition FROM project;
+				DROP TABLE project;
+				ALTER TABLE project_v5 RENAME TO project;
+				CREATE UNIQUE INDEX project_path_name ON project (path_key, json_extract(definition, '$.name'));
+			`); err != nil {
+				return err
+			}
 		}
 		_, err := tx.Exec(`
-			INSERT OR IGNORE INTO pipeline_tag (id, name, code) VALUES
-				(?, '开发', 'dev'), ('qa', '测试', 'qa'), ('pre', '预发布', 'pre'), ('prd', '生产', 'prd');
-			PRAGMA user_version = 4;
-		`, defaultTagID)
+			CREATE TABLE IF NOT EXISTS project_pipeline (
+				pipeline_id TEXT PRIMARY KEY REFERENCES pipeline(id) ON DELETE CASCADE,
+				project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE
+			);
+			PRAGMA user_version = 5;
+		`)
 		return err
 	})
 	if err != nil {

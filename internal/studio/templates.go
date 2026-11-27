@@ -12,6 +12,7 @@ var components = []Component{
 	{shellScriptComponent, "Shell 脚本", "脚本", "使用 Bash 运行内联代码或项目内的脚本文件。可指定解释器版本，脚本通过 $1、$2 或 $@ 读取参数。Windows 可使用 Git Bash。", "1.0.0"},
 	{archiveComponent, "制品归档", "制品", "每行填写一个相对于项目工作目录的文件、目录或 Glob 规则。归档保存到本地制品库，并记录 SHA-256 校验值。", "1.0.0"},
 	{uploadComponent, "文件上传", "交付", "按 Glob 规则选择项目中的文件，通过 FTP、FTPS 或 SFTP 上传到指定远程目录。选择与协议对应的上传凭证。", "1.0.0"},
+	{s3UploadComponent, "S3 上传", "交付", "按 Glob 规则将项目文件上传到 AWS S3 或 S3 兼容存储，保留相对于工作目录的路径。访问密钥可在凭证管理中维护。", "1.0.0"},
 	{sshComponent, "SSH 命令", "部署", "使用 SSH 凭证连接远程主机并执行命令，远程输出写入构建日志。适合在上传完成后运行部署脚本或重启服务。", "1.0.0"},
 	{notifyComponent, "消息通知", "通知", "填写通知标题和正文，选择本机桌面弹窗或邮件。发送邮件时需选择 SMTP 凭证并填写发件人与收件人。", "1.0.0"},
 	{dockerBuildComponent, "Docker 镜像制作", "容器", "使用本机 Docker，根据项目内的构建上下文及 Dockerfile 构建镜像，并打上指定标签。构建时需要启动 Docker。", "1.0.0"},

@@ -45,6 +45,10 @@ export function Components(): $CancellablePromise<studio$0.Component[] | null> {
     return $Call.ByID(1145043312);
 }
 
+export function CreateProjectPipeline(projectID: string, p: studio$0.Pipeline): $CancellablePromise<studio$0.Pipeline> {
+    return $Call.ByID(3992491507, projectID, p);
+}
+
 export function Credentials(): $CancellablePromise<studio$0.Credential[] | null> {
     return $Call.ByID(1096510738);
 }

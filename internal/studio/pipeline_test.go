@@ -6,6 +6,61 @@ import (
 	"testing"
 )
 
+func TestCreateProjectPipelineAndListInCreationOrder(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: t.TempDir(), Name: "Example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.Favorite = true
+	project.WorkflowPipelineID = "image-deploy"
+	if _, err := s.SaveProject(project); err != nil {
+		t.Fatal(err)
+	}
+	older, err := s.SavePipeline(Pipeline{Name: "A older", Stages: []Stage{archiveStage("app.txt")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	template, err := s.pipeline("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	template.ID, template.Name = "", "Example 流水线"
+	if _, err := s.CreateProjectPipeline("missing", template); err == nil {
+		t.Fatal("created a pipeline for a missing project")
+	}
+	newer, err := s.CreateProjectPipeline(project.ID, template)
+	if err != nil || newer.Builtin || newer.Version != 1 || newer.Params["entry"] != "." || newer.ProjectID != project.ID {
+		t.Fatalf("want a custom pipeline copied from the template, got %+v (%v)", newer, err)
+	}
+	updated, err := s.project(project.ID)
+	if err != nil || updated.PipelineID != project.PipelineID || updated.WorkflowPipelineID != project.WorkflowPipelineID || !updated.Favorite {
+		t.Fatalf("want project settings preserved after linking an extra pipeline, got %+v (%v)", updated, err)
+	}
+	older.Name = "A updated"
+	if _, err := s.SavePipeline(older); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.Pipelines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != len(templates)+2 || all[0].ID != newer.ID || all[0].ProjectID != project.ID || all[1].ID != older.ID || all[1].Version != 2 || !all[2].Builtin {
+		t.Fatalf("want newest custom pipelines first, then builtins, got %+v", all)
+	}
+	if err := s.DeleteProject(project.ID); err != nil {
+		t.Fatal(err)
+	}
+	all, err = s.Pipelines()
+	if err != nil || len(all) == 0 || all[0].ID != newer.ID || all[0].ProjectID != "" {
+		t.Fatalf("want the custom pipeline kept after unlinking the removed project, got %+v (%v)", all, err)
+	}
+}
+
 func TestPipelineDefaultVersionRemainsText(t *testing.T) {
 	s, err := Open(t.TempDir(), nil)
 	if err != nil {

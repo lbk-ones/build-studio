@@ -4,12 +4,16 @@ import (
 	"context"
 	"fmt"
 	"net/mail"
+	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 const (
 	uploadComponent      = "upload"
+	s3UploadComponent    = "s3-upload"
 	sshComponent         = "ssh"
 	notifyComponent      = "notify"
 	dockerBuildComponent = "docker-build"
@@ -20,6 +24,8 @@ func deliveryFields(component string) []string {
 	switch component {
 	case uploadComponent:
 		return []string{"protocol", "source", "directory"}
+	case s3UploadComponent:
+		return []string{"source", "bucket", "prefix", "region"}
 	case sshComponent:
 		return []string{"script"}
 	case notifyComponent:
@@ -39,6 +45,8 @@ func deliveryCredential(component string, settings map[string]string) string {
 			return "ssh"
 		}
 		return "ftp"
+	case s3UploadComponent:
+		return "s3"
 	case sshComponent:
 		return "ssh"
 	case notifyComponent:
@@ -67,6 +75,10 @@ func validateDelivery(component, credentialID string, settings map[string]string
 		}
 		if mode := settings["protocol"]; mode != "sftp" && mode != "ftp" && mode != "ftps" {
 			return fmt.Errorf("请选择文件上传协议")
+		}
+	case s3UploadComponent:
+		if !required("source", "bucket") {
+			return fmt.Errorf("请填写本地文件规则和 S3 存储桶")
 		}
 	case sshComponent:
 		if !required("script") {
@@ -149,6 +161,8 @@ func (s *Studio) planDelivery(result *PlannedStep, step Step, resolve func(strin
 			return fmt.Errorf("远程目录必须使用 / 分隔路径")
 		}
 		result.Detail = fmt.Sprintf("%s → %s · %s", settings["source"], credential.Host, settings["directory"])
+	case s3UploadComponent:
+		return planS3Upload(result, credential)
 	case sshComponent:
 		result.Detail = credential.Host + "\n" + settings["script"]
 	case notifyComponent:
@@ -213,6 +227,8 @@ func (s *Studio) executeDelivery(ctx context.Context, dir string, step PlannedSt
 	switch step.Component {
 	case uploadComponent:
 		return uploadFiles(ctx, dir, settings, credential, secret, output)
+	case s3UploadComponent:
+		return uploadS3Files(ctx, dir, settings, credential, secret, output)
 	case sshComponent:
 		return runSSH(ctx, settings["script"], credential, secret, output)
 	case notifyComponent:
@@ -228,6 +244,39 @@ func (s *Studio) executeDelivery(ctx context.Context, dir string, step PlannedSt
 		return s.runDocker(ctx, dir, step, credential, secret, output)
 	}
 	return fmt.Errorf("组件 %s 不可用", step.Component)
+}
+
+func matchingUploadFiles(ctx context.Context, local *os.Root, pattern string) ([]string, error) {
+	var names []string
+	err := doublestar.GlobWalk(local.FS(), pattern, func(name string, entry os.DirEntry) error {
+		if entry.Type().IsRegular() {
+			if strings.ContainsAny(name, "\r\n\\") {
+				return fmt.Errorf("上传文件名包含协议不支持的字符")
+			}
+			names = append(names, name)
+		}
+		return ctx.Err()
+	}, doublestar.WithNoFollow(), doublestar.WithFailOnIOErrors())
+	if err != nil {
+		return nil, err
+	}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("未找到匹配 %s 的文件", pattern)
+	}
+	return names, nil
+}
+
+func openUploadFile(local *os.Root, name string) (*os.File, error) {
+	input, err := local.Open(filepath.FromSlash(name))
+	if err != nil {
+		return nil, err
+	}
+	info, err := input.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		input.Close()
+		return nil, fmt.Errorf("只能上传普通文件：%s", name)
+	}
+	return input, nil
 }
 
 func mailAddresses(settings map[string]string) (string, []*mail.Address, error) {

@@ -232,8 +232,23 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 .search-box { max-width: 310px; }
 .status-filter { width: 185px; }
 .project-list, .collection { display: grid; gap: 11px; }
-.project-row { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
-.project-identity { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.project-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 16px; }
+.project-identity { flex: 1 1 220px; min-width: 0; display: grid; gap: 4px; }
+.project-row-actions { flex-wrap: wrap; margin-inline-start: auto; }
+.pipeline-picker-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); gap: 10px; }
+.pipeline-choice {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 13px;
+  text-align: start;
+  color: var(--text);
+  overflow-wrap: anywhere;
+
+  &:hover, &:focus-visible { border-color: var(--accent); background: var(--ep-color-primary-light-9); }
+  > .muted { font-size: 12px; line-height: 1.5; }
+}
+.pipeline-choice-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .ep-button.name-button { padding: 0; justify-self: start; font-size: 14px; color: var(--text); }
 .ep-button.name-button:hover { color: var(--accent); text-decoration: underline; }
 .project-meta { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px; }
