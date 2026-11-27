@@ -11,18 +11,31 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gogf/gf/v2/database/gdb"
 )
 
 var variable = regexp.MustCompile(`\$\{([^{}]+)\}`)
 
+const currentDateLayout = "20060102150405"
+
 func (s *Studio) Pipelines() ([]Pipeline, error) {
 	custom, err := listJSON[Pipeline](pipelineVersions(s.db).Order("json_extract(pv.definition, '$.name')"), "pv.definition")
 	if err != nil {
 		return nil, err
 	}
+	for i := range custom {
+		custom[i].TagID = pipelineTagID(custom[i].TagID)
+	}
 	return append(append([]Pipeline{}, templates...), custom...), nil
+}
+
+func pipelineTagID(tagID string) string {
+	if tagID == "" {
+		return defaultTagID
+	}
+	return tagID
 }
 
 func (s *Studio) pipeline(pipelineID string) (Pipeline, error) {
@@ -107,6 +120,10 @@ func (s *Studio) SavePipeline(p Pipeline) (Pipeline, error) {
 		return p, err
 	}
 	defer tx.Rollback()
+	p.TagID = pipelineTagID(p.TagID)
+	if _, err := pipelineTag(tx, p.TagID); err != nil {
+		return p, err
+	}
 	p.Builtin = false
 	if p.ID == "" {
 		p.ID, p.Version = id(), 1
@@ -150,7 +167,8 @@ func (s *Studio) DeletePipeline(pipelineID string) error {
 		return err
 	}
 	defer tx.Rollback()
-	count, err := tx.Model("project").Where("json_extract(definition, '$.pipelineId')=?", pipelineID).Count()
+	count, err := tx.Model("project").
+		Where("json_extract(definition, '$.pipelineId') = ? OR json_extract(definition, '$.workflowPipelineId') = ?", pipelineID, pipelineID).Count()
 	if err != nil {
 		return err
 	}
@@ -170,21 +188,46 @@ func (s *Studio) DeletePipeline(pipelineID string) error {
 func (s *Studio) Components() []Component { return append([]Component{}, components...) }
 
 func (s *Studio) Preview(ctx context.Context, request RunRequest) (Plan, error) {
+	return s.preview(ctx, request, newBuildVariables(time.Now()))
+}
+
+func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVariables) (Plan, error) {
 	plan := Plan{Params: make(map[string]string), Steps: []PlannedStep{}, Problems: []string{}}
 	var err error
 	if request.RerunID != "" {
+		if request.WorkflowSourceID != "" {
+			return plan, fmt.Errorf("请从执行详情选择重跑或执行工作流")
+		}
 		previous, err := readJSON[Plan](s.db.Model("execution").Where("id", request.RerunID).Ctx(ctx), "snapshot")
 		if err != nil {
 			return plan, err
 		}
-		plan.Project, plan.Pipeline = previous.Project, previous.Pipeline
+		plan.Project, plan.Pipeline, plan.Tag = previous.Project, previous.Pipeline, previous.Tag
+		plan.WorkflowSourceID = previous.WorkflowSourceID
 		merge(plan.Params, previous.Params)
 	} else {
+		if request.WorkflowSourceID != "" {
+			source, err := s.Execution(request.WorkflowSourceID)
+			if err != nil {
+				return plan, fmt.Errorf("读取来源执行 · %w", err)
+			}
+			if source.Status != Succeeded || source.WorkflowSourceID != "" {
+				return plan, fmt.Errorf("仅成功的构建可以执行关联工作流")
+			}
+			request.ProjectID = source.ProjectID
+			plan.WorkflowSourceID = source.ID
+		}
 		plan.Project, err = s.project(request.ProjectID)
 		if err != nil {
 			return plan, err
 		}
 		pipelineID := request.PipelineID
+		if plan.WorkflowSourceID != "" {
+			pipelineID = plan.Project.WorkflowPipelineID
+			if pipelineID == "" {
+				return plan, fmt.Errorf("项目尚未关联执行工作流")
+			}
+		}
 		if pipelineID == "" {
 			pipelineID = plan.Project.PipelineID
 		}
@@ -192,6 +235,12 @@ func (s *Studio) Preview(ctx context.Context, request RunRequest) (Plan, error) 
 		if err != nil {
 			return plan, err
 		}
+		plan.Pipeline.TagID = pipelineTagID(plan.Pipeline.TagID)
+		tag, err := pipelineTag(s.db, plan.Pipeline.TagID)
+		if err != nil {
+			return plan, err
+		}
+		plan.Tag = &tag
 		merge(plan.Params, plan.Pipeline.Params)
 		merge(plan.Params, plan.Project.Params)
 	}
@@ -200,7 +249,8 @@ func (s *Studio) Preview(ctx context.Context, request RunRequest) (Plan, error) 
 	if err != nil {
 		return plan, err
 	}
-	refreshGit(ctx, &plan.Project)
+	var git gitVariables
+	refreshGitWithDetails(ctx, &plan.Project, &git)
 	if err := ctx.Err(); err != nil {
 		return plan, err
 	}
@@ -208,9 +258,22 @@ func (s *Studio) Preview(ctx context.Context, request RunRequest) (Plan, error) 
 	if len(short) > 8 {
 		short = short[:8]
 	}
+	artifactExecutionID := build.executionID
+	if plan.WorkflowSourceID != "" {
+		artifactExecutionID = plan.WorkflowSourceID
+	}
 	values := map[string]string{
 		"project.name": plan.Project.Name, "project.dir": plan.Dir,
+		"project.tag":  "未标记",
+		"current.date": build.date,
+		"global.uuid":  build.uuid, "global.snowKey": build.snowKey,
+		"git.tag": git.tag, "git.log": git.log,
 		"git.branch": plan.Project.Branch, "git.commit": plan.Project.Commit, "git.shortCommit": short,
+		"runtime.artifactDir": s.artifactDir(plan.Project.ID, artifactExecutionID),
+		"runtime.artifactId":  artifactExecutionID,
+	}
+	if plan.Tag != nil {
+		values["project.tag"] = plan.Tag.Name + "(" + plan.Tag.Code + ")"
 	}
 	for key, value := range plan.Params {
 		values["params."+key] = value
@@ -271,7 +334,8 @@ func (s *Studio) Preview(ctx context.Context, request RunRequest) (Plan, error) 
 	if err != nil {
 		return plan, err
 	}
-	plan.Approval = fmt.Sprintf("%x", sha256.Sum256(data))
+	prefix := build.date + "." + build.uuid + "." + build.snowKey + "." + build.executionID + "."
+	plan.Approval = fmt.Sprintf("%s%x", prefix, sha256.Sum256(append([]byte(prefix), data...)))
 	return plan, nil
 }
 
@@ -340,9 +404,15 @@ func (s *Studio) planStep(plan Plan, stage Stage, step Step, values, projectTool
 		if err != nil {
 			return result, err
 		}
-		result.Pattern = filepath.ToSlash(pattern)
-		if err := validatePattern(result.Pattern); err != nil {
-			return result, err
+		patterns := archivePatterns(pattern)
+		result.Pattern = strings.Join(patterns, "\n")
+		if len(patterns) == 0 {
+			return result, fmt.Errorf("缺少归档规则")
+		}
+		for _, rule := range patterns {
+			if err := validatePattern(rule); err != nil {
+				return result, fmt.Errorf("归档规则 %q · %w", rule, err)
+			}
 		}
 	default:
 		if err := s.planDelivery(&result, step, resolve, projectTools, globalTools, versions); err != nil {
@@ -371,6 +441,8 @@ func expand(input string, values map[string]string, stack map[string]bool) (stri
 			failure = fmt.Errorf("缺少变量 %s", token)
 		case stack[key]:
 			failure = fmt.Errorf("变量循环引用 %s", token)
+		case key == "git.log" || key == "git.tag" || key == "runtime.artifactDir":
+			return value
 		default:
 			stack[key] = true
 			value, failure = expand(value, values, stack)

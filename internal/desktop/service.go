@@ -64,7 +64,12 @@ func (s *Service) Pipelines() ([]studio.Pipeline, error)                { return
 func (s *Service) SavePipeline(p studio.Pipeline) (studio.Pipeline, error) {
 	return s.core.SavePipeline(p)
 }
-func (s *Service) DeletePipeline(id string) error            { return s.core.DeletePipeline(id) }
+func (s *Service) DeletePipeline(id string) error              { return s.core.DeletePipeline(id) }
+func (s *Service) PipelineTags() ([]studio.PipelineTag, error) { return s.core.PipelineTags() }
+func (s *Service) SavePipelineTag(tag studio.PipelineTag) (studio.PipelineTag, error) {
+	return s.core.SavePipelineTag(tag)
+}
+func (s *Service) DeletePipelineTag(id string) error         { return s.core.DeletePipelineTag(id) }
 func (s *Service) Components() []studio.Component            { return s.core.Components() }
 func (s *Service) Tools() ([]studio.Tool, error)             { return s.core.Tools() }
 func (s *Service) AddTool(item studio.ToolDefinition) error  { return s.core.AddTool(item) }
@@ -108,6 +113,9 @@ func (s *Service) ExportLog(id string) error {
 	return s.core.ExportLog(id, path)
 }
 func (s *Service) Artifacts() ([]studio.Artifact, error) { return s.core.Artifacts() }
+func (s *Service) ArtifactGroups(ctx context.Context, executionID string) ([]studio.ArtifactGroup, error) {
+	return s.core.ArtifactGroups(ctx, executionID)
+}
 func (s *Service) DeleteArtifact(ctx context.Context, id string) error {
 	return s.core.DeleteArtifact(ctx, id)
 }

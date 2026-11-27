@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { CircleAlert, Play, RefreshCw } from 'lucide-vue-next'
 import Modal from './Modal.vue'
+import PipelineTagBadge from './PipelineTagBadge.vue'
 import { api, errorText, pairText, parsePairs, useStudio, type Pipeline, type Plan } from '../studio'
 
 const store = useStudio()
@@ -15,6 +16,7 @@ const needsPreview = ref(false)
 const busy = ref(false)
 const problem = ref('')
 const historical = Boolean(store.runRequest?.rerunId)
+const workflow = Boolean(store.runRequest?.workflowSourceId)
 
 function close() { store.runRequest = undefined }
 
@@ -25,7 +27,12 @@ async function preview(loadDefaults = false) {
   try {
     const params = loadDefaults ? {} : parsePairs(parameters.value)
     plan.value = await api.Preview({ ...store.runRequest, pipelineId: chosen.value, params })
-    parameters.value = pairText(plan.value.params)
+    if (loadDefaults) {
+      parameters.value = pairText(plan.value.params, plan.value.pipeline.paramComments)
+    } else {
+      const missing = Object.entries(plan.value.params ?? {}).filter(([key]) => !Object.hasOwn(params, key))
+      if (missing.length) parameters.value = [parameters.value, pairText(Object.fromEntries(missing), plan.value.pipeline.paramComments)].filter(Boolean).join('\n')
+    }
     needsPreview.value = false
   } catch (reason) {
     problem.value = errorText(reason)
@@ -36,7 +43,7 @@ async function preview(loadDefaults = false) {
 
 onMounted(() => {
   void preview(true)
-  if (!historical) void api.Pipelines().then(all => { pipelines.value = all ?? [] }).catch(reason => { problem.value = errorText(reason) })
+  if (!historical && !workflow) void api.Pipelines().then(all => { pipelines.value = all ?? [] }).catch(reason => { problem.value = errorText(reason) })
 })
 
 async function start() {
@@ -62,8 +69,8 @@ async function start() {
   <Modal :title="historical ? '使用历史配置重跑' : '预览并执行构建'" wide :busy="busy" @close="close">
     <div v-if="busy && !plan" class="empty-state compact">正在解析流水线…</div>
     <el-form v-if="plan" :disabled="busy" label-position="top" class="form-stack" @submit.prevent>
-      <div class="build-preview-head"><strong>{{ plan.project.name }}</strong><el-tag>{{ plan.pipeline.name }} · v{{ plan.pipeline.version }}</el-tag></div>
-      <el-form-item v-if="!historical" label="流水线">
+      <div class="build-preview-head"><strong>{{ plan.project.name }}</strong><div class="row-actions"><PipelineTagBadge :tag="plan.tag" /><el-tag>{{ plan.pipeline.name }} · v{{ plan.pipeline.version }}</el-tag></div></div>
+      <el-form-item v-if="!historical && !workflow" label="流水线">
         <el-select v-model="chosen" @change="preview(true)">
           <el-option value="" label="项目默认流水线" />
           <el-option v-for="p in pipelines" :key="p.id" :value="p.id" :label="p.name" />
@@ -71,7 +78,8 @@ async function start() {
       </el-form-item>
       <div class="preview-location"><strong>工作目录</strong><code>{{ plan.dir }}</code></div>
       <el-form-item label="运行参数">
-        <el-input v-model="parameters" type="textarea" :rows="2" placeholder="名称=值，每行一项" @input="needsPreview = true" />
+        <el-input v-model="parameters" type="textarea" :rows="5" placeholder="名称=值，每行一项" @input="needsPreview = true" />
+        <small>支持以 # 开头的整行注释。</small>
       </el-form-item>
       <div class="info-line"><CircleAlert :size="17" /><span>{{ historical ? '本次重跑使用历史流水线配置与当前工作目录内容。' : '确认后将在本机执行以下步骤，构建可能写入项目目录。' }}<template v-if="plan.project.dirty"> 当前 Git 工作树存在未提交修改。</template></span></div>
       <ol class="preview-steps">

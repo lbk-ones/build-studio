@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import type { FormInstance } from 'element-plus'
 import { Cpu, Download, Info, Plus, RefreshCw } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
-import { api, errorText, requiredField, useStudio, type Tool, type ToolVersion } from '../studio'
+import { api, errorText, parameterLines, requiredField, useStudio, type Tool, type ToolVersion } from '../studio'
 
 const store = useStudio()
 const tools = ref<Tool[]>([])
@@ -93,7 +93,7 @@ async function addTool() {
   problem.value = ''
   try {
     if (!await newForm.value?.validate().catch(() => false)) return
-    await api.AddTool({ ...draft, versionArgs: draft.versionArgs.split('\n').map(line => line.trim()).filter(Boolean) })
+    await api.AddTool({ ...draft, versionArgs: parameterLines(draft.versionArgs).map(line => line.trim()).filter(Boolean) })
     newTool.value = undefined
     await load()
     store.tell('已新增工具')
@@ -209,7 +209,10 @@ async function cancelInstall() {
         <el-form-item label="显示名称" prop="label" :rules="requiredField('显示名称')"><el-input v-model="newTool.label" placeholder="例如 Buf" /></el-form-item>
       </div>
       <el-form-item label="可执行文件绝对路径" prop="path" :rules="requiredField('可执行文件绝对路径')"><el-input v-model="newTool.path" /></el-form-item>
-      <el-form-item label="版本检测参数"><el-input v-model="newTool.versionArgs" type="textarea" :rows="2" placeholder="每行一个参数，留空使用 --version" /></el-form-item>
+      <el-form-item label="版本检测参数">
+        <el-input v-model="newTool.versionArgs" type="textarea" :rows="2" placeholder="每行一个参数，留空使用 --version" />
+        <small>支持以 # 开头的整行注释。</small>
+      </el-form-item>
       <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
     </el-form>
     <template #footer><div class="row-actions dialog-footer-actions"><el-button :disabled="saving" @click="newTool = undefined; problem = ''">取消</el-button><el-button type="primary" native-type="submit" form="new-tool-form" :loading="saving">保存工具</el-button></div></template>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ArrowLeft, ArrowDownToLine, Copy, History, Pause, Play, RotateCcw, Search, Square, TerminalSquare } from 'lucide-vue-next'
+import { ArrowLeft, ArrowDownToLine, Copy, History, Package, Pause, Play, RotateCcw, Search, Square, TerminalSquare } from 'lucide-vue-next'
 import Status from '../components/Status.vue'
+import PipelineTagBadge from '../components/PipelineTagBadge.vue'
 import { activeStatus, api, copyText, duration, errorText, formatTime, statuses, useStudio, type Execution } from '../studio'
 
 const route = useRoute()
@@ -23,6 +24,13 @@ let revision = 0
 let timer: ReturnType<typeof setInterval>
 const id = computed(() => typeof route.params.id === 'string' ? route.params.id : '')
 const active = computed(() => !!run.value && activeStatus.includes(run.value.status))
+const workflowProjects = computed(() => new Set(
+  (store.overview?.projects ?? []).filter(project => project.workflowPipelineId).map(project => project.id),
+))
+
+function canRunWorkflow(status: string, projectId: string, workflowSourceId?: string) {
+  return status === 'SUCCEEDED' && !workflowSourceId && workflowProjects.value.has(projectId)
+}
 const autoScroll = computed(() => active.value && !paused.value && !search.value)
 const scrollLabel = computed(() => {
   if (!run.value) return '正在读取构建状态'
@@ -37,6 +45,10 @@ const visibleLog = computed(() => {
   const query = search.value.toLowerCase()
   return query ? cleanLog.value.split('\n').filter(line => line.toLowerCase().includes(query)).join('\n') : cleanLog.value
 })
+
+function artifactsLink(executionId: string) {
+  return { path: '/artifacts', query: { execution: executionId } }
+}
 
 async function load() {
   const selected = id.value
@@ -115,9 +127,18 @@ async function action(task: () => Promise<unknown>, success = '') {
 <template>
   <div class="page">
     <template v-if="id">
-      <RouterLink to="/executions" class="text-link back-link"><ArrowLeft :size="16" />执行中心</RouterLink>
+      <div class="row-actions">
+        <RouterLink to="/executions" class="text-link back-link"><ArrowLeft :size="16" />执行中心</RouterLink>
+        <RouterLink v-if="run?.workflowSourceId" :to="'/executions/' + run.workflowSourceId" class="text-link back-link">查看来源执行</RouterLink>
+      </div>
       <header class="page-heading"><div><h1>{{ run ? run.projectName + ' #' + run.number : '执行详情' }}</h1><p v-if="run">{{ run.pipeline }} · v{{ run.version }} · {{ formatTime(run.startedAt || run.createdAt) }}</p></div>
-        <div v-if="run" class="row-actions"><Status :status="run.status" /><el-button v-if="active" type="danger" plain @click="action(() => api.Cancel(id))"><Square :size="14" />取消任务</el-button><el-button v-else @click="store.run(run.projectId, id)"><RotateCcw :size="15" />使用快照重跑</el-button></div>
+        <div v-if="run" class="row-actions execution-actions">
+          <PipelineTagBadge :tag="run.tag" /><Status :status="run.status" />
+          <RouterLink :to="artifactsLink(run.id)" class="button"><Package :size="16" />查看制品</RouterLink>
+          <el-button v-if="active" type="danger" plain @click="action(() => api.Cancel(id))"><Square :size="14" />取消任务</el-button>
+          <el-button v-else @click="store.run(run.projectId, id)"><RotateCcw :size="15" />使用快照重跑</el-button>
+          <el-button v-if="canRunWorkflow(run.status, run.projectId, run.workflowSourceId)" type="primary" @click="store.runWorkflow(run.id)"><Play :size="15" />执行工作流</el-button>
+        </div>
       </header>
       <div v-if="problem || run?.error" class="inline-error" role="alert">{{ problem || run?.error }}</div>
       <section v-if="run" class="card steps-card">
@@ -154,11 +175,27 @@ async function action(task: () => Promise<unknown>, success = '') {
             <template #default="{ row: item }"><RouterLink :to="'/executions/' + item.id" class="table-link"><TerminalSquare :size="16" />{{ item.projectName }} #{{ item.number }}</RouterLink></template>
           </el-table-column>
           <el-table-column label="流水线" min-width="150" show-overflow-tooltip><template #default="{ row: item }">{{ item.pipeline }} · v{{ item.version }}</template></el-table-column>
+          <el-table-column label="环境标签" min-width="115"><template #default="{ row: item }"><PipelineTagBadge :tag="item.tag" /></template></el-table-column>
           <el-table-column label="状态" width="90"><template #default="{ row: item }"><Status :status="item.status" /></template></el-table-column>
           <el-table-column label="耗时" width="100"><template #default="{ row: item }">{{ duration(item.startedAt, item.finishedAt) }}</template></el-table-column>
           <el-table-column label="创建时间" width="132"><template #default="{ row: item }">{{ formatTime(item.createdAt) }}</template></el-table-column>
+          <el-table-column label="操作" width="218" fixed="right">
+            <template #default="{ row: item }">
+              <div class="row-actions">
+                <RouterLink :to="'/executions/' + item.id" class="text-link">详情</RouterLink>
+                <RouterLink :to="artifactsLink(item.id)" class="text-link" :aria-label="'查看制品 · ' + item.projectName + ' #' + item.number">制品</RouterLink>
+                <el-button v-if="activeStatus.includes(item.status)" link type="danger" @click="action(() => api.Cancel(item.id))">取消</el-button>
+                <el-button v-else link type="primary" @click="store.run(item.projectId, item.id)">重跑</el-button>
+                <el-button v-if="canRunWorkflow(item.status, item.projectId, item.workflowSourceId)" link type="primary" @click="store.runWorkflow(item.id)">执行工作流</el-button>
+              </div>
+            </template>
+          </el-table-column>
         </el-table>
       </section>
     </template>
   </div>
 </template>
+
+<style scoped>
+.execution-actions { flex-wrap: wrap; justify-content: flex-end; }
+</style>

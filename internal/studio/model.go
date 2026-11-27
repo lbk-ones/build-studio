@@ -14,22 +14,23 @@ const (
 )
 
 type Project struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Kind         string            `json:"kind"`
-	Source       string            `json:"source"`
-	Path         string            `json:"path"`
-	WorkDir      string            `json:"workDir"`
-	Remote       string            `json:"remote"`
-	Branch       string            `json:"branch"`
-	Commit       string            `json:"commit"`
-	Dirty        bool              `json:"dirty"`
-	Group        string            `json:"group"`
-	Favorite     bool              `json:"favorite"`
-	PipelineID   string            `json:"pipelineId"`
-	Params       map[string]string `json:"params"`
-	Tools        map[string]string `json:"tools"`
-	ToolVersions map[string]string `json:"toolVersions"`
+	ID                 string            `json:"id"`
+	Name               string            `json:"name"`
+	Kind               string            `json:"kind"`
+	Source             string            `json:"source"`
+	Path               string            `json:"path"`
+	WorkDir            string            `json:"workDir"`
+	Remote             string            `json:"remote"`
+	Branch             string            `json:"branch"`
+	Commit             string            `json:"commit"`
+	Dirty              bool              `json:"dirty"`
+	Group              string            `json:"group"`
+	Favorite           bool              `json:"favorite"`
+	PipelineID         string            `json:"pipelineId"`
+	WorkflowPipelineID string            `json:"workflowPipelineId,omitempty"`
+	Params             map[string]string `json:"params"`
+	Tools              map[string]string `json:"tools"`
+	ToolVersions       map[string]string `json:"toolVersions"`
 }
 
 type ImportRequest struct {
@@ -66,13 +67,21 @@ type Stage struct {
 }
 
 type Pipeline struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Version     int               `json:"version"`
-	Builtin     bool              `json:"builtin"`
-	Params      map[string]string `json:"params"`
-	Stages      []Stage           `json:"stages"`
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Description   string            `json:"description"`
+	Version       int               `json:"version"`
+	Builtin       bool              `json:"builtin"`
+	TagID         string            `json:"tagId,omitempty"`
+	Params        map[string]string `json:"params"`
+	ParamComments map[string]string `json:"paramComments,omitempty"`
+	Stages        []Stage           `json:"stages"`
+}
+
+type PipelineTag struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Code string `json:"code"`
 }
 
 type Tool struct {
@@ -102,11 +111,12 @@ type ToolDefinition struct {
 }
 
 type RunRequest struct {
-	ProjectID  string            `json:"projectId"`
-	PipelineID string            `json:"pipelineId"`
-	RerunID    string            `json:"rerunId"`
-	Params     map[string]string `json:"params"`
-	Approval   string            `json:"approval"`
+	ProjectID        string            `json:"projectId"`
+	PipelineID       string            `json:"pipelineId"`
+	RerunID          string            `json:"rerunId"`
+	WorkflowSourceID string            `json:"workflowSourceId,omitempty"`
+	Params           map[string]string `json:"params"`
+	Approval         string            `json:"approval"`
 }
 
 type PlannedStep struct {
@@ -130,13 +140,15 @@ type PlannedStep struct {
 }
 
 type Plan struct {
-	Project  Project           `json:"project"`
-	Pipeline Pipeline          `json:"pipeline"`
-	Params   map[string]string `json:"params"`
-	Dir      string            `json:"dir"`
-	Steps    []PlannedStep     `json:"steps"`
-	Problems []string          `json:"problems"`
-	Approval string            `json:"approval"`
+	Project          Project           `json:"project"`
+	Pipeline         Pipeline          `json:"pipeline"`
+	Tag              *PipelineTag      `json:"tag,omitempty"`
+	WorkflowSourceID string            `json:"workflowSourceId,omitempty"`
+	Params           map[string]string `json:"params"`
+	Dir              string            `json:"dir"`
+	Steps            []PlannedStep     `json:"steps"`
+	Problems         []string          `json:"problems"`
+	Approval         string            `json:"approval"`
 }
 
 type StepResult struct {
@@ -149,30 +161,45 @@ type StepResult struct {
 }
 
 type Execution struct {
-	ID          string       `json:"id"`
-	Number      int          `json:"number"`
-	ProjectID   string       `json:"projectId"`
-	ProjectName string       `json:"projectName"`
-	Pipeline    string       `json:"pipeline"`
-	Version     int          `json:"version"`
-	Status      string       `json:"status"`
-	CreatedAt   string       `json:"createdAt"`
-	StartedAt   string       `json:"startedAt"`
-	FinishedAt  string       `json:"finishedAt"`
-	Error       string       `json:"error"`
-	Steps       []StepResult `json:"steps"`
+	ID               string       `json:"id"`
+	Number           int          `json:"number"`
+	ProjectID        string       `json:"projectId"`
+	ProjectName      string       `json:"projectName"`
+	Pipeline         string       `json:"pipeline"`
+	WorkflowSourceID string       `json:"workflowSourceId,omitempty"`
+	Tag              *PipelineTag `json:"tag,omitempty"`
+	Version          int          `json:"version"`
+	Status           string       `json:"status"`
+	CreatedAt        string       `json:"createdAt"`
+	StartedAt        string       `json:"startedAt"`
+	FinishedAt       string       `json:"finishedAt"`
+	Error            string       `json:"error"`
+	Steps            []StepResult `json:"steps"`
 }
 
 type Artifact struct {
-	ID          string `json:"id"`
-	ExecutionID string `json:"executionId"`
-	ProjectName string `json:"projectName"`
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	Commit      string `json:"commit"`
-	Size        int64  `json:"size"`
-	SHA256      string `json:"sha256"`
-	CreatedAt   string `json:"createdAt"`
+	ID           string       `json:"id"`
+	ExecutionID  string       `json:"executionId"`
+	ProjectName  string       `json:"projectName"`
+	Tag          *PipelineTag `json:"tag,omitempty"`
+	Name         string       `json:"name"`
+	Path         string       `json:"path"`
+	RelativePath string       `json:"relativePath,omitempty"`
+	Commit       string       `json:"commit"`
+	Size         int64        `json:"size"`
+	SHA256       string       `json:"sha256"`
+	CreatedAt    string       `json:"createdAt"`
+}
+
+type ArtifactGroup struct {
+	ExecutionID string       `json:"executionId"`
+	ProjectName string       `json:"projectName"`
+	Number      int          `json:"number"`
+	Pipeline    string       `json:"pipeline"`
+	Tag         *PipelineTag `json:"tag,omitempty"`
+	Size        int64        `json:"size"`
+	CreatedAt   string       `json:"createdAt"`
+	Items       []Artifact   `json:"items"`
 }
 
 type Day struct {

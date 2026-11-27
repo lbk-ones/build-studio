@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/gogf/gf/v2/database/gdb"
@@ -21,7 +22,12 @@ type job struct {
 }
 
 func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, error) {
-	plan, err := s.Preview(ctx, request)
+	parts := strings.SplitN(request.Approval, ".", 5)
+	if len(parts) != 5 || !validID(parts[3]) {
+		return Execution{}, fmt.Errorf("执行配置有变化，请重新预览并确认")
+	}
+	build := buildVariables{date: parts[0], uuid: parts[1], snowKey: parts[2], executionID: parts[3]}
+	plan, err := s.preview(ctx, request, build)
 	if err != nil {
 		return Execution{}, err
 	}
@@ -36,8 +42,9 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 	if s.closed {
 		return Execution{}, fmt.Errorf("执行引擎正在退出")
 	}
-	run := Execution{ID: id(), ProjectID: plan.Project.ID, ProjectName: plan.Project.Name,
-		Pipeline: plan.Pipeline.Name, Version: plan.Pipeline.Version, Status: Queued, CreatedAt: stamp()}
+	run := Execution{ID: build.executionID, ProjectID: plan.Project.ID, ProjectName: plan.Project.Name,
+		Pipeline: plan.Pipeline.Name, WorkflowSourceID: plan.WorkflowSourceID,
+		Tag: plan.Tag, Version: plan.Pipeline.Version, Status: Queued, CreatedAt: stamp()}
 	for _, step := range plan.Steps {
 		run.Steps = append(run.Steps, StepResult{Stage: step.Stage, Name: step.Name, Status: Queued})
 	}

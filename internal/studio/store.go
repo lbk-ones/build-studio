@@ -70,7 +70,11 @@ CREATE TABLE IF NOT EXISTS credential (
 	metadata TEXT NOT NULL,
 	secret TEXT NOT NULL
 );
-PRAGMA user_version = 3;
+CREATE TABLE IF NOT EXISTS pipeline_tag (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	code TEXT NOT NULL UNIQUE
+);
 `
 
 func openStore(root string) (gdb.DB, error) {
@@ -94,7 +98,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 3 {
+	if version.Int() > 4 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -103,7 +107,17 @@ func openStore(root string) (gdb.DB, error) {
 		return nil, err
 	}
 	err = db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
-		_, err := tx.Exec(schema)
+		if _, err := tx.Exec(schema); err != nil {
+			return err
+		}
+		if version.Int() >= 4 {
+			return nil
+		}
+		_, err := tx.Exec(`
+			INSERT OR IGNORE INTO pipeline_tag (id, name, code) VALUES
+				(?, '开发', 'dev'), ('qa', '测试', 'qa'), ('pre', '预发布', 'pre'), ('prd', '生产', 'prd');
+			PRAGMA user_version = 4;
+		`, defaultTagID)
 		return err
 	})
 	if err != nil {

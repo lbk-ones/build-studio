@@ -18,6 +18,7 @@ export function requiredField(label: string): FormItemRule {
 }
 
 export const activeStatus = ['QUEUED', 'PREPARING', 'RUNNING', 'CANCELLING']
+export const defaultTagID = 'dev'
 export const statuses: Record<string, string> = {
   QUEUED: '排队中', PREPARING: '准备中', RUNNING: '运行中', CANCELLING: '取消中',
   SUCCEEDED: '成功', FAILED: '失败', CANCELLED: '已取消', INTERRUPTED: '已中断',
@@ -25,8 +26,12 @@ export const statuses: Record<string, string> = {
 }
 export const kinds: Record<string, string> = {
   go: 'Go', maven: 'Java / Maven', gradle: 'Java / Gradle', npm: 'Node.js / npm',
-  pnpm: 'Node.js / pnpm', yarn: 'Node.js / Yarn', flutter: 'Flutter', cargo: 'Rust',
+  pnpm: 'Node.js / pnpm', yarn: 'Node.js / Yarn', task: 'Task', flutter: 'Flutter', cargo: 'Rust',
   dotnet: '.NET', cmake: 'C / C++', python: 'Python', docker: 'Docker', make: 'Make', custom: '通用',
+}
+
+export const scriptTools: Partial<Record<string, string>> = {
+  'js-script': 'node', 'python-script': 'python', 'shell-script': 'bash',
 }
 
 export const credentialKinds: Record<string, string> = {
@@ -56,18 +61,29 @@ export function duration(start: string, end: string) {
   return seconds < 60 ? seconds + ' 秒' : Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒'
 }
 
-export function pairText(values: Record<string, string | undefined> | null | undefined) {
-  return Object.entries(values ?? {}).map(([key, value]) => key + '=' + (value ?? '')).join('\n')
+export function pairText(values: Record<string, string | undefined> | null | undefined,
+  comments?: Record<string, string | undefined> | null) {
+  return Object.entries(values ?? {}).map(([key, value]) => {
+    const assignment = key + '=' + (value ?? '')
+    const comment = comments?.[key]
+    return comment ? `# ${comment}\n${assignment}` : assignment
+  }).join('\n')
 }
 
 export function copyText(text: string) { return Clipboard.SetText(text) }
 
+export function parameterLines(text: string) {
+  return text.split(/\r\n|\n|\r/).filter(line => line.length > 0 && !line.trimStart().startsWith('#'))
+}
+
 export function parsePairs(text: string) {
   const result: Record<string, string> = Object.create(null)
-  for (const line of text.split('\n').filter(value => value.trim())) {
+  for (const line of parameterLines(text)) {
+    if (!line.trim()) continue
     const equals = line.indexOf('=')
     const key = line.slice(0, equals).trim()
     if (equals < 1 || !/^[\w.-]+$/.test(key)) throw new Error('请输入每行一项的 名称=值')
+    // Preserve values as entered, including version suffixes and leading zeros.
     result[key] = line.slice(equals + 1)
   }
   return result
@@ -103,5 +119,9 @@ export const useStudio = defineStore('studio', () => {
     runRequest.value = { projectId, pipelineId: '', rerunId, params: {}, approval: '' }
   }
 
-  return { info, overview, notice, error, revision, importOpen, runRequest, tell, refresh, run }
+  function runWorkflow(executionId: string) {
+    runRequest.value = { projectId: '', pipelineId: '', rerunId: '', workflowSourceId: executionId, params: {}, approval: '' }
+  }
+
+  return { info, overview, notice, error, revision, importOpen, runRequest, tell, refresh, run, runWorkflow }
 })

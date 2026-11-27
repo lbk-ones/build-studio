@@ -5,12 +5,25 @@ export interface Artifact {
     "id": string;
     "executionId": string;
     "projectName": string;
+    "tag"?: PipelineTag | null;
     "name": string;
     "path": string;
+    "relativePath"?: string;
     "commit": string;
     "size": number;
     "sha256": string;
     "createdAt": string;
+}
+
+export interface ArtifactGroup {
+    "executionId": string;
+    "projectName": string;
+    "number": number;
+    "pipeline": string;
+    "tag"?: PipelineTag | null;
+    "size": number;
+    "createdAt": string;
+    "items": Artifact[] | null;
 }
 
 export interface Component {
@@ -50,6 +63,8 @@ export interface Execution {
     "projectId": string;
     "projectName": string;
     "pipeline": string;
+    "workflowSourceId"?: string;
+    "tag"?: PipelineTag | null;
     "version": number;
     "status": string;
     "createdAt": string;
@@ -88,13 +103,23 @@ export interface Pipeline {
     "description": string;
     "version": number;
     "builtin": boolean;
+    "tagId"?: string;
     "params": { [_ in string]?: string } | null;
+    "paramComments"?: { [_ in string]?: string } | null;
     "stages": Stage[] | null;
+}
+
+export interface PipelineTag {
+    "id": string;
+    "name": string;
+    "code": string;
 }
 
 export interface Plan {
     "project": Project;
     "pipeline": Pipeline;
+    "tag"?: PipelineTag | null;
+    "workflowSourceId"?: string;
     "params": { [_ in string]?: string } | null;
     "dir": string;
     "steps": PlannedStep[] | null;
@@ -136,6 +161,7 @@ export interface Project {
     "group": string;
     "favorite": boolean;
     "pipelineId": string;
+    "workflowPipelineId"?: string;
     "params": { [_ in string]?: string } | null;
     "tools": { [_ in string]?: string } | null;
     "toolVersions": { [_ in string]?: string } | null;
@@ -145,6 +171,7 @@ export interface RunRequest {
     "projectId": string;
     "pipelineId": string;
     "rerunId": string;
+    "workflowSourceId"?: string;
     "params": { [_ in string]?: string } | null;
     "approval": string;
 }

@@ -38,8 +38,23 @@ Windows 构建产物位于 `bin/buildstudio.exe`。在各自的系统上构建�
 
 内联脚本按原文执行。可在参数中用 `${params.name}` 传入流水线变量，每行填写一个参数。脚本输出写入构建日志。
 
+## 制品归档
+
+在同一个「制品归档」步骤里，每行填写一个相对于项目工作目录的文件、目录或 Glob，可引用流水线参数。以下示例同时收集构建目录、启动脚本和配置文件。
+
+```text
+dist
+deploy.sh
+config/*.{yaml,yml}
+```
+
+目录会递归归档。所有命中的文件合并到该步骤的 `files` 目录，保留原相对路径，同一路径只收录一次。没有命中的规则会写入执行日志，所有规则都没有找到可归档文件时步骤失败。
+
 ## 部署与凭证
 
-- 流水线编辑器底栏的「文件部署」会插入上传、SSH 命令和桌面通知。「镜像部署」会插入 Docker 构建、镜像推送、SSH 命令和桌面通知。镜像组合中的构建和推送共用 `image` 参数。
+- 「流水线 → 内置模板」可复制「文件部署」或「镜像部署」，也可在编辑器底栏把同一套步骤插入现有流水线。两套模板先用 Bash 将 `deploymentSourceDir` 的内容打包为 `${params.compressionFileName}.tar`。`compressionFileName` 默认是 `.buildstudio/deploy/${global.uuid}`。
+- 文件部署通过 SFTP 将部署包上传到 `remoteDir`，默认是 `/root/.buildStudio/${runtime.artifactId}`。SSH 进入同一目录解包，成功后执行 `deployCommand`，默认运行 `bash ./deploy.sh`。
+- 镜像部署需要填写 `image`，构建并推送镜像后将部署包上传到 `/root/build-stuido`，解包成功后默认运行 `docker compose up -d --pull always`。两套模板都保留包的相对路径，上传和 SSH 步骤需要选择目标主机的凭证。
+- `deploymentSourceDir` 默认引用 `${runtime.artifactDir}`。普通运行使用本次执行的制品根目录，关联工作流使用来源构建的制品根目录。直接运行模板时可将 `deploymentSourceDir` 设为已有的输出目录，例如 `dist`。如果只需某个归档步骤的文件，可指向制品根目录下对应的文件目录，例如 `${runtime.artifactDir}/002/files/dist`。
 - 上传支持 FTP、显式 FTPS 和 SFTP。SSH 支持密码或私钥，并通过所填的 SHA256 主机指纹或本机 `known_hosts` 验证服务器。邮件支持 TLS 或 STARTTLS 的 SMTP 服务器。Docker 组件需要本机 Docker CLI 能连接守护进程。
 - 「凭证管理」可保存 SSH、Git HTTPS、Harbor / 镜像仓库、FTP、SMTP 和通用密文。Windows 使用当前用户的 DPAPI 保护密文，其他平台使用数据目录内的本地 AES 密钥。流水线和预览保存凭证引用，Git HTTPS 导入和支持凭证的组件会在执行时加载它。

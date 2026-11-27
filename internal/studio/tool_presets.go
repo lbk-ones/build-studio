@@ -4,13 +4,16 @@ import (
 	"fmt"
 	"net/url"
 	"runtime"
+	"slices"
 	"strings"
 )
+
+const java8Version = "8u512-b09"
 
 var commonToolVersions = map[string][]string{
 	"go":     {"1.26.11", "1.25.13", "1.24.13"},
 	"node":   {"26.13.1", "24.22.3", "22.23.5"},
-	"java":   {"25.0.5.1+2", "21.0.13.1+2", "17.0.21.1+2"},
+	"java":   {"25.0.5.1+2", "21.0.13.1+2", "17.0.21.1+2", java8Version},
 	"mvn":    {"3.9.16", "3.8.8"},
 	"gradle": {"9.9.2", "8.14.5"},
 	"task":   {"3.54.0", "3.52.0", "3.49.1"},
@@ -35,7 +38,11 @@ func presetVersions(name string) []string {
 	if name == "java" && runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
 		return []string{"21.0.12.1+1"}
 	}
-	return append([]string{}, commonToolVersions[name]...)
+	versions := append([]string{}, commonToolVersions[name]...)
+	if name == "java" && runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		versions = slices.DeleteFunc(versions, func(version string) bool { return version == java8Version })
+	}
+	return versions
 }
 
 func presetRelease(name, version string) toolRelease {
@@ -71,8 +78,13 @@ func presetRelease(name, version string) toolRelease {
 		}
 		major, _, _ := strings.Cut(version, ".")
 		fileVersion := strings.ReplaceAll(version, "+", "_")
-		file := fmt.Sprintf("OpenJDK%sU-jdk_%s_%s_hotspot_%s%s", major, arch, osName, fileVersion, ext)
 		root := "jdk-" + version
+		if strings.HasPrefix(version, "8u") {
+			major = "8"
+			fileVersion = strings.ReplaceAll(version, "-", "")
+			root = "jdk" + version
+		}
+		file := fmt.Sprintf("OpenJDK%sU-jdk_%s_%s_hotspot_%s%s", major, arch, osName, fileVersion, ext)
 		download := fmt.Sprintf("https://github.com/adoptium/temurin%s-binaries/releases/download/%s/%s", major, url.PathEscape(root), file)
 		return toolRelease{url: download, checksum: download + ".sha256.txt", executable: root + inner + "bin/java" + exe}
 	case "mvn":

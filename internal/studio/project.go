@@ -7,6 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -136,13 +139,11 @@ func (s *Studio) addProject(ctx context.Context, p Project, dir string) (Project
 		return p, err
 	}
 	p.Kind = detectKind(root)
-	p.PipelineID = p.Kind
+	p.PipelineID = "custom"
 	for _, template := range templates {
-		if template.ID == p.PipelineID {
+		if template.ID == p.Kind {
+			p.PipelineID = template.ID
 			break
-		}
-		if template.ID == "custom" {
-			p.PipelineID = "custom"
 		}
 	}
 	refreshGit(ctx, &p)
@@ -186,6 +187,11 @@ func (s *Studio) SaveProject(p Project) (Project, error) {
 	if _, err := pipelineDefinition(tx, p.PipelineID); err != nil {
 		return p, err
 	}
+	if p.WorkflowPipelineID != "" {
+		if _, err := pipelineDefinition(tx, p.WorkflowPipelineID); err != nil {
+			return p, fmt.Errorf("执行工作流 · %w", err)
+		}
+	}
 	data, err := json.Marshal(p)
 	if err != nil {
 		return p, err
@@ -209,6 +215,14 @@ func (s *Studio) DeleteProject(projectID string) error {
 }
 
 func detectKind(dir string) string {
+	root := os.DirFS(dir)
+	hasTaskfile := false
+	for _, name := range []string{"Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml", "Taskfile.dist.yml", "Taskfile.dist.yaml", "taskfile.dist.yml", "taskfile.dist.yaml"} {
+		if info, err := fs.Stat(root, name); err == nil && info.Mode().IsRegular() {
+			hasTaskfile = true
+			break
+		}
+	}
 	markers := []struct{ file, kind string }{
 		{"pom.xml", "maven"}, {"build.gradle", "gradle"}, {"build.gradle.kts", "gradle"},
 		{"go.mod", "go"}, {"pnpm-lock.yaml", "pnpm"}, {"package-lock.json", "npm"},
@@ -217,17 +231,63 @@ func detectKind(dir string) string {
 		{"pyproject.toml", "python"}, {"Dockerfile", "docker"}, {"Makefile", "make"},
 	}
 	for _, marker := range markers {
-		files, _ := filepath.Glob(filepath.Join(dir, marker.file))
+		files, _ := fs.Glob(root, marker.file)
 		for _, file := range files {
-			if stat, err := os.Stat(file); err == nil && stat.Mode().IsRegular() {
+			if stat, err := fs.Stat(root, file); err == nil && stat.Mode().IsRegular() {
+				if marker.kind == "go" && hasTaskfile && !hasGoMainPackage(dir) {
+					return "task"
+				}
 				return marker.kind
 			}
 		}
 	}
+	if hasTaskfile {
+		return "task"
+	}
 	return "custom"
 }
 
+func hasGoMainPackage(dir string) bool {
+	found := false
+	_ = filepath.WalkDir(dir, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			if file != dir {
+				if name == "vendor" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+					return fs.SkipDir
+				}
+				if info, err := os.Stat(filepath.Join(file, "go.mod")); err == nil && info.Mode().IsRegular() {
+					return fs.SkipDir
+				}
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") ||
+			strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+			return nil
+		}
+		pkg, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.PackageClauseOnly)
+		if err == nil && pkg.Name.Name == "main" {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
 func refreshGit(ctx context.Context, p *Project) {
+	refreshGitWithDetails(ctx, p, nil)
+}
+
+type gitVariables struct {
+	tag, log string
+}
+
+func refreshGitWithDetails(ctx context.Context, p *Project, details *gitVariables) {
 	p.Commit, p.Branch, p.Remote, p.Dirty = "", "", "", false
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -246,6 +306,12 @@ func refreshGit(ctx context.Context, p *Project) {
 		return
 	}
 	p.Commit = call("rev-parse", "HEAD")
+	if details != nil && p.Commit != "" {
+		tags := call("tag", "--points-at", p.Commit, "--sort=refname")
+		details.tag, _, _ = strings.Cut(tags, "\n")
+		details.tag = strings.TrimSpace(details.tag)
+		details.log = call("log", "-1", "--date=iso-strict", "--format=【%h】%cd   %an  %s", p.Commit, "--")
+	}
 	p.Branch = call("branch", "--show-current")
 	p.Dirty = call("-c", "core.fsmonitor=false", "status", "--porcelain") != ""
 	remote := call("remote", "get-url", "origin")

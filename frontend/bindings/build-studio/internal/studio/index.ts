@@ -3,6 +3,7 @@
 
 export type {
     Artifact,
+    ArtifactGroup,
     Component,
     Credential,
     CredentialRequest,
@@ -12,6 +13,7 @@ export type {
     LogPage,
     Overview,
     Pipeline,
+    PipelineTag,
     Plan,
     PlannedStep,
     Project,

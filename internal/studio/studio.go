@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log"
+	"path/filepath"
 	"sync"
 
 	"github.com/gogf/gf/v2/database/gdb"
@@ -26,6 +27,10 @@ type Studio struct {
 }
 
 func Open(root string, notify func()) (*Studio, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
 	db, err := openStore(root)
 	if err != nil {
 		return nil, err

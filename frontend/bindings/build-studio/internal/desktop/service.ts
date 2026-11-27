@@ -21,6 +21,10 @@ export function AddToolVersion(name: string, version: string, path: string): $Ca
     return $Call.ByID(3732063747, name, version, path);
 }
 
+export function ArtifactGroups(executionID: string): $CancellablePromise<studio$0.ArtifactGroup[] | null> {
+    return $Call.ByID(523749430, executionID);
+}
+
 export function Artifacts(): $CancellablePromise<studio$0.Artifact[] | null> {
     return $Call.ByID(2711428007);
 }
@@ -59,6 +63,10 @@ export function DeleteCredential(id: string): $CancellablePromise<void> {
 
 export function DeletePipeline(id: string): $CancellablePromise<void> {
     return $Call.ByID(1867315849, id);
+}
+
+export function DeletePipelineTag(id: string): $CancellablePromise<void> {
+    return $Call.ByID(2475889039, id);
 }
 
 export function DeleteProject(id: string): $CancellablePromise<void> {
@@ -105,6 +113,10 @@ export function PickFolder(): $CancellablePromise<string> {
     return $Call.ByID(969976021);
 }
 
+export function PipelineTags(): $CancellablePromise<studio$0.PipelineTag[] | null> {
+    return $Call.ByID(1955804427);
+}
+
 export function Pipelines(): $CancellablePromise<studio$0.Pipeline[] | null> {
     return $Call.ByID(1919430787);
 }
@@ -131,6 +143,10 @@ export function SaveCredential(request: studio$0.CredentialRequest): $Cancellabl
 
 export function SavePipeline(p: studio$0.Pipeline): $CancellablePromise<studio$0.Pipeline> {
     return $Call.ByID(4148189423, p);
+}
+
+export function SavePipelineTag(tag: studio$0.PipelineTag): $CancellablePromise<studio$0.PipelineTag> {
+    return $Call.ByID(1878458405, tag);
 }
 
 export function SaveProject(p: studio$0.Project): $CancellablePromise<studio$0.Project> {

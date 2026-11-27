@@ -295,6 +295,65 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
 .dialog-footer-actions { justify-content: flex-end; }
 .pipeline-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.pipeline-dialog {
+  height: min(820px, calc(100dvh - 48px));
+
+  .ep-dialog__header { flex-shrink: 0; }
+  .ep-dialog__body { display: grid; grid-template-columns: clamp(178px, 25%, 245px) minmax(0, 1fr); flex: 1; overflow: hidden; }
+}
+.pipeline-outline, .pipeline-content { min-height: 0; overflow: auto; }
+.pipeline-outline {
+  padding: 4px 12px 4px 3px;
+  border-right: 1px solid var(--line);
+
+  ol { display: grid; gap: 3px; padding: 0; margin-top: 4px; list-style: none; }
+  ol ol { margin: 2px 0 7px 12px; padding-left: 8px; border-left: 1px solid var(--line); }
+  .outline-name {
+    width: 100%;
+    min-width: 0;
+    padding: 7px 5px;
+    overflow: hidden;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    font-weight: 650;
+  }
+  ol ol .outline-name { padding-block: 5px; color: var(--muted); font-size: 12px; font-weight: 500; }
+  button:hover { background: var(--canvas); }
+  button[aria-current] { background: var(--ep-color-primary-light-9); color: var(--accent-dark); }
+
+  .outline-entry { position: relative; min-width: 0; }
+  .outline-row { display: flex; align-items: center; gap: 2px; }
+  .outline-grip {
+    display: grid; place-items: center; flex: 0 0 18px; height: 26px;
+    color: var(--muted); cursor: grab; user-select: none;
+  }
+  .outline-grip:active { cursor: grabbing; }
+  .outline-grip svg { pointer-events: none; }
+  .outline-actions { display: flex; align-items: center; gap: 1px; flex-shrink: 0; }
+  .outline-actions button {
+    display: grid; place-items: center; min-width: 22px; height: 24px; padding: 0 3px;
+    border: 0; border-radius: 4px; background: transparent; color: var(--muted);
+    white-space: nowrap; font-size: 11px;
+  }
+  .outline-actions button:hover { background: var(--canvas); color: var(--accent-dark); }
+  .outline-actions .outline-delete:hover { color: #c6283e; }
+  .outline-actions button:disabled { opacity: .5; cursor: default; }
+  .drag-source > .outline-row { opacity: .55; }
+  .drop-before::before, .drop-after::after {
+    position: absolute; z-index: 1; inset-inline: 0; height: 2px; border-radius: 2px;
+    background: var(--accent); content: ''; pointer-events: none;
+  }
+  .drop-before::before { top: -2px; }
+  .drop-after::after { bottom: -2px; }
+}
+.pipeline-content { align-content: start; padding: 8px 10px 8px 18px; }
+.pipeline-error { margin-bottom: 10px; text-align: left; }
 .form-stack { display: grid; gap: 12px; }
 .form-grid, .source-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .ep-form .ep-form-item {
@@ -339,7 +398,15 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 .script-preview { margin-top: 4px; }
 .preview-problems { display: block; padding-left: 26px; }
 .editor-stage, .editor-step { display: grid; gap: 9px; border: 1px solid var(--line); border-radius: 8px; padding: 9px; background: #fafafd; }
-.editor-step { background: #fff; margin-left: 10px; }
+.editor-step {
+  margin-inline-start: 10px;
+  padding: 11px 12px;
+  background: var(--surface);
+  border-color: #d8dcea;
+  border-inline-start: 3px solid #b7bed5;
+}
+.editor-step + .editor-step { margin-block-start: 5px; }
+.editor-step:focus-within, .editor-step.is-active { border-inline-start-color: var(--accent); }
 .editor-row { display: flex; gap: 6px; align-items: flex-start; }
 .editor-name { flex: 1; }
 .editor-component { width: 115px; }

@@ -55,7 +55,11 @@ func TestRerunKeepsPipelineVersionAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pipeline, err := s.SavePipeline(Pipeline{Name: "Archive app", Stages: []Stage{archiveStage("app.txt")}})
+	checkPath := testToolScript(t, "check-artifacts", "test -d \"$1\"", "if not exist \"%~1\\.\" exit /b 1")
+	pipeline, err := s.SavePipeline(Pipeline{Name: "Archive app", Stages: []Stage{
+		archiveStage("app.txt"),
+		{Name: "Check artifacts", Steps: []Step{commandStep("Check artifact path", checkPath, "${runtime.artifactDir}", "${runtime.artifactId}")}},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +78,13 @@ func TestRerunKeepsPipelineVersionAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForSuccess(t, s, first.ID)
+	firstDir := s.artifactDir(project.ID, first.ID)
+	if got := preview.Steps[1].Args[0]; got != firstDir || !filepath.IsAbs(got) {
+		t.Fatalf("preview artifact directory = %q, want %q", got, firstDir)
+	}
+	if got := preview.Steps[1].Args[1]; got != first.ID {
+		t.Fatalf("preview artifact ID = %q, want %q", got, first.ID)
+	}
 
 	pipeline.Stages = []Stage{archiveStage("missing.txt")}
 	if _, err := s.SavePipeline(pipeline); err != nil {
@@ -94,6 +105,12 @@ func TestRerunKeepsPipelineVersionAndArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForSuccess(t, s, second.ID)
+	if got := old.Steps[1].Args[0]; got == firstDir || got != s.artifactDir(project.ID, second.ID) {
+		t.Fatalf("rerun artifact directory = %q, execution = %s", got, second.ID)
+	}
+	if got := old.Steps[1].Args[1]; got != second.ID {
+		t.Fatalf("rerun artifact ID = %q, want %q", got, second.ID)
+	}
 	items, err := s.Artifacts()
 	if err != nil || len(items) != 2 {
 		t.Fatalf("expected two archives, got %+v, %v", items, err)
