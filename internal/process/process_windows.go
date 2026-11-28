@@ -13,6 +13,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// command 为 Windows 构造外部命令。普通程序直接启动，批处理文件由系统的 cmd.exe 执行。
+// 批处理路径与参数先检查 cmd.exe 的特殊字符，再逐项加引号构造命令行。
 func command(path string, args []string) (*exec.Cmd, error) {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".cmd", ".bat":
@@ -41,6 +43,8 @@ func command(path string, args []string) (*exec.Cmd, error) {
 	}
 }
 
+// startTree 创建关闭即终止组内进程的 Windows Job Object。
+// 先挂起启动进程，待其加入 Job 后恢复运行，确保它创建的后代也受清理约束。
 func startTree(cmd *exec.Cmd) (func(), error) {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -74,6 +78,7 @@ func startTree(cmd *exec.Cmd) (func(), error) {
 	return stop, nil
 }
 
+// enrollAndResume 将挂起的进程加入 Job Object，然后恢复执行。失败时由调用方终止并等待该进程。
 func enrollAndResume(job windows.Handle, process *os.Process) error {
 	const suspendResume = 0x0800
 	access := uint32(windows.PROCESS_SET_QUOTA | windows.PROCESS_TERMINATE | suspendResume)

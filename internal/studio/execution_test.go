@@ -15,7 +15,11 @@ func TestOpenKeepsVersionTwoData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, importErr := s.Import(t.Context(), ImportRequest{Source: "local", Value: t.TempDir(), Name: "Version two project"})
+	project, importErr := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  t.TempDir(),
+		Name:   "Version two project",
+	})
 	_, versionErr := s.db.Exec(t.Context(), "DROP TABLE custom_tool; DROP TABLE credential; PRAGMA user_version=2;")
 	s.Close()
 	if importErr != nil || versionErr != nil {
@@ -51,15 +55,25 @@ func TestRerunKeepsPipelineVersionAndArchive(t *testing.T) {
 	}
 	defer s.Close()
 
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: workspace, Name: "Test app"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  workspace,
+		Name:   "Test app",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	checkPath := testToolScript(t, "check-artifacts", "test -d \"$1\"", "if not exist \"%~1\\.\" exit /b 1")
-	pipeline, err := s.SavePipeline(Pipeline{Name: "Archive app", Stages: []Stage{
-		archiveStage("app.txt"),
-		{Name: "Check artifacts", Steps: []Step{commandStep("Check artifact path", checkPath, "${runtime.artifactDir}", "${runtime.artifactId}")}},
-	}})
+	pipeline, err := s.SavePipeline(Pipeline{
+		Name: "Archive app",
+		Stages: []Stage{
+			archiveStage("app.txt"),
+			{
+				Name:  "Check artifacts",
+				Steps: []Step{commandStep("Check artifact path", checkPath, "${runtime.artifactDir}", "${runtime.artifactId}")},
+			},
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +81,9 @@ func TestRerunKeepsPipelineVersionAndArchive(t *testing.T) {
 	if _, err := s.SaveProject(project); err != nil {
 		t.Fatal(err)
 	}
-	request := RunRequest{ProjectID: project.ID}
+	request := RunRequest{
+		ProjectID: project.ID,
+	}
 	preview, err := s.Preview(t.Context(), request)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +110,9 @@ func TestRerunKeepsPipelineVersionAndArchive(t *testing.T) {
 		t.Fatal("starting with an outdated preview succeeded")
 	}
 
-	rerun := RunRequest{RerunID: first.ID}
+	rerun := RunRequest{
+		RerunID: first.ID,
+	}
 	old, err := s.Preview(t.Context(), rerun)
 	if err != nil || old.Pipeline.Version != 1 || old.Steps[0].Pattern != "app.txt" {
 		t.Fatalf("unexpected historical plan: %+v, %v", old, err)

@@ -11,12 +11,14 @@ import (
 	"unicode/utf8"
 )
 
+// logWriter 将步骤日志与进程输出写入同一个文件。互斥锁保护并发写入和首次写入错误。
 type logWriter struct {
 	file *os.File
 	mu   sync.Mutex
 	err  error
 }
 
+// Write 在持锁状态下写入一段内容。首次写入错误会保留，后续写操作可以直接返回同一错误。
 func (w *logWriter) Write(data []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -28,16 +30,19 @@ func (w *logWriter) Write(data []byte) (int, error) {
 	return n, err
 }
 
+// Note 写入带本地时间的日志行。格式化写入的错误可由调用方随后通过 Err 或 Sync 读取。
 func (w *logWriter) Note(format string, args ...any) {
 	_, _ = fmt.Fprintf(w, "\n[%s] %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
 }
 
+// Err 返回当前已记录的写入错误，在写入成功或尚未写入时返回 nil。
 func (w *logWriter) Err() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.err
 }
 
+// Sync 优先返回已记录的写入错误，否则将日志文件的缓冲内容同步到存储设备。
 func (w *logWriter) Sync() error {
 	if err := w.Err(); err != nil {
 		return err
@@ -45,12 +50,16 @@ func (w *logWriter) Sync() error {
 	return w.file.Sync()
 }
 
+// Close 释放日志文件句柄。执行流程会先通过 Sync 检查日志写入是否成功。
 func (w *logWriter) Close() { _ = w.file.Close() }
 
+// logPath 根据执行 ID 拼出日志文件在应用数据目录下的路径。
 func (s *Studio) logPath(id string) string {
 	return filepath.Join(s.root, "logs", id, "execution.log")
 }
 
+// openLog 打开指定执行的日志。create 为 true 时创建父目录并独占创建文件，原有日志文件会触发错误。
+// create 为 false 时仅读取已有日志文件。
 func (s *Studio) openLog(id string, create bool) (*logWriter, error) {
 	path := s.logPath(id)
 	flag := os.O_RDONLY
@@ -64,9 +73,13 @@ func (s *Studio) openLog(id string, create bool) (*logWriter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &logWriter{file: f}, nil
+	return &logWriter{
+		file: f,
+	}, nil
 }
 
+// ReadLog 每次最多读取 64 KiB，并返回下一次读取所需的字节偏移和当前文件大小。
+// 日志尚未创建时返回空页。日志仍在写入或页后仍有内容时，末尾跨边界的 UTF-8 字符留给下次读取。
 func (s *Studio) ReadLog(id string, offset int64) (LogPage, error) {
 	run, err := s.Execution(id)
 	if err != nil {
@@ -103,9 +116,14 @@ func (s *Studio) ReadLog(id string, offset int64) (LogPage, error) {
 			}
 		}
 	}
-	return LogPage{Text: strings.ToValidUTF8(string(buf), "�"), Offset: offset + int64(len(buf)), Size: size}, nil
+	return LogPage{
+		Text:   strings.ToValidUTF8(string(buf), "�"),
+		Offset: offset + int64(len(buf)),
+		Size:   size,
+	}, nil
 }
 
+// ExportLog 将指定执行的现有日志复制到新文件。目标已存在时返回错误，复制或关闭失败时清理部分写入的文件。
 func (s *Studio) ExportLog(id, path string) error {
 	run, err := s.Execution(id)
 	if err != nil {

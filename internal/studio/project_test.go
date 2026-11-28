@@ -58,7 +58,10 @@ func TestImportHTTPGitRepository(t *testing.T) {
 			defer server.Close()
 
 			address := server.URL + strings.TrimSuffix(prefix, "/")
-			request := ImportRequest{Source: "git", Value: address}
+			request := ImportRequest{
+				Source: "git",
+				Value:  address,
+			}
 			if name == "authenticated" {
 				u, err := url.Parse(address)
 				if err != nil {
@@ -67,8 +70,13 @@ func TestImportHTTPGitRepository(t *testing.T) {
 				saveCredential := func(host string) string {
 					t.Helper()
 					credential, err := s.SaveCredential(CredentialRequest{
-						Credential: Credential{Name: "HTTP Git", Kind: "git", Host: host, Username: username},
-						Secret:     password,
+						Credential: Credential{
+							Name:     "HTTP Git",
+							Kind:     "git",
+							Host:     host,
+							Username: username,
+						},
+						Secret: password,
 					})
 					if err != nil {
 						t.Fatal(err)
@@ -120,7 +128,11 @@ func TestOpenAllowsNamedProjectsInSameDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := ImportRequest{Source: "local", Value: workspace, Name: "First project"}
+	request := ImportRequest{
+		Source: "local",
+		Value:  workspace,
+		Name:   "First project",
+	}
 	original, importErr := old.Import(t.Context(), request)
 	_, schemaErr := old.db.Exec(t.Context(), `
 		DROP TABLE project_pipeline;
@@ -170,15 +182,35 @@ func TestImportSelectsTaskPipeline(t *testing.T) {
 		name, kind string
 		files      map[string]string
 	}{
-		{"Taskfile only", "task", map[string]string{"Taskfile.yml": taskfile}},
-		{"Go library with Taskfile", "task", map[string]string{
-			"Taskfile.yaml": taskfile, "go.mod": module, "library.go": "package library\n// package main",
-			"vendor/example/app.go": "package main", "library_test.go": "package main",
-			"testdata/app/main.go": "package main", "example/go.mod": module, "example/main.go": "package main",
-		}},
-		{"Go app with Taskfile", "go", map[string]string{"Taskfile.yml": taskfile, "go.mod": module, "main.go": "package main"}},
-		{"Go app in cmd", "go", map[string]string{"Taskfile.yml": taskfile, "go.mod": module, "cmd/app/start.go": "package main"}},
-		{"Go library without Taskfile", "go", map[string]string{"go.mod": module, "library.go": "package library"}},
+		{
+			"Taskfile only",
+			"task",
+			map[string]string{"Taskfile.yml": taskfile},
+		},
+		{
+			"Go library with Taskfile",
+			"task",
+			map[string]string{
+				"Taskfile.yaml": taskfile, "go.mod": module, "library.go": "package library\n// package main",
+				"vendor/example/app.go": "package main", "library_test.go": "package main",
+				"testdata/app/main.go": "package main", "example/go.mod": module, "example/main.go": "package main",
+			},
+		},
+		{
+			"Go app with Taskfile",
+			"go",
+			map[string]string{"Taskfile.yml": taskfile, "go.mod": module, "main.go": "package main"},
+		},
+		{
+			"Go app in cmd",
+			"go",
+			map[string]string{"Taskfile.yml": taskfile, "go.mod": module, "cmd/app/start.go": "package main"},
+		},
+		{
+			"Go library without Taskfile",
+			"go",
+			map[string]string{"go.mod": module, "library.go": "package library"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "[project]")
@@ -191,7 +223,11 @@ func TestImportSelectsTaskPipeline(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			p, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: root, Name: tc.name})
+			p, err := s.Import(t.Context(), ImportRequest{
+				Source: "local",
+				Value:  root,
+				Name:   tc.name,
+			})
 			if err != nil || p.Kind != tc.kind || p.PipelineID != tc.kind {
 				t.Fatalf("want kind and pipeline %q, got %q and %q (%v)", tc.kind, p.Kind, p.PipelineID, err)
 			}

@@ -20,12 +20,18 @@ func TestArtifactGroupsByExecution(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, filename), []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: dir, Name: "Artifact groups"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  dir,
+		Name:   "Artifact groups",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pipeline, err := s.SavePipeline(Pipeline{
-		Name: "Archive twice", TagID: "qa", Stages: []Stage{archiveStage(filename), archiveStage(filename)},
+		Name:   "Archive twice",
+		TagID:  "qa",
+		Stages: []Stage{archiveStage(filename), archiveStage(filename)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +39,10 @@ func TestArtifactGroupsByExecution(t *testing.T) {
 
 	var runs []Execution
 	for range 2 {
-		request := RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID}
+		request := RunRequest{
+			ProjectID:  project.ID,
+			PipelineID: pipeline.ID,
+		}
 		plan, err := s.Preview(t.Context(), request)
 		if err != nil {
 			t.Fatal(err)
@@ -98,18 +107,27 @@ func TestArchiveMultiplePathsInOneStep(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: dir, Name: "Multiple archive paths"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  dir,
+		Name:   "Multiple archive paths",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pipeline, err := s.SavePipeline(Pipeline{
-		Name: "Archive release", Params: map[string]string{"config": "config/*.{yaml,yml}"},
+		Name:   "Archive release",
+		Params: map[string]string{"config": "config/*.{yaml,yml}"},
 		Stages: []Stage{archiveStage(" dist/\r\n./dist/*.bin\r\n\r\ndeploy.sh\r\n${params.config}\r\nmissing/*.zip")},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID, Params: map[string]string{"config": "../config.yml"}}
+	request := RunRequest{
+		ProjectID:  project.ID,
+		PipelineID: pipeline.ID,
+		Params:     map[string]string{"config": "../config.yml"},
+	}
 	plan, err := s.Preview(t.Context(), request)
 	if err != nil || len(plan.Problems) != 1 || !strings.Contains(plan.Problems[0], "../config.yml") {
 		t.Fatalf("preview did not reject the invalid rule: %v, %v", plan.Problems, err)

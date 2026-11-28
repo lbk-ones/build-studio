@@ -21,6 +21,7 @@ import (
 
 var versionLabel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$`)
 
+// toolConfiguration 在同一读取事务中加载全局工具路径和已登记版本，并检查每个版本的可执行文件当前是否可用。
 func (s *Studio) toolConfiguration() (map[string]string, map[string][]ToolVersion, error) {
 	tx, err := s.db.Begin(context.Background())
 	if err != nil {
@@ -42,7 +43,11 @@ func (s *Studio) toolConfiguration() (map[string]string, map[string][]ToolVersio
 	versions := make(map[string][]ToolVersion)
 	for _, row := range rows {
 		name := row["name"].String()
-		version := ToolVersion{Version: row["version"].String(), Path: row["path"].String(), Managed: row["managed"].Bool()}
+		version := ToolVersion{
+			Version: row["version"].String(),
+			Path:    row["path"].String(),
+			Managed: row["managed"].Bool(),
+		}
 		_, err := explicitTool(version.Path)
 		version.Available = err == nil
 		versions[name] = append(versions[name], version)
@@ -50,6 +55,7 @@ func (s *Studio) toolConfiguration() (map[string]string, map[string][]ToolVersio
 	return paths, versions, nil
 }
 
+// toolCatalog 合并内置和自定义工具定义，按工具标识应用自定义定义，供预览解析显示名称。
 func (s *Studio) toolCatalog() ([]Tool, error) {
 	custom, err := listJSON[ToolDefinition](s.db.Model("custom_tool").OrderAsc("name"), "definition")
 	if err != nil {
@@ -57,7 +63,11 @@ func (s *Studio) toolCatalog() ([]Tool, error) {
 	}
 	result := append([]Tool{}, tools...)
 	for _, item := range custom {
-		tool := Tool{Name: item.Name, Label: item.Label, VersionArg: item.VersionArgs}
+		tool := Tool{
+			Name:       item.Name,
+			Label:      item.Label,
+			VersionArg: item.VersionArgs,
+		}
 		if i := slices.IndexFunc(result, func(entry Tool) bool { return entry.Name == item.Name }); i >= 0 {
 			result[i] = tool
 		} else {
@@ -72,7 +82,11 @@ func (s *Studio) findTool(name string) (Tool, error) {
 	if err == errRecordMissing {
 		return findTool(name)
 	}
-	return Tool{Name: custom.Name, Label: custom.Label, VersionArg: custom.VersionArgs}, err
+	return Tool{
+		Name:       custom.Name,
+		Label:      custom.Label,
+		VersionArg: custom.VersionArgs,
+	}, err
 }
 
 var toolNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
@@ -277,6 +291,8 @@ func findTool(name string) (Tool, error) {
 	return Tool{}, fmt.Errorf("未知工具 %s", name)
 }
 
+// resolveTool 按工具配置解析可执行文件。优先检查项目路径、显式绝对路径及项目自带的 Maven 或 Gradle 包装脚本，
+// 随后使用全局路径和该工具适用的环境查找规则，例如 PATH 或 JAVA_HOME。
 func resolveTool(name, dir string, overrides, defaults map[string]string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("请选择或创建一条有效的流水线")
@@ -375,6 +391,7 @@ func selectedPath(name string, overrides, defaults map[string]string) string {
 	return defaults[name]
 }
 
+// toolVersionAtPath 根据实际可执行文件路径查找已登记版本，路径键会按平台处理大小写。
 func toolVersionAtPath(versions []ToolVersion, path string) string {
 	for _, version := range versions {
 		if pathKey(version.Path) == pathKey(path) {
@@ -384,6 +401,7 @@ func toolVersionAtPath(versions []ToolVersion, path string) string {
 	return ""
 }
 
+// availableToolVersion 在已登记版本中查找指定且当前可执行的版本，不可用时返回配置错误。
 func availableToolVersion(versions []ToolVersion, name, version string) (ToolVersion, error) {
 	index := slices.IndexFunc(versions, func(item ToolVersion) bool { return item.Version == version && item.Available })
 	if index < 0 {
@@ -392,6 +410,8 @@ func availableToolVersion(versions []ToolVersion, name, version string) (ToolVer
 	return versions[index], nil
 }
 
+// toolEnvironment 根据步骤固定版本、项目工具和全局配置构造进程环境变量。
+// 工具目录按优先级去重后放在系统 PATH 之前，并按所选工具设置 Go 或 Java 所需的环境变量。
 func toolEnvironment(name, pinnedPath string, overrides, defaults map[string]string, versions map[string][]ToolVersion) (map[string]string, error) {
 	env := make(map[string]string)
 	var dirs []string
@@ -443,6 +463,7 @@ func toolEnvironment(name, pinnedPath string, overrides, defaults map[string]str
 	return env, nil
 }
 
+// environmentPairs 将计划中的环境变量映射转换成 KEY=VALUE 列表，供进程启动时叠加到继承的环境里。
 func environmentPairs(values map[string]string) []string {
 	env := make([]string, 0, len(values))
 	for key, value := range values {

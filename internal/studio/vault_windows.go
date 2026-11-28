@@ -18,8 +18,14 @@ func (s *Studio) openSecret(id string, data []byte) ([]byte, error) {
 
 func windowsSecret(id string, data []byte, encrypt bool) ([]byte, error) {
 	entropy := []byte(id)
-	input := windows.DataBlob{Size: uint32(len(data)), Data: unsafe.SliceData(data)}
-	salt := windows.DataBlob{Size: uint32(len(entropy)), Data: unsafe.SliceData(entropy)}
+	input := windows.DataBlob{
+		Size: uint32(len(data)),
+		Data: unsafe.SliceData(data),
+	}
+	salt := windows.DataBlob{
+		Size: uint32(len(entropy)),
+		Data: unsafe.SliceData(entropy),
+	}
 	var output windows.DataBlob
 	var err error
 	if encrypt {

@@ -43,6 +43,7 @@ func (s *Studio) Credentials() ([]Credential, error) {
 	return listJSON[Credential](s.db.Model("credential").Order("json_extract(metadata, '$.name') COLLATE NOCASE"), "metadata")
 }
 
+// credential 只读取凭证元数据，供预览检查凭证类型并记录其修订号。
 func (s *Studio) credential(id string) (Credential, error) {
 	item, err := readJSON[Credential](s.db.Model("credential").Where("id", id), "metadata")
 	if err == errRecordMissing {
@@ -136,7 +137,10 @@ func (s *Studio) SaveCredential(request CredentialRequest) (Credential, error) {
 			} else {
 				request.Passphrase = ""
 			}
-			secret := credentialSecret{Secret: request.Secret, Passphrase: request.Passphrase}
+			secret := credentialSecret{
+				Secret:     request.Secret,
+				Passphrase: request.Passphrase,
+			}
 			if item.Kind == "s3" {
 				secret.SessionToken = request.SessionToken
 			}
@@ -187,6 +191,8 @@ func (s *Studio) DeleteCredential(id string) error {
 	})
 }
 
+// credentialSecret 读取凭证元数据并解密秘密字段。提供修订号时先核对它是否仍与计划一致。
+// 凭证更新后，使用旧修订号的步骤需要重新预览。
 func (s *Studio) credentialSecret(id, revision string) (Credential, credentialSecret, error) {
 	var item Credential
 	var secret credentialSecret

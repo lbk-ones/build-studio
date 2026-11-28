@@ -82,7 +82,10 @@ func (s *Studio) deleteArtifacts(ctx context.Context, selected string) (int, err
 			if err := root.Rename(source, trash); err != nil {
 				return err
 			}
-			moved = append(moved, trashedArtifact{source, trash})
+			moved = append(moved, trashedArtifact{
+				source,
+				trash,
+			})
 		}
 		count = len(items)
 		_, err = model.Delete()

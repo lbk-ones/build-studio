@@ -23,9 +23,15 @@ func TestDockerDeliveryUsesScopedRegistryAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	const secret = "fixture-registry-token"
-	credential, err := s.SaveCredential(CredentialRequest{Credential: Credential{
-		Name: "Harbor fixture", Kind: "registry", Host: "harbor.example.test", Username: "robot",
-	}, Secret: secret})
+	credential, err := s.SaveCredential(CredentialRequest{
+		Credential: Credential{
+			Name:     "Harbor fixture",
+			Kind:     "registry",
+			Host:     "harbor.example.test",
+			Username: "robot",
+		},
+		Secret: secret,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,18 +40,40 @@ func TestDockerDeliveryUsesScopedRegistryAuthentication(t *testing.T) {
 		t.Fatal(err)
 	}
 	image := "harbor.example.test/build/app:test"
-	pipeline, err := s.SavePipeline(Pipeline{Name: "Docker delivery", Stages: []Stage{{Name: "Publish", Steps: []Step{
-		{Name: "Build", Component: dockerBuildComponent, Settings: map[string]string{"image": image}},
-		{Name: "Push", Component: dockerPushComponent, CredentialID: credential.ID, Settings: map[string]string{"image": image}},
-	}}}})
+	pipeline, err := s.SavePipeline(Pipeline{
+		Name: "Docker delivery",
+		Stages: []Stage{{
+			Name: "Publish",
+			Steps: []Step{
+				{
+					Name:      "Build",
+					Component: dockerBuildComponent,
+					Settings:  map[string]string{"image": image},
+				},
+				{
+					Name:         "Push",
+					Component:    dockerPushComponent,
+					CredentialID: credential.ID,
+					Settings:     map[string]string{"image": image},
+				},
+			},
+		}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: work, Name: "Docker fixture"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  work,
+		Name:   "Docker fixture",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID}
+	request := RunRequest{
+		ProjectID:  project.ID,
+		PipelineID: pipeline.ID,
+	}
 	plan, err := s.Preview(t.Context(), request)
 	if err != nil || len(plan.Problems) != 0 {
 		t.Fatalf("preview: %v, %v", plan.Problems, err)
@@ -69,7 +97,9 @@ func TestDockerDeliveryUsesScopedRegistryAuthentication(t *testing.T) {
 		t.Fatalf("registry config leaked: %v, %v", matches, err)
 	}
 	configDir := t.TempDir()
-	if err := writeDockerConfig(configDir, credential, credentialSecret{Secret: secret}); err != nil {
+	if err := writeDockerConfig(configDir, credential, credentialSecret{
+		Secret: secret,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(configDir, "config.json"))

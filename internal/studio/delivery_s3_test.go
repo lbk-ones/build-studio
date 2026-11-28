@@ -49,7 +49,10 @@ func TestS3DeliveryFromPipeline(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			parts <- uploadedPart{number: query.Get("partNumber"), size: size}
+			parts <- uploadedPart{
+				number: query.Get("partNumber"),
+				size:   size,
+			}
 			w.Header().Set("ETag", `"test-part"`)
 		case r.Method == http.MethodPost && r.URL.Path == largePath && query.Get("uploadId") == "test-upload":
 			w.Header().Set("Content-Type", "application/xml")
@@ -67,8 +70,14 @@ func TestS3DeliveryFromPipeline(t *testing.T) {
 	}
 	defer s.Close()
 	credential, err := s.SaveCredential(CredentialRequest{
-		Credential: Credential{Name: "Test S3", Kind: "s3", Host: server.URL + "/", Username: accessKey},
-		Secret:     secretKey, SessionToken: sessionToken,
+		Credential: Credential{
+			Name:     "Test S3",
+			Kind:     "s3",
+			Host:     server.URL + "/",
+			Username: accessKey,
+		},
+		Secret:       secretKey,
+		SessionToken: sessionToken,
 	})
 	if err != nil || credential.Host != server.URL {
 		t.Fatalf("saving S3 credential: %v", err)
@@ -91,19 +100,38 @@ func TestS3DeliveryFromPipeline(t *testing.T) {
 	if err := os.Truncate(largeFile, largeSize); err != nil {
 		t.Fatal(err)
 	}
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: work, Name: "S3 project"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  work,
+		Name:   "S3 project",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	pipeline, err := s.SavePipeline(Pipeline{Name: "S3 pipeline", Stages: []Stage{{Name: "Publish", Steps: []Step{
-		{Name: "S3 upload", Component: s3UploadComponent, CredentialID: credential.ID, Settings: map[string]string{
-			"source": "dist/**/*", "bucket": "build-releases", "region": "us-test-1", "prefix": "releases/${params.version}/",
+	pipeline, err := s.SavePipeline(Pipeline{
+		Name: "S3 pipeline",
+		Stages: []Stage{{
+			Name: "Publish",
+			Steps: []Step{
+				{
+					Name:         "S3 upload",
+					Component:    s3UploadComponent,
+					CredentialID: credential.ID,
+					Settings: map[string]string{
+						"source": "dist/**/*", "bucket": "build-releases", "region": "us-test-1", "prefix": "releases/${params.version}/",
+					},
+				},
+			},
 		}},
-	}}}})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID, Params: map[string]string{"version": "v1"}}
+	request := RunRequest{
+		ProjectID:  project.ID,
+		PipelineID: pipeline.ID,
+		Params:     map[string]string{"version": "v1"},
+	}
 	plan, err := s.Preview(t.Context(), request)
 	if err != nil || len(plan.Problems) != 0 {
 		t.Fatalf("preview: %v, %v", plan.Problems, err)

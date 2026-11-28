@@ -35,8 +35,14 @@ func Open(root string, notify func()) (*Studio, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Studio{db: db, root: root, notify: notify, jobs: make(map[string]*job), active: make(map[string]bool),
-		toolInstalls: make(map[string]context.CancelFunc)}
+	s := &Studio{
+		db:           db,
+		root:         root,
+		notify:       notify,
+		jobs:         make(map[string]*job),
+		active:       make(map[string]bool),
+		toolInstalls: make(map[string]context.CancelFunc),
+	}
 	if err := s.recoverArtifactTrash(); err != nil {
 		db.Close(context.Background())
 		return nil, err
@@ -48,6 +54,8 @@ func Open(root string, notify func()) (*Studio, error) {
 	return s, nil
 }
 
+// Close 停止接收任务，取消所有构建与工具安装，并处理仍留在队列中的任务。
+// 等待后台工作完成后关闭数据库，确保收尾过程仍能保存执行状态。
 func (s *Studio) Close() {
 	s.mu.Lock()
 	s.closed = true
@@ -75,6 +83,7 @@ func (s *Studio) Root() string { return s.root }
 
 func (s *Studio) SetDesktopNotifier(notify func(string, string)) { s.desktopNotifier = notify }
 
+// changed 调用已注册的数据变更回调，供桌面端通知前端重新查询状态。
 func (s *Studio) changed() {
 	if s.notify != nil {
 		s.notify()
@@ -87,6 +96,7 @@ func id() string {
 	return hex.EncodeToString(value)
 }
 
+// validID 验证标识是否为 32 个十六进制字符，对应 16 字节的标识格式。
 func validID(value string) bool {
 	if len(value) != 32 {
 		return false
@@ -95,6 +105,8 @@ func validID(value string) bool {
 	return err == nil
 }
 
+// recover 将上次退出时仍处于活动状态的执行标记为中断。
+// 正在运行的步骤标记为中断并补写结束时间，排队步骤标记为跳过。
 func (s *Studio) recover() error {
 	runs, err := listJSON[Execution](s.db.Model("execution").WhereIn("status", []string{Queued, Preparing, Running, Cancelling}), "record")
 	if err != nil {
@@ -118,6 +130,7 @@ func (s *Studio) recover() error {
 	return nil
 }
 
+// cancelled 将上下文超时映射为 TimedOut，其余取消情况映射为 Cancelled。
 func cancelled(ctx context.Context) string {
 	if ctx.Err() == context.DeadlineExceeded {
 		return TimedOut

@@ -1,7 +1,6 @@
 package studio
 
 import (
-	"build-studio/internal/process"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -11,14 +10,41 @@ import (
 	"strings"
 )
 
-func registryAddress(image string) string {
-	first, _, found := strings.Cut(image, "/")
-	if found && (first == "localhost" || strings.ContainsAny(first, ".:")) {
-		return normalizeRegistry(first)
+// dockerConfig 声明构建和推送共同的镜像名要求与仓库凭证类型。
+func dockerConfig(fields ...string) deliveryConfig {
+	return deliveryConfig{
+		fields: fields,
+		validateSettings: func(settings map[string]string) error {
+			if !hasSettings(settings, "image") {
+				return fmt.Errorf("请填写 Docker 镜像名")
+			}
+			return nil
+		},
+		credentialKind:     func(map[string]string) string { return "registry" },
+		optionalCredential: true,
 	}
-	return "docker.io"
 }
 
+func dockerImage(settings map[string]string) (string, error) {
+	image := strings.TrimSpace(settings["image"])
+	if image == "" || strings.HasPrefix(image, "-") || strings.ContainsAny(image, " \t\r\n\\@") {
+		return "", fmt.Errorf("请输入有效的镜像名（仓库/镜像:标签）")
+	}
+	return image, nil
+}
+
+func planDockerTool(p componentPlan, result *PlannedStep) error {
+	path, err := resolveTool("docker", "", p.projectTools, p.globalTools)
+	if err != nil {
+		return err
+	}
+	result.Path, result.Tool = path, "Docker"
+	result.ToolVersion = toolVersionAtPath(p.versions["docker"], path)
+	result.Env, err = toolEnvironment("docker", "", p.projectTools, p.globalTools, p.versions)
+	return err
+}
+
+// normalizeRegistry 将仓库主机名统一为小写，并将 Docker Hub 的常用域名别名归一为 docker.io。
 func normalizeRegistry(host string) string {
 	host = strings.ToLower(host)
 	if host == "index.docker.io" || host == "registry-1.docker.io" {
@@ -27,26 +53,10 @@ func normalizeRegistry(host string) string {
 	return host
 }
 
-func (s *Studio) runDocker(ctx context.Context, dir string, step PlannedStep, credential Credential, secret credentialSecret, output *logWriter) error {
-	args := step.Args
-	env := environmentPairs(step.Env)
-	if step.Component == dockerBuildComponent {
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			return err
-		}
-		defer root.Close()
-		context, err := root.Stat(args[6])
-		if err != nil || !context.IsDir() {
-			return fmt.Errorf("Docker 构建上下文不存在或不在工作目录内：%s", args[6])
-		}
-		file, err := root.Stat(args[2])
-		if err != nil || !file.Mode().IsRegular() {
-			return fmt.Errorf("Dockerfile 不存在或不在工作目录内：%s", args[2])
-		}
-	}
+// runDocker 运行已解析的 Docker 命令。使用凭证时准备临时配置，并在命令结束后清理。
+func runDocker(ctx context.Context, input stepExecution, credential Credential, secret credentialSecret) error {
 	if credential.ID != "" {
-		tmp, err := os.MkdirTemp(s.root, ".docker-auth-")
+		tmp, err := os.MkdirTemp(input.studio.root, ".docker-auth-")
 		if err != nil {
 			return err
 		}
@@ -54,11 +64,12 @@ func (s *Studio) runDocker(ctx context.Context, dir string, step PlannedStep, cr
 		if err := writeDockerConfig(tmp, credential, secret); err != nil {
 			return err
 		}
-		args = append([]string{"--config", tmp}, args...)
+		input.step.Args = append([]string{"--config", tmp}, input.step.Args...)
 	}
-	return process.Run(ctx, step.Path, dir, args, env, output, output)
+	return runPlannedCommand(ctx, input)
 }
 
+// writeDockerConfig 将指定仓库的认证信息写入临时配置，并在需要时复制所选 Docker 上下文的配置。
 func writeDockerConfig(dir string, item Credential, secret credentialSecret) error {
 	address := normalizeRegistry(item.Host)
 	if address == "docker.io" {
@@ -67,9 +78,11 @@ func writeDockerConfig(dir string, item Credential, secret credentialSecret) err
 	config := struct {
 		CurrentContext string                       `json:"currentContext,omitempty"`
 		Auths          map[string]map[string]string `json:"auths,omitempty"`
-	}{Auths: map[string]map[string]string{address: {
-		"auth": base64.StdEncoding.EncodeToString([]byte(item.Username + ":" + secret.Secret)),
-	}}}
+	}{
+		Auths: map[string]map[string]string{address: {
+			"auth": base64.StdEncoding.EncodeToString([]byte(item.Username + ":" + secret.Secret)),
+		}},
+	}
 	source := os.Getenv("DOCKER_CONFIG")
 	if source == "" {
 		if home, err := os.UserHomeDir(); err == nil {

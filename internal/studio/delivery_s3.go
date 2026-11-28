@@ -22,6 +22,37 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
 
+const s3UploadComponent = "s3-upload"
+
+func init() {
+	stepComponents.register(componentRegistration{
+		definition: Component{
+			ID:          s3UploadComponent,
+			Name:        "S3 上传",
+			Category:    "交付",
+			Version:     "1.0.0",
+			Description: "按 Glob 规则将项目文件上传到 AWS S3 或 S3 兼容存储，保留相对于工作目录的路径。访问密钥可在凭证管理中维护。",
+		},
+		handler: component_delivery{
+			deliveryConfig: deliveryConfig{
+				fields: []string{"source", "bucket", "prefix", "region"},
+				validateSettings: func(settings map[string]string) error {
+					if !hasSettings(settings, "source", "bucket") {
+						return fmt.Errorf("请填写本地文件规则和 S3 存储桶")
+					}
+					return nil
+				},
+				credentialKind: func(map[string]string) string { return "s3" },
+			},
+			planDelivery: planS3Upload,
+			runDelivery: func(ctx context.Context, input stepExecution, item Credential, secret credentialSecret) error {
+				return uploadS3Files(ctx, input.plan.Dir, input.step.Settings, item, secret, input.output)
+			},
+		},
+		order: 70,
+	})
+}
+
 var (
 	s3BucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 	s3RegionName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -42,7 +73,9 @@ func normalizeS3Endpoint(value string) (string, error) {
 	return parsed.Scheme + "://" + parsed.Host, nil
 }
 
-func planS3Upload(result *PlannedStep, credential Credential) error {
+// planS3Upload 校验并规范化上传规则、存储桶名、对象键前缀和区域，缺省区域使用 us-east-1。
+// 将解析出的 S3 目标写入步骤详情，供用户预览确认。
+func planS3Upload(_ componentPlan, result *PlannedStep, credential Credential) error {
 	settings := result.Settings
 	source := filepath.ToSlash(strings.TrimSpace(settings["source"]))
 	if err := validatePattern(source); err != nil {
@@ -82,6 +115,8 @@ func planS3Upload(result *PlannedStep, credential Credential) error {
 	return nil
 }
 
+// uploadS3Files 将工作目录中匹配的文件上传到 S3，按对象键前缀加文件相对路径生成对象键。
+// 上传前检查所有对象键。指定自定义端点时启用路径式访问，上传后逐项写入日志。
 func uploadS3Files(ctx context.Context, dir string, settings map[string]string, item Credential, secret credentialSecret, output *logWriter) error {
 	local, err := os.OpenRoot(dir)
 	if err != nil {
@@ -101,11 +136,17 @@ func uploadS3Files(ctx context.Context, dir string, settings map[string]string, 
 	options := s3.Options{
 		Region: settings["region"],
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-			return aws.Credentials{AccessKeyID: item.Username, SecretAccessKey: secret.Secret, SessionToken: secret.SessionToken}, nil
+			return aws.Credentials{
+				AccessKeyID:     item.Username,
+				SecretAccessKey: secret.Secret,
+				SessionToken:    secret.SessionToken,
+			}, nil
 		}),
-		HTTPClient: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}},
+		HTTPClient: &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 	if item.Host != "" {
 		options.BaseEndpoint = aws.String(item.Host)
@@ -127,7 +168,11 @@ func uploadS3Files(ctx context.Context, dir string, settings map[string]string, 
 			return err
 		}
 		key := prefix + name
-		input := &transfermanager.UploadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key), Body: file}
+		input := &transfermanager.UploadObjectInput{
+			Bucket: aws.String(bucket),
+			Key:    aws.String(key),
+			Body:   file,
+		}
 		if contentType := mime.TypeByExtension(path.Ext(name)); contentType != "" {
 			input.ContentType = aws.String(contentType)
 		}

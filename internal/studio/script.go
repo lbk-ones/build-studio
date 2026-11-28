@@ -9,25 +9,23 @@ import (
 	"strings"
 )
 
-const (
-	jsScriptComponent     = "js-script"
-	pythonScriptComponent = "python-script"
-	shellScriptComponent  = "shell-script"
-)
+// componentScript 供各脚本组件共用，统一校验脚本来源并运行已解析的解释器。
+type componentScript struct{}
 
-func scriptTool(component string) string {
-	switch component {
-	case jsScriptComponent:
-		return "node"
-	case pythonScriptComponent:
-		return "python"
-	case shellScriptComponent:
-		return "bash"
-	default:
-		return ""
+// normalize 校验脚本来源和解释器版本格式，清理脚本组件用不到的字段。
+func (componentScript) normalize(_ *Studio, step *Step) error {
+	settings, err := scriptSettings(step.Settings)
+	if err != nil {
+		return fmt.Errorf("步骤 %s · %w", step.Name, err)
 	}
+	if step.ToolVersion != "" && !versionLabel.MatchString(step.ToolVersion) {
+		return fmt.Errorf("步骤 %s 的解释器版本无效", step.Name)
+	}
+	step.Settings, step.Command, step.Pattern, step.CredentialID = settings, "", "", ""
+	return nil
 }
 
+// scriptSettings 校验并整理脚本来源，返回内联正文或脚本文件路径。未指定来源时使用内联模式。
 func scriptSettings(settings map[string]string) (map[string]string, error) {
 	switch settings["source"] {
 	case "", "inline":
@@ -47,40 +45,37 @@ func scriptSettings(settings map[string]string) (map[string]string, error) {
 	}
 }
 
-func planScript(result *PlannedStep, dir string, step Step, resolve func(string) (string, error)) error {
+// planScript 按各组件提供的解释器参数准备脚本入口，并复用工具路径、版本和环境变量解析。
+func planScript(p componentPlan, step Step, result *PlannedStep, interpreter string, interpreterArgs, inlineArgs []string) error {
 	settings, err := scriptSettings(step.Settings)
 	if err != nil {
 		return err
 	}
 	result.Settings = settings
-	if step.Component == pythonScriptComponent {
-		result.Args = append(result.Args, "-u")
-	}
+	result.Args = append(result.Args, interpreterArgs...)
 	if settings["source"] == "inline" {
-		if step.Component == shellScriptComponent {
-			settings["script"] = strings.ReplaceAll(settings["script"], "\r\n", "\n")
-			result.Args = append(result.Args, "-s", "--")
-		} else {
-			result.Args = append(result.Args, "-")
+		result.Args = append(result.Args, inlineArgs...)
+	} else {
+		file, err := p.resolve(settings["file"])
+		if err != nil {
+			return err
 		}
-		return nil
+		if !filepath.IsLocal(file) || strings.ContainsRune(file, 0) || filepath.Clean(file) == "." {
+			return fmt.Errorf("脚本文件必须使用工作目录内的相对路径")
+		}
+		settings["file"] = filepath.Clean(file)
+		result.Args = append(result.Args, filepath.Join(p.dir, settings["file"]))
 	}
-	file, err := resolve(settings["file"])
-	if err != nil {
-		return err
-	}
-	if !filepath.IsLocal(file) || strings.ContainsRune(file, 0) || filepath.Clean(file) == "." {
-		return fmt.Errorf("脚本文件必须使用工作目录内的相对路径")
-	}
-	settings["file"] = filepath.Clean(file)
-	result.Args = append(result.Args, filepath.Join(dir, settings["file"]))
-	return nil
+	return p.planCommand(step, interpreter, result)
 }
 
-func executeScript(ctx context.Context, dir string, step PlannedStep, output *logWriter) error {
+// execute 使用计划中解析好的解释器执行脚本。内联脚本从标准输入读取。
+// 文件脚本在启动前重新检查，需要是工作目录内的普通文件。标准输出和标准错误一起写入任务日志。
+func (componentScript) execute(ctx context.Context, input stepExecution) error {
+	dir, step, output := input.plan.Dir, input.step, input.output
 	if step.Settings["source"] == "inline" {
-		input := strings.NewReader(step.Settings["script"])
-		return process.RunWithInput(ctx, step.Path, dir, step.Args, environmentPairs(step.Env), input, output, output)
+		source := strings.NewReader(step.Settings["script"])
+		return process.RunWithInput(ctx, step.Path, dir, step.Args, environmentPairs(step.Env), source, output, output)
 	}
 
 	root, err := os.OpenRoot(dir)
@@ -93,5 +88,5 @@ func executeScript(ctx context.Context, dir string, step PlannedStep, output *lo
 	if err != nil || !info.Mode().IsRegular() {
 		return fmt.Errorf("脚本文件不存在或不是工作目录内的普通文件：%s", file)
 	}
-	return process.Run(ctx, step.Path, dir, step.Args, environmentPairs(step.Env), output, output)
+	return runPlannedCommand(ctx, input)
 }

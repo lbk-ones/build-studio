@@ -21,18 +21,23 @@ import (
 	"golang.org/x/crypto/ssh/knownhosts"
 )
 
+// scopedConn 将网络连接与步骤上下文的取消回调关联。
 type scopedConn struct {
 	net.Conn
 	stop func() bool
 }
 
+// Close 停止等待上下文取消的回调，再关闭底层连接。
 func (c *scopedConn) Close() error {
 	c.stop()
 	return c.Conn.Close()
 }
 
+// dialStep 按步骤上下文建立连接并应用其截止时间。步骤取消时主动关闭连接，解除阻塞的网络读写。
 func dialStep(ctx context.Context, network, address string) (net.Conn, error) {
-	dialer := net.Dialer{Timeout: 15 * time.Second}
+	dialer := net.Dialer{
+		Timeout: 15 * time.Second,
+	}
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err
@@ -40,9 +45,14 @@ func dialStep(ctx context.Context, network, address string) (net.Conn, error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
-	return &scopedConn{Conn: conn, stop: context.AfterFunc(ctx, func() { _ = conn.Close() })}, nil
+	return &scopedConn{
+		Conn: conn,
+		stop: context.AfterFunc(ctx, func() { _ = conn.Close() }),
+	}, nil
 }
 
+// connectSSH 使用保存的密码或私钥建立 SSH 连接，并按已配置的指纹或本机 known_hosts 验证服务器。
+// 握手受十五秒上限和步骤截止时间共同约束，握手后恢复步骤的连接截止时间。
 func connectSSH(ctx context.Context, item Credential, secret credentialSecret) (*ssh.Client, error) {
 	_, address, err := endpoint(item.Host, "22")
 	if err != nil {
@@ -84,7 +94,9 @@ func connectSSH(ctx context.Context, item Credential, secret credentialSecret) (
 	}
 	_ = conn.SetDeadline(handshake)
 	client, channels, requests, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
-		User: item.Username, Auth: []ssh.AuthMethod{auth}, HostKeyCallback: verify,
+		User:            item.Username,
+		Auth:            []ssh.AuthMethod{auth},
+		HostKeyCallback: verify,
 	})
 	if err != nil {
 		conn.Close()
@@ -95,6 +107,8 @@ func connectSSH(ctx context.Context, item Credential, secret credentialSecret) (
 	return ssh.NewClient(client, channels, requests), nil
 }
 
+// runSSH 在经验证的 SSH 连接中执行远程命令，将标准输出和标准错误写入同一目标。
+// 返回远程会话的结果，执行引擎可以从退出错误读取远程退出码。
 func runSSH(ctx context.Context, script string, item Credential, secret credentialSecret, output io.Writer) error {
 	client, err := connectSSH(ctx, item, secret)
 	if err != nil {
@@ -110,6 +124,8 @@ func runSSH(ctx context.Context, script string, item Credential, secret credenti
 	return session.Run(script)
 }
 
+// uploadFiles 使用 SFTP、FTP 或 FTPS 上传匹配文件，并保留文件相对于工作目录的路径。
+// 每个文件先写入远端临时路径，上传完成后改名发布，出错时尝试删除临时文件。
 func uploadFiles(ctx context.Context, dir string, settings map[string]string, item Credential, secret credentialSecret, output *logWriter) error {
 	local, err := os.OpenRoot(dir)
 	if err != nil {
@@ -190,7 +206,10 @@ func uploadFiles(ctx context.Context, dir string, settings map[string]string, it
 		if err != nil {
 			return err
 		}
-		err = store(tmp, &contextReader{ctx: ctx, reader: input})
+		err = store(tmp, &contextReader{
+			ctx:    ctx,
+			reader: input,
+		})
 		input.Close()
 		if err == nil {
 			err = rename(tmp, target)
@@ -204,12 +223,17 @@ func uploadFiles(ctx context.Context, dir string, settings map[string]string, it
 	return nil
 }
 
+// connectFTP 建立 FTP 或显式 TLS 的 FTPS 会话，并使用选定凭证登录。
+// 数据连接使用控制连接的对端地址及服务器提供的端口，所有连接都受步骤上下文约束。
 func connectFTP(ctx context.Context, protocol string, item Credential, secret credentialSecret) (*ftp.ServerConn, error) {
 	host, address, err := endpoint(item.Host, "21")
 	if err != nil {
 		return nil, err
 	}
-	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{
+		ServerName: host,
+		MinVersion: tls.VersionTLS12,
+	}
 	var dataHost string
 	options := []ftp.DialOption{ftp.DialWithContext(ctx), ftp.DialWithDialFunc(func(network, target string) (net.Conn, error) {
 		if dataHost == "" {
@@ -247,6 +271,8 @@ func connectFTP(ctx context.Context, protocol string, item Credential, secret cr
 	return client, nil
 }
 
+// sendMail 通过隐式 TLS 或 STARTTLS 建立 SMTP 会话并发送文本通知。
+// 服务器成功处理邮件正文后视为已发送，最后尝试结束 SMTP 会话。
 func sendMail(ctx context.Context, settings map[string]string, item Credential, secret credentialSecret) error {
 	from, recipients, err := mailAddresses(settings)
 	if err != nil {
@@ -266,7 +292,10 @@ func sendMail(ctx context.Context, settings map[string]string, item Credential, 
 		return err
 	}
 	defer conn.Close()
-	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+	tlsConfig := &tls.Config{
+		ServerName: host,
+		MinVersion: tls.VersionTLS12,
+	}
 	if implicit {
 		conn = tls.Client(conn, tlsConfig)
 	}

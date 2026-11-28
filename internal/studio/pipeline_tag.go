@@ -21,11 +21,16 @@ func (s *Studio) PipelineTags() ([]PipelineTag, error) {
 	}
 	tags := make([]PipelineTag, 0, len(rows))
 	for _, row := range rows {
-		tags = append(tags, PipelineTag{ID: row["id"].String(), Name: row["name"].String(), Code: row["code"].String()})
+		tags = append(tags, PipelineTag{
+			ID:   row["id"].String(),
+			Name: row["name"].String(),
+			Code: row["code"].String(),
+		})
 	}
 	return tags, nil
 }
 
+// pipelineTag 按 ID 查询标签的名称和标识，供预览记录标签并展开相关变量。标签缺失时返回错误。
 func pipelineTag(db modeler, tagID string) (PipelineTag, error) {
 	row, err := db.Model("pipeline_tag").Where("id", tagID).One()
 	if err != nil {
@@ -34,7 +39,11 @@ func pipelineTag(db modeler, tagID string) (PipelineTag, error) {
 	if row.IsEmpty() {
 		return PipelineTag{}, fmt.Errorf("标签不存在，请重新选择")
 	}
-	return PipelineTag{ID: row["id"].String(), Name: row["name"].String(), Code: row["code"].String()}, nil
+	return PipelineTag{
+		ID:   row["id"].String(),
+		Name: row["name"].String(),
+		Code: row["code"].String(),
+	}, nil
 }
 
 func (s *Studio) SavePipelineTag(tag PipelineTag) (PipelineTag, error) {

@@ -87,9 +87,17 @@ func openStore(root string) (gdb.DB, error) {
 	if runtime.GOOS == "windows" && len(path) >= 2 && path[1] == ':' {
 		path = "/" + path
 	}
-	uri := url.URL{Scheme: "file", Path: path}
+	uri := url.URL{
+		Scheme: "file",
+		Path:   path,
+	}
 	uri.RawQuery = "_pragma=busy_timeout%285000%29&_pragma=foreign_keys%281%29&_pragma=synchronous%28NORMAL%29"
-	db, err := gdb.New(gdb.ConfigNode{Type: "sqlite", Name: uri.String(), MaxOpenConnCount: 1, MaxIdleConnCount: 1})
+	db, err := gdb.New(gdb.ConfigNode{
+		Type:             "sqlite",
+		Name:             uri.String(),
+		MaxOpenConnCount: 1,
+		MaxIdleConnCount: 1,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +163,8 @@ type modeler interface {
 
 var errRecordMissing = errors.New("记录不存在")
 
+// listJSON 按查询设定的过滤条件和顺序读取指定 JSON 列，逐条反序列化为 T。
+// 查询或解码失败时返回错误，正常无记录时返回空切片。
 func listJSON[T any](model *gdb.Model, field string) ([]T, error) {
 	rows, err := model.Fields(field).Array()
 	if err != nil {
@@ -171,6 +181,7 @@ func listJSON[T any](model *gdb.Model, field string) ([]T, error) {
 	return result, nil
 }
 
+// readJSON 从查询结果读取单个 JSON 值并反序列化为 T。缺少记录时返回统一的 errRecordMissing。
 func readJSON[T any](model *gdb.Model, field string) (T, error) {
 	var item T
 	value, err := model.Value(field)
@@ -184,6 +195,7 @@ func readJSON[T any](model *gdb.Model, field string) (T, error) {
 	return item, err
 }
 
+// stamp 生成固定九位小数精度的 UTC 时间字符串，使数据库可直接按文本排序和进行时间范围查询。
 func stamp() string {
 	return time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 }

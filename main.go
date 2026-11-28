@@ -25,9 +25,15 @@ func main() {
 	var core *studio.Studio
 	var quitting atomic.Bool
 	app := application.New(application.Options{
-		Name: "Build Studio", Description: "本地构建与发布工作台", Icon: icon,
-		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
-		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+		Name:        "Build Studio",
+		Description: "本地构建与发布工作台",
+		Icon:        icon,
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(assets),
+		},
+		Mac: application.MacOptions{
+			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.buildstudio.desktop",
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
@@ -68,9 +74,17 @@ func main() {
 	})
 
 	window = app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: "Build Studio", URL: "/", Width: 1352, Height: 900, MinWidth: 920, MinHeight: 620,
-		Frameless: runtime.GOOS != "darwin", BackgroundColour: application.NewRGB(247, 248, 252),
-		Mac: application.MacWindow{TitleBar: application.MacTitleBarHiddenInset},
+		Title:            "Build Studio",
+		URL:              "/",
+		Width:            1352,
+		Height:           900,
+		MinWidth:         920,
+		MinHeight:        620,
+		Frameless:        runtime.GOOS != "darwin",
+		BackgroundColour: application.NewRGB(247, 248, 252),
+		Mac: application.MacWindow{
+			TitleBar: application.MacTitleBarHiddenInset,
+		},
 	})
 	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
 		if !quitting.Load() && core.Busy() {

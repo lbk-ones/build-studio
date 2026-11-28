@@ -19,21 +19,33 @@ func TestRunAssociatedWorkflowAfterSuccess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: dir, Name: "Workflow project"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  dir,
+		Name:   "Workflow project",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	build, err := s.SavePipeline(Pipeline{Name: "Build", Stages: []Stage{archiveStage("build.txt")}})
+	build, err := s.SavePipeline(Pipeline{
+		Name:   "Build",
+		Stages: []Stage{archiveStage("build.txt")},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	workflow, err := s.SavePipeline(Pipeline{
-		Name: "Workflow", TagID: "qa", Params: map[string]string{"output": "default.txt"},
+		Name:   "Workflow",
+		TagID:  "qa",
+		Params: map[string]string{"output": "default.txt"},
 		Stages: []Stage{
 			archiveStage("${params.output}"),
-			{Name: "Deploy", Steps: []Step{commandStep("Check source artifact",
-				testToolScript(t, "check-source", "test -f \"$1\"", "if not exist \"%~1\" exit /b 1"),
-				"${runtime.artifactDir}/001/files/build.txt", "${runtime.artifactId}")}},
+			{
+				Name: "Deploy",
+				Steps: []Step{commandStep("Check source artifact",
+					testToolScript(t, "check-source", "test -f \"$1\"", "if not exist \"%~1\" exit /b 1"),
+					"${runtime.artifactDir}/001/files/build.txt", "${runtime.artifactId}")},
+			},
 		},
 	})
 	if err != nil {
@@ -52,15 +64,25 @@ func TestRunAssociatedWorkflowAfterSuccess(t *testing.T) {
 		t.Fatal("deleted a pipeline associated as a workflow")
 	}
 
-	failed := Execution{ID: id(), ProjectID: project.ID, ProjectName: project.Name, Status: Failed, CreatedAt: stamp()}
+	failed := Execution{
+		ID:          id(),
+		ProjectID:   project.ID,
+		ProjectName: project.Name,
+		Status:      Failed,
+		CreatedAt:   stamp(),
+	}
 	if err := s.insertExecution(&failed, Plan{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Preview(t.Context(), RunRequest{WorkflowSourceID: failed.ID}); err == nil {
+	if _, err := s.Preview(t.Context(), RunRequest{
+		WorkflowSourceID: failed.ID,
+	}); err == nil {
 		t.Fatal("previewed a workflow from a failed build")
 	}
 
-	buildRequest := RunRequest{ProjectID: project.ID}
+	buildRequest := RunRequest{
+		ProjectID: project.ID,
+	}
 	buildPlan, err := s.Preview(t.Context(), buildRequest)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +94,11 @@ func TestRunAssociatedWorkflowAfterSuccess(t *testing.T) {
 	}
 	waitForSuccess(t, s, upstream.ID)
 
-	request := RunRequest{WorkflowSourceID: upstream.ID, PipelineID: build.ID, Params: map[string]string{"output": "workflow.txt"}}
+	request := RunRequest{
+		WorkflowSourceID: upstream.ID,
+		PipelineID:       build.ID,
+		Params:           map[string]string{"output": "workflow.txt"},
+	}
 	plan, err := s.Preview(t.Context(), request)
 	if err != nil || len(plan.Problems) != 0 || plan.WorkflowSourceID != upstream.ID ||
 		plan.Project.ID != project.ID || plan.Pipeline.ID != workflow.ID || plan.Steps[0].Pattern != "workflow.txt" {
@@ -109,7 +135,9 @@ func TestRunAssociatedWorkflowAfterSuccess(t *testing.T) {
 	if err != nil || stored.WorkflowSourceID != upstream.ID || stored.Pipeline != workflow.Name {
 		t.Fatalf("unexpected workflow execution: %+v, %v", stored, err)
 	}
-	if _, err := s.Preview(t.Context(), RunRequest{WorkflowSourceID: stored.ID}); err == nil {
+	if _, err := s.Preview(t.Context(), RunRequest{
+		WorkflowSourceID: stored.ID,
+	}); err == nil {
 		t.Fatal("started a follow-up from a workflow execution")
 	}
 }

@@ -55,7 +55,9 @@ func TestFTPUploadPublishesCompletedFile(t *testing.T) {
 				created = true
 				reply("257 Directory created")
 			case "EPSV":
-				dataListener, err = net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				dataListener, err = net.ListenTCP("tcp", &net.TCPAddr{
+					IP: net.IPv4(127, 0, 0, 1),
+				})
 				if err != nil {
 					reply("425 Cannot open data connection")
 					return
@@ -84,7 +86,10 @@ func TestFTPUploadPublishesCompletedFile(t *testing.T) {
 					reply("550 File missing")
 				}
 			case "RNTO":
-				uploaded <- result{data, arg}
+				uploaded <- result{
+					data,
+					arg,
+				}
 				reply("250 File renamed")
 			case "QUIT":
 				reply("221 Bye")
@@ -111,7 +116,12 @@ func TestFTPUploadPublishesCompletedFile(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	err = uploadFiles(ctx, work, map[string]string{"protocol": "ftp", "source": "*.txt", "directory": "/publish"},
-		Credential{Host: listener.Addr().String(), Username: "test"}, credentialSecret{Secret: "local-test"}, output)
+		Credential{
+			Host:     listener.Addr().String(),
+			Username: "test",
+		}, credentialSecret{
+			Secret: "local-test",
+		}, output)
 	if err != nil {
 		t.Fatal(err)
 	}

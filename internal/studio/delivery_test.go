@@ -29,9 +29,17 @@ func TestSSHDeliveryUsesVault(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, "release.txt"), []byte("release data"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	item, err := s.SaveCredential(CredentialRequest{Credential: Credential{
-		Name: "测试主机", Kind: "ssh", Host: addr, Username: "tester", Auth: "password", HostKey: fingerprint,
-	}, Secret: password})
+	item, err := s.SaveCredential(CredentialRequest{
+		Credential: Credential{
+			Name:     "测试主机",
+			Kind:     "ssh",
+			Host:     addr,
+			Username: "tester",
+			Auth:     "password",
+			HostKey:  fingerprint,
+		},
+		Secret: password,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,20 +49,44 @@ func TestSSHDeliveryUsesVault(t *testing.T) {
 	}
 	notice := make(chan string, 1)
 	s.SetDesktopNotifier(func(title, message string) { notice <- title + ": " + message })
-	pipeline, err := s.SavePipeline(Pipeline{Name: "Delivery", Stages: []Stage{{Name: "Publish", Steps: []Step{
-		{Name: "Upload", Component: uploadComponent, CredentialID: item.ID, Settings: map[string]string{
-			"source": "*.txt", "directory": "/releases", "protocol": "sftp",
+	pipeline, err := s.SavePipeline(Pipeline{
+		Name: "Delivery",
+		Stages: []Stage{{
+			Name: "Publish",
+			Steps: []Step{
+				{
+					Name:         "Upload",
+					Component:    uploadComponent,
+					CredentialID: item.ID,
+					Settings: map[string]string{
+						"source": "*.txt", "directory": "/releases", "protocol": "sftp",
+					},
+				},
+				{
+					Name:         "Remote",
+					Component:    sshComponent,
+					CredentialID: item.ID,
+					Settings:     map[string]string{"script": "health-check"},
+				},
+				{
+					Name:      "Notify",
+					Component: notifyComponent,
+					Settings:  map[string]string{"title": "完成", "message": "${project.name}", "channel": "desktop"},
+				},
+			},
 		}},
-		{Name: "Remote", Component: sshComponent, CredentialID: item.ID, Settings: map[string]string{"script": "health-check"}},
-		{Name: "Notify", Component: notifyComponent, Settings: map[string]string{"title": "完成", "message": "${project.name}", "channel": "desktop"}},
-	}}}})
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteCredential(item.ID); err == nil {
 		t.Fatal("a referenced credential was deleted")
 	}
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: work, Name: "Delivery fixture"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  work,
+		Name:   "Delivery fixture",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +94,9 @@ func TestSSHDeliveryUsesVault(t *testing.T) {
 	if _, err := s.SaveProject(project); err != nil {
 		t.Fatal(err)
 	}
-	request := RunRequest{ProjectID: project.ID}
+	request := RunRequest{
+		ProjectID: project.ID,
+	}
 	plan, err := s.Preview(t.Context(), request)
 	if err != nil || len(plan.Problems) != 0 {
 		t.Fatalf("preview: %v, %v", plan.Problems, err)
@@ -89,7 +123,9 @@ func TestSSHDeliveryUsesVault(t *testing.T) {
 	default:
 		t.Fatal("missing desktop notification")
 	}
-	client, err := connectSSH(t.Context(), item, credentialSecret{Secret: password})
+	client, err := connectSSH(t.Context(), item, credentialSecret{
+		Secret: password,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,12 +156,14 @@ func testSSHServer(t *testing.T, password string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := &ssh.ServerConfig{PasswordCallback: func(meta ssh.ConnMetadata, supplied []byte) (*ssh.Permissions, error) {
-		if meta.User() != "tester" || string(supplied) != password {
-			return nil, ssh.ErrNoAuth
-		}
-		return nil, nil
-	}}
+	config := &ssh.ServerConfig{
+		PasswordCallback: func(meta ssh.ConnMetadata, supplied []byte) (*ssh.Permissions, error) {
+			if meta.User() != "tester" || string(supplied) != password {
+				return nil, ssh.ErrNoAuth
+			}
+			return nil, nil
+		},
+	}
 	config.AddHostKey(signer)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -175,7 +213,9 @@ func testSSHServer(t *testing.T, password string) (string, string) {
 							case req.Type == "exec" && value.Text == "health-check":
 								_ = req.Reply(true, nil)
 								_, _ = io.WriteString(ch, "remote command passed\n")
-								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{
+									0,
+								}))
 								return
 							default:
 								_ = req.Reply(false, nil)

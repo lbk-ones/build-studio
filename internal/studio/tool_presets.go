@@ -54,7 +54,11 @@ func presetRelease(name, version string) toolRelease {
 	switch name {
 	case "go":
 		download := fmt.Sprintf("https://dl.google.com/go/go%s.%s-%s%s", version, osName, arch, ext)
-		return toolRelease{url: download, checksum: download + ".sha256", executable: "go/bin/go" + exe}
+		return toolRelease{
+			url:        download,
+			checksum:   download + ".sha256",
+			executable: "go/bin/go" + exe,
+		}
 	case "node":
 		if arch == "amd64" {
 			arch = "x64"
@@ -65,7 +69,11 @@ func presetRelease(name, version string) toolRelease {
 		}
 		dir := fmt.Sprintf("node-v%s-%s-%s", version, osName, arch)
 		base := "https://nodejs.org/dist/v" + version + "/"
-		return toolRelease{url: base + dir + ext, checksum: base + "SHASUMS256.txt", executable: dir + bin + "node" + exe}
+		return toolRelease{
+			url:        base + dir + ext,
+			checksum:   base + "SHASUMS256.txt",
+			executable: dir + bin + "node" + exe,
+		}
 	case "java":
 		if arch == "amd64" {
 			arch = "x64"
@@ -86,7 +94,11 @@ func presetRelease(name, version string) toolRelease {
 		}
 		file := fmt.Sprintf("OpenJDK%sU-jdk_%s_%s_hotspot_%s%s", major, arch, osName, fileVersion, ext)
 		download := fmt.Sprintf("https://github.com/adoptium/temurin%s-binaries/releases/download/%s/%s", major, url.PathEscape(root), file)
-		return toolRelease{url: download, checksum: download + ".sha256.txt", executable: root + inner + "bin/java" + exe}
+		return toolRelease{
+			url:        download,
+			checksum:   download + ".sha256.txt",
+			executable: root + inner + "bin/java" + exe,
+		}
 	case "mvn":
 		bin := "mvn"
 		if osName == "windows" {
@@ -94,7 +106,11 @@ func presetRelease(name, version string) toolRelease {
 		}
 		dir := "apache-maven-" + version
 		download := "https://archive.apache.org/dist/maven/maven-3/" + version + "/binaries/" + dir + "-bin" + ext
-		return toolRelease{url: download, checksum: download + ".sha512", executable: dir + "/bin/" + bin}
+		return toolRelease{
+			url:        download,
+			checksum:   download + ".sha512",
+			executable: dir + "/bin/" + bin,
+		}
 	case "gradle":
 		bin := "gradle"
 		if osName == "windows" {
@@ -102,15 +118,29 @@ func presetRelease(name, version string) toolRelease {
 		}
 		dir := "gradle-" + version
 		download := "https://services.gradle.org/distributions/" + dir + "-bin.zip"
-		return toolRelease{url: download, checksum: download + ".sha256", executable: dir + "/bin/" + bin}
+		return toolRelease{
+			url:        download,
+			checksum:   download + ".sha256",
+			executable: dir + "/bin/" + bin,
+		}
 	case "task":
 		base := "https://github.com/go-task/task/releases/download/v" + version + "/"
 		file := fmt.Sprintf("task_%s_%s%s", osName, arch, ext)
-		return toolRelease{url: base + file, checksum: base + "task_checksums.txt", executable: "task" + exe}
+		return toolRelease{
+			url:        base + file,
+			checksum:   base + "task_checksums.txt",
+			executable: "task" + exe,
+		}
 	case "wails3":
-		return toolRelease{goPackage: "github.com/wailsapp/wails/v3/cmd/wails3@v" + version, executable: "wails3" + exe}
+		return toolRelease{
+			goPackage:  "github.com/wailsapp/wails/v3/cmd/wails3@v" + version,
+			executable: "wails3" + exe,
+		}
 	case "wails":
-		return toolRelease{goPackage: "github.com/wailsapp/wails/v2/cmd/wails@v" + version, executable: "wails" + exe}
+		return toolRelease{
+			goPackage:  "github.com/wailsapp/wails/v2/cmd/wails@v" + version,
+			executable: "wails" + exe,
+		}
 	}
 	return toolRelease{}
 }

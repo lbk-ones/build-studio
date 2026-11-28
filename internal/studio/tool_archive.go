@@ -51,7 +51,10 @@ func unpackTool(ctx context.Context, filename, dir string, zipped bool) error {
 			if err != nil {
 				return err
 			}
-			links = append(links, archiveLink{name: name, target: string(target)})
+			links = append(links, archiveLink{
+				name:   name,
+				target: string(target),
+			})
 			return nil
 		}
 		if !mode.IsRegular() || name == "." {
@@ -154,7 +157,11 @@ func readToolTar(filename string, add func(string, fs.FileMode, int64, io.Reader
 		}
 		switch entry.Typeflag {
 		case tar.TypeLink:
-			*links = append(*links, archiveLink{name: path.Clean(entry.Name), target: entry.Linkname, hard: true})
+			*links = append(*links, archiveLink{
+				name:   path.Clean(entry.Name),
+				target: entry.Linkname,
+				hard:   true,
+			})
 		case tar.TypeSymlink:
 			err = add(entry.Name, fs.ModeSymlink, int64(len(entry.Linkname)), strings.NewReader(entry.Linkname))
 		default:

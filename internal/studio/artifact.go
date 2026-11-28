@@ -15,6 +15,7 @@ import (
 	"github.com/gogf/gf/v2/database/gdb"
 )
 
+// archivePatterns 按行读取归档规则，去掉空行和首尾空白，将路径分隔符统一为 /。
 func archivePatterns(input string) []string {
 	var patterns []string
 	for line := range strings.SplitSeq(input, "\n") {
@@ -25,6 +26,7 @@ func archivePatterns(input string) []string {
 	return patterns
 }
 
+// validatePattern 检查规则能否用于工作目录内的 Glob 匹配，并拒绝带有上级目录路径段的规则。
 func validatePattern(pattern string) error {
 	if !filepath.IsLocal(filepath.FromSlash(pattern)) || strings.Contains(pattern, "\\") || !doublestar.ValidatePattern(pattern) {
 		return fmt.Errorf("归档规则必须是工作目录内的 Glob 路径")
@@ -72,8 +74,12 @@ func (s *Studio) ArtifactGroups(ctx context.Context, executionID string) ([]Arti
 			i = len(groups)
 			positions[item.ExecutionID] = i
 			groups = append(groups, ArtifactGroup{
-				ExecutionID: item.ExecutionID, ProjectName: item.ProjectName, Number: row["execution_number"].Int(),
-				Pipeline: row["pipeline"].String(), Tag: item.Tag, CreatedAt: item.CreatedAt,
+				ExecutionID: item.ExecutionID,
+				ProjectName: item.ProjectName,
+				Number:      row["execution_number"].Int(),
+				Pipeline:    row["pipeline"].String(),
+				Tag:         item.Tag,
+				CreatedAt:   item.CreatedAt,
 			})
 		}
 		group := &groups[i]
@@ -87,10 +93,13 @@ func (s *Studio) Artifact(id string) (Artifact, error) {
 	return readJSON[Artifact](s.db.Model("artifact").Where("id", id), "record")
 }
 
+// artifactDir 根据项目和执行 ID 构造制品根目录。同一次执行的各归档步骤在该目录下分别存放文件。
 func (s *Studio) artifactDir(projectID, executionID string) string {
 	return filepath.Join(s.root, "artifacts", projectID, executionID)
 }
 
+// archive 将符合规则的文件归档到本次执行的步骤目录，并记录文件大小、SHA-256、来源提交等元数据。
+// 先在临时目录收集文件并生成清单，再发布目录和数据库记录。步骤序号从 0 开始，目录名使用从 1 开始的序号。
 func (s *Studio) archive(ctx context.Context, plan Plan, run Execution, index int, step PlannedStep, output *logWriter) error {
 	source, err := os.OpenRoot(plan.Dir)
 	if err != nil {
@@ -110,6 +119,7 @@ func (s *Studio) archive(ctx context.Context, plan Plan, run Execution, index in
 	items := make([]Artifact, 0)
 	seen := make(map[string]bool)
 	matched := false
+	// 同一路径可能命中多个规则，只归档一份。跳过非普通文件以及源码包、文档包和临时文件。
 	collect := func(relative string, entry os.DirEntry) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -141,14 +151,24 @@ func (s *Studio) archive(ctx context.Context, plan Plan, run Execution, index in
 		if err != nil {
 			return err
 		}
-		items = append(items, Artifact{ID: id(), ExecutionID: run.ID, ProjectName: run.ProjectName, Tag: run.Tag,
-			Name: name, Path: filepath.Join(target, "files", relative), Commit: plan.Project.Commit,
-			Size: size, SHA256: digest, CreatedAt: stamp()})
+		items = append(items, Artifact{
+			ID:          id(),
+			ExecutionID: run.ID,
+			ProjectName: run.ProjectName,
+			Tag:         run.Tag,
+			Name:        name,
+			Path:        filepath.Join(target, "files", relative),
+			Commit:      plan.Project.Commit,
+			Size:        size,
+			SHA256:      digest,
+			CreatedAt:   stamp(),
+		})
 		seen[relative] = true
 		output.Note("%s · SHA-256 %s", relative, digest)
 		return output.Err()
 	}
 	patterns := archivePatterns(step.Pattern)
+	// 仅指定现有目录时递归匹配目录中的文件。保留各条规则未命中的日志，全部未命中时返回错误。
 	for _, rule := range patterns {
 		pattern := strings.TrimPrefix(rule, "./")
 		if !strings.ContainsAny(rule, "*?[{") {
@@ -185,6 +205,7 @@ func (s *Studio) archive(ctx context.Context, plan Plan, run Execution, index in
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// 与制品删除串行执行发布流程。目录改名成功后提交数据库，提交失败时清理已发布的目录。
 	s.artifactMu.Lock()
 	defer s.artifactMu.Unlock()
 	tx, err := s.db.Begin(ctx)
@@ -215,6 +236,8 @@ func (s *Studio) archive(ctx context.Context, plan Plan, run Execution, index in
 	return nil
 }
 
+// copyArtifact 在目标路径独占创建文件，复制时统计字节数并计算 SHA-256。
+// 读取过程响应上下文取消。写入后检查同步和关闭文件时产生的错误。
 func copyArtifact(ctx context.Context, input *os.File, dest string, mode os.FileMode) (int64, string, error) {
 	if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
 		return 0, "", err
@@ -224,7 +247,10 @@ func copyArtifact(ctx context.Context, input *os.File, dest string, mode os.File
 		return 0, "", err
 	}
 	hash := sha256.New()
-	size, err := io.Copy(io.MultiWriter(out, hash), &contextReader{ctx: ctx, reader: input})
+	size, err := io.Copy(io.MultiWriter(out, hash), &contextReader{
+		ctx:    ctx,
+		reader: input,
+	})
 	if err == nil {
 		err = out.Sync()
 	}
@@ -234,11 +260,13 @@ func copyArtifact(ctx context.Context, input *os.File, dest string, mode os.File
 	return size, fmt.Sprintf("%x", hash.Sum(nil)), err
 }
 
+// contextReader 为普通读取器添加取消检查，供文件复制和上传过程使用。
 type contextReader struct {
 	ctx    context.Context
 	reader io.Reader
 }
 
+// Read 在每次读取数据前检查上下文，取消或超时后立即返回对应的错误。
 func (r *contextReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
 		return 0, err

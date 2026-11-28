@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,14 +38,17 @@ func pipelineTagID(tagID string) string {
 	return tagID
 }
 
+// pipeline 按 ID 取得可执行的流水线定义，查询范围包括内置模板和数据库中的当前版本。
 func (s *Studio) pipeline(pipelineID string) (Pipeline, error) {
 	return pipelineDefinition(s.db, pipelineID)
 }
 
+// pipelineVersions 将流水线主表与对应的当前版本关联，供读取定义或检查引用的查询复用。
 func pipelineVersions(db modeler) *gdb.Model {
 	return db.Model("pipeline", "p").InnerJoin("pipeline_version", "pv", "pv.id=p.id AND pv.version=p.version")
 }
 
+// pipelineDefinition 优先匹配内置模板，否则查询已登记流水线的当前版本。找不到时返回面向界面的错误。
 func pipelineDefinition(db modeler, pipelineID string) (Pipeline, error) {
 	for _, template := range templates {
 		if template.ID == pipelineID {
@@ -90,41 +91,12 @@ func (s *Studio) savePipeline(p Pipeline, projectID string) (Pipeline, error) {
 			if step.Timeout < 0 || step.Timeout > 3600 || strings.TrimSpace(step.Name) == "" {
 				return p, fmt.Errorf("请填写步骤名称，超时范围为 0–3600 秒")
 			}
-			switch step.Component {
-			case processComponent:
-				step.Settings, step.CredentialID = nil, ""
-				if strings.TrimSpace(step.Command) == "" {
-					return p, fmt.Errorf("步骤 %s 缺少可执行程序", step.Name)
-				}
-				if step.ToolVersion != "" {
-					if _, err := s.findTool(step.Command); err != nil || !versionLabel.MatchString(step.ToolVersion) {
-						return p, fmt.Errorf("步骤 %s 的工具或版本无效", step.Name)
-					}
-				}
-			case archiveComponent:
-				step.Settings, step.CredentialID, step.ToolVersion = nil, "", ""
-				if strings.TrimSpace(step.Pattern) == "" {
-					return p, fmt.Errorf("步骤 %s 缺少归档规则", step.Name)
-				}
-			case jsScriptComponent, pythonScriptComponent, shellScriptComponent:
-				settings, err := scriptSettings(step.Settings)
-				if err != nil {
-					return p, fmt.Errorf("步骤 %s · %w", step.Name, err)
-				}
-				if step.ToolVersion != "" && !versionLabel.MatchString(step.ToolVersion) {
-					return p, fmt.Errorf("步骤 %s 的解释器版本无效", step.Name)
-				}
-				step.Settings, step.Command, step.Pattern, step.CredentialID = settings, "", "", ""
-			default:
-				if err := validateDelivery(step.Component, step.CredentialID, step.Settings); err != nil {
-					return p, fmt.Errorf("步骤 %s · %w", step.Name, err)
-				}
-				settings := make(map[string]string)
-				for _, key := range deliveryFields(step.Component) {
-					settings[key] = step.Settings[key]
-				}
-				step.Settings, step.Command, step.ToolVersion = settings, "", ""
-				step.Args, step.Pattern = nil, ""
+			component, err := stepComponents.lookup(step.Component)
+			if err != nil {
+				return p, fmt.Errorf("步骤 %s · %w", step.Name, err)
+			}
+			if err := component.handler.normalize(s, step); err != nil {
+				return p, err
 			}
 		}
 	}
@@ -213,15 +185,22 @@ func (s *Studio) DeletePipeline(pipelineID string) error {
 	return nil
 }
 
-func (s *Studio) Components() []Component { return append([]Component{}, components...) }
-
+// Preview 为新一轮预览生成构建时间、UUID、雪花键和执行 ID，再用它们解析计划。
 func (s *Studio) Preview(ctx context.Context, request RunRequest) (Plan, error) {
 	return s.preview(ctx, request, newBuildVariables(time.Now()))
 }
 
+// preview 解析执行请求，生成包含项目、流水线版本、工作目录、已展开步骤及校验问题的计划。
+// 传入的构建变量参与步骤解析和确认串计算，Start 会沿用预览时的变量重新计算并比对确认串。
 func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVariables) (Plan, error) {
-	plan := Plan{Params: make(map[string]string), Steps: []PlannedStep{}, Problems: []string{}}
+	plan := Plan{
+		Params:   make(map[string]string),
+		Steps:    []PlannedStep{},
+		Problems: []string{},
+	}
 	var err error
+	// 历史重跑以已保存的快照为基础，复用项目、流水线版本、标签和参数。
+	// 关联工作流只能从成功的普通构建发起，并读取其项目当前绑定的工作流。
 	if request.RerunID != "" {
 		if request.WorkflowSourceID != "" {
 			return plan, fmt.Errorf("请从执行详情选择重跑或执行工作流")
@@ -272,6 +251,7 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		merge(plan.Params, plan.Pipeline.Params)
 		merge(plan.Params, plan.Project.Params)
 	}
+	// 请求参数最后合并，覆盖流水线、项目或历史快照提供的同名参数。
 	merge(plan.Params, request.Params)
 	plan.Dir, err = workDir(plan.Project)
 	if err != nil {
@@ -286,6 +266,7 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	if len(short) > 8 {
 		short = short[:8]
 	}
+	// 普通构建的制品变量指向本次执行，关联工作流的制品变量指向来源构建。
 	artifactExecutionID := build.executionID
 	if plan.WorkflowSourceID != "" {
 		artifactExecutionID = plan.WorkflowSourceID
@@ -318,6 +299,7 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	for _, tool := range catalog {
 		toolLabels[tool.Name] = tool.Label
 	}
+	// 显式的项目工具路径优先于项目版本配置。暂存缺失版本错误，等步骤解析完后再按固定版本的使用情况补充问题。
 	projectTools := make(map[string]string)
 	missingProjectVersions := make(map[string]error)
 	merge(projectTools, plan.Project.Tools)
@@ -332,21 +314,28 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		}
 		projectTools[name] = item.Path
 	}
-	var processSteps int
+	planning := componentPlan{
+		studio:       s,
+		dir:          plan.Dir,
+		pipeline:     plan.Pipeline,
+		values:       values,
+		projectTools: projectTools,
+		globalTools:  globalTools,
+		toolLabels:   toolLabels,
+		versions:     versions,
+	}
+	// 按流水线定义顺序展开阶段和步骤。单步解析错误加入 Problems，供界面在预览中集中展示。
+	var toolSteps int
 	pinnedSteps := make(map[string]int)
 	for _, stage := range plan.Pipeline.Stages {
 		for _, step := range stage.Steps {
-			name := scriptTool(step.Component)
-			if step.Component == processComponent {
-				name = step.Command
-			}
-			if name != "" || step.Component == processComponent {
-				processSteps++
+			if tool, ok := stepComponents[step.Component].handler.(pinnableTool); ok {
+				toolSteps++
 				if step.ToolVersion != "" {
-					pinnedSteps[name]++
+					pinnedSteps[tool.toolName(step)]++
 				}
 			}
-			planned, err := s.planStep(plan, stage, step, values, projectTools, globalTools, toolLabels, versions)
+			planned, err := planning.planStep(stage, step)
 			if err != nil {
 				plan.Problems = append(plan.Problems, step.Name+" · "+err.Error())
 			}
@@ -354,7 +343,7 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(missingProjectVersions)) {
-		if pinnedSteps[name] == 0 || pinnedSteps[name] != processSteps {
+		if pinnedSteps[name] == 0 || pinnedSteps[name] != toolSteps {
 			plan.Problems = append(plan.Problems, "项目指定的工具 · "+missingProjectVersions[name].Error())
 		}
 	}
@@ -362,100 +351,40 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	if err != nil {
 		return plan, err
 	}
+	// 将可复用的构建变量放在确认串前缀，并对前缀与计划 JSON 计算 SHA-256 摘要。
 	prefix := build.date + "." + build.uuid + "." + build.snowKey + "." + build.executionID + "."
 	plan.Approval = fmt.Sprintf("%s%x", prefix, sha256.Sum256(append([]byte(prefix), data...)))
 	return plan, nil
 }
 
-func (s *Studio) planStep(plan Plan, stage Stage, step Step, values, projectTools, globalTools, toolLabels map[string]string, versions map[string][]ToolVersion) (PlannedStep, error) {
-	result := PlannedStep{Stage: stage.Name, Name: step.Name, Component: step.Component,
-		Version: "1.0.0", Timeout: step.Timeout, Always: step.Always, Args: []string{}}
-	resolve := func(input string) (string, error) {
-		return expand(input, values, make(map[string]bool))
+// planStep 填写阶段、名称和执行策略等公共字段，再交给已注册组件解析专用配置。
+func (p componentPlan) planStep(stage Stage, step Step) (PlannedStep, error) {
+	result := PlannedStep{
+		Stage:     stage.Name,
+		Name:      step.Name,
+		Component: step.Component,
+		Timeout:   step.Timeout,
+		Always:    step.Always,
+		Args:      []string{},
 	}
-	switch step.Component {
-	case processComponent, jsScriptComponent, pythonScriptComponent, shellScriptComponent:
-		name := scriptTool(step.Component)
-		if name == "" {
-			var err error
-			name, err = resolve(step.Command)
-			if err != nil {
-				return result, err
-			}
-		} else if err := planScript(&result, plan.Dir, step, resolve); err != nil {
-			return result, err
-		}
-		result.Path = name
-		result.Tool = toolLabels[name]
-		var pinnedPath string
-		if step.ToolVersion != "" {
-			item, err := availableToolVersion(versions[name], name, step.ToolVersion)
-			if err != nil {
-				return result, err
-			}
-			pinnedPath = item.Path
-			projectTools = maps.Clone(projectTools)
-			projectTools[name] = pinnedPath
-		}
-		path, err := resolveTool(name, plan.Dir, projectTools, globalTools)
-		if err != nil {
-			return result, err
-		}
-		result.Path = path
-		result.ToolVersion = toolVersionAtPath(versions[name], path)
-		for _, arg := range step.Args {
-			value, err := resolve(arg)
-			if err != nil {
-				return result, err
-			}
-			result.Args = append(result.Args, value)
-		}
-		if step.Component == processComponent && plan.Pipeline.Builtin && plan.Pipeline.ID == "npm" && len(result.Args) == 1 && result.Args[0] == "ci" {
-			if _, err := os.Stat(filepath.Join(plan.Dir, "package-lock.json")); os.IsNotExist(err) {
-				if _, err := os.Stat(filepath.Join(plan.Dir, "npm-shrinkwrap.json")); os.IsNotExist(err) {
-					result.Args = []string{"install"}
-				}
-			}
-		}
-		result.Env, err = toolEnvironment(name, pinnedPath, projectTools, globalTools, versions)
-		if err != nil {
-			return result, err
-		}
-		if step.Component == pythonScriptComponent {
-			if result.Env == nil {
-				result.Env = make(map[string]string)
-			}
-			result.Env["PYTHONIOENCODING"] = "utf-8"
-		}
-	case archiveComponent:
-		pattern, err := resolve(step.Pattern)
-		if err != nil {
-			return result, err
-		}
-		patterns := archivePatterns(pattern)
-		result.Pattern = strings.Join(patterns, "\n")
-		if len(patterns) == 0 {
-			return result, fmt.Errorf("缺少归档规则")
-		}
-		for _, rule := range patterns {
-			if err := validatePattern(rule); err != nil {
-				return result, fmt.Errorf("归档规则 %q · %w", rule, err)
-			}
-		}
-	default:
-		if err := s.planDelivery(&result, step, resolve, projectTools, globalTools, versions); err != nil {
-			return result, err
-		}
+	component, err := stepComponents.lookup(step.Component)
+	if err != nil {
+		return result, err
 	}
-	return result, nil
+	result.Version = component.definition.Version
+	err = component.handler.plan(p, step, &result)
+	return result, err
 }
 
+// merge 将源映射的所有键值写入目标映射，后合并的同名项覆盖已有值。
 func merge(dst, src map[string]string) {
 	for key, value := range src {
 		dst[key] = value
 	}
 }
 
+// expand 递归展开形如 ${名称} 的变量，使用当前展开路径检测循环引用。
+// Git 日志、Git 标签及制品目录的值按原样插入，避免其中出现的变量语法被再次解释。
 func expand(input string, values map[string]string, stack map[string]bool) (string, error) {
 	var failure error
 	result := variable.ReplaceAllStringFunc(input, func(token string) string {

@@ -1,7 +1,6 @@
 package studio
 
 import (
-	"build-studio/internal/process"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,8 @@ import (
 	"github.com/gogf/gf/v2/database/gdb"
 )
 
+// job 保存一次构建的后台执行状态。plan 是入队时确认的计划快照，run 随执行进度更新。
+// ctx 和 cancel 贯穿排队与执行阶段，使引擎可以通过同一个取消信号处理两类任务。
 type job struct {
 	run    Execution
 	plan   Plan
@@ -21,12 +22,21 @@ type job struct {
 	cancel context.CancelFunc
 }
 
+// Start 使用用户确认时的构建变量重新生成计划，校验通过后将执行记录落库并入队。
+// 返回的是入队时的执行记录。后台任务使用独立的上下文，由 Cancel 或引擎退出触发取消。
 func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, error) {
+	// 确认串依次包含构建时间、UUID、雪花键、执行 ID 和计划摘要。
+	// 沿用预览时的前四项，避免动态变量在重新计算计划时发生变化。
 	parts := strings.SplitN(request.Approval, ".", 5)
 	if len(parts) != 5 || !validID(parts[3]) {
 		return Execution{}, fmt.Errorf("执行配置有变化，请重新预览并确认")
 	}
-	build := buildVariables{date: parts[0], uuid: parts[1], snowKey: parts[2], executionID: parts[3]}
+	build := buildVariables{
+		date:        parts[0],
+		uuid:        parts[1],
+		snowKey:     parts[2],
+		executionID: parts[3],
+	}
 	plan, err := s.preview(ctx, request, build)
 	if err != nil {
 		return Execution{}, err
@@ -37,22 +47,42 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 	if request.Approval == "" || request.Approval != plan.Approval {
 		return Execution{}, fmt.Errorf("执行配置有变化，请重新预览并确认")
 	}
+	// 在同一把锁内检查引擎状态、写入初始记录并注册任务，防止关闭流程与入队交错。
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return Execution{}, fmt.Errorf("执行引擎正在退出")
 	}
-	run := Execution{ID: build.executionID, ProjectID: plan.Project.ID, ProjectName: plan.Project.Name,
-		Pipeline: plan.Pipeline.Name, WorkflowSourceID: plan.WorkflowSourceID,
-		Tag: plan.Tag, Version: plan.Pipeline.Version, Status: Queued, CreatedAt: stamp()}
-	for _, step := range plan.Steps {
-		run.Steps = append(run.Steps, StepResult{Stage: step.Stage, Name: step.Name, Status: Queued})
+	run := Execution{
+		ID:               build.executionID,
+		ProjectID:        plan.Project.ID,
+		ProjectName:      plan.Project.Name,
+		Pipeline:         plan.Pipeline.Name,
+		WorkflowSourceID: plan.WorkflowSourceID,
+		Tag:              plan.Tag,
+		Version:          plan.Pipeline.Version,
+		Status:           Queued,
+		CreatedAt:        stamp(),
 	}
+	for _, step := range plan.Steps {
+		run.Steps = append(run.Steps, StepResult{
+			Stage:  step.Stage,
+			Name:   step.Name,
+			Status: Queued,
+		})
+	}
+	// 初始记录与计划快照提交成功后才开始调度，后台更新和后续重跑都依赖该记录。
 	if err := s.insertExecution(&run, plan); err != nil {
 		return Execution{}, err
 	}
 	jobCtx, cancel := context.WithCancel(context.Background())
-	j := &job{run: run, plan: plan, ctx: jobCtx, cancel: cancel}
+	j := &job{
+		run:    run,
+		plan:   plan,
+		ctx:    jobCtx,
+		cancel: cancel,
+	}
+	// 复制步骤切片，避免后台写入步骤状态时同时修改调用方拿到的执行记录。
 	j.run.Steps = append([]StepResult{}, run.Steps...)
 	s.jobs[run.ID] = j
 	s.queue = append(s.queue, j)
@@ -61,6 +91,8 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 	return run, nil
 }
 
+// Cancel 为指定执行发出取消信号，并立即处理仍在队列中的取消任务。
+// 已开始的任务在后台收尾时写入终态，任务 ID 已从调度器移除时返回错误。
 func (s *Studio) Cancel(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -73,12 +105,16 @@ func (s *Studio) Cancel(id string) error {
 	return nil
 }
 
+// pump 扫描等候队列，清理已取消的任务，并在容量允许时启动可以执行的任务。
+// 调用方必须持有 s.mu。全局最多同时执行两个任务，同一工作目录最多执行一个任务。
+// 扫描会越过暂时无法启动的任务，允许其他目录的后续任务使用剩余容量。
 func (s *Studio) pump() {
 	waiting := s.queue[:0]
 	for _, j := range s.queue {
 		key := pathKey(j.plan.Dir)
 		switch {
 		case j.ctx.Err() != nil:
+			// 排队期间的取消直接写入终态，所有步骤标记为跳过。
 			j.run.Status, j.run.FinishedAt = Cancelled, stamp()
 			for i := range j.run.Steps {
 				j.run.Steps[i].Status = Skipped
@@ -86,6 +122,7 @@ func (s *Studio) pump() {
 			s.update(j.run)
 			delete(s.jobs, j.run.ID)
 		case len(s.active) < 2 && !s.active[key]:
+			// 启动前登记目录占用。后台返回后先释放容量和任务索引，再调度下一批。
 			s.active[key] = true
 			s.wg.Go(func() {
 				s.execute(j)
@@ -100,10 +137,13 @@ func (s *Studio) pump() {
 			waiting = append(waiting, j)
 		}
 	}
+	// 原地保留仍在等待的任务，清除尾部引用以便已移出队列的任务被回收。
 	clear(s.queue[len(waiting):])
 	s.queue = waiting
 }
 
+// execute 运行单个任务，依次完成执行前检查、步骤执行和最终状态写入。
+// 任务使用一小时的整体时限。各步骤继承任务的取消信号和截止时间，可另设更短的时限。
 func (s *Studio) execute(j *job) {
 	run := &j.run
 	run.StartedAt, run.Status = stamp(), Preparing
@@ -114,6 +154,7 @@ func (s *Studio) execute(j *job) {
 	}
 	ctx, cancel := context.WithTimeout(j.ctx, time.Hour)
 	defer cancel()
+	// 排队期间项目目录可能被移动或重新指向。执行前重新解析目录并比对已确认路径。
 	if failure == nil {
 		dir, err := workDir(j.plan.Project)
 		if err == nil && dir != j.plan.Dir {
@@ -121,6 +162,7 @@ func (s *Studio) execute(j *job) {
 		}
 		failure = err
 	}
+	// 刷新 Git 状态并比对提交、分支和工作区是否有未提交改动。
 	if failure == nil {
 		current := j.plan.Project
 		refreshGit(ctx, &current)
@@ -132,6 +174,7 @@ func (s *Studio) execute(j *job) {
 		run.Status = Running
 		s.update(*run)
 		for i, step := range j.plan.Steps {
+			// 父任务取消或超时后停止启动步骤。步骤失败后仅继续执行标记为 Always 的步骤。
 			if ctx.Err() != nil || (failure != nil && !step.Always) {
 				continue
 			}
@@ -139,32 +182,23 @@ func (s *Studio) execute(j *job) {
 			record.StartedAt, record.Status = stamp(), Running
 			s.update(*run)
 			output.Note("%s / %s", step.Stage, step.Name)
+			// 正数超时以秒为单位。值为零时，步骤只受父任务的整体时限约束。
 			stepCtx, stop := context.WithCancel(ctx)
 			if step.Timeout > 0 {
 				stop()
 				stepCtx, stop = context.WithTimeout(ctx, time.Duration(step.Timeout)*time.Second)
 			}
-			err := s.executeStep(stepCtx, j.plan, *run, i, step, output)
-			record.Status = Succeeded
-			if step.Component == processComponent || scriptTool(step.Component) != "" || step.Component == dockerBuildComponent || step.Component == dockerPushComponent || step.Component == sshComponent {
-				switch {
-				case err == nil:
-					code := 0
-					record.ExitCode = &code
-				default:
-					var exited *exec.ExitError
-					if errors.As(err, &exited) {
-						code := exited.ExitCode()
-						record.ExitCode = &code
-					} else {
-						var remote interface{ ExitStatus() int }
-						if errors.As(err, &remote) {
-							code := remote.ExitStatus()
-							record.ExitCode = &code
-						}
-					}
-				}
-			}
+			exitCode, err := executeStep(stepCtx, stepExecution{
+				studio: s,
+				plan:   j.plan,
+				run:    *run,
+				index:  i,
+				step:   step,
+				output: output,
+			})
+			record.Status, record.ExitCode = Succeeded, exitCode
+			// 步骤返回错误时，优先按步骤上下文区分失败、取消和超时。
+			// 保留首个步骤错误供任务收尾时记录，每个失败步骤仍各自记录日志。
 			if err != nil {
 				record.Status = Failed
 				if stepCtx.Err() != nil {
@@ -180,11 +214,13 @@ func (s *Studio) execute(j *job) {
 			s.update(*run)
 		}
 	}
+	// 因准备失败、步骤失败或取消而始终未开始的步骤，统一标记为跳过。
 	for i, step := range run.Steps {
 		if step.Status == Queued {
 			run.Steps[i].Status = Skipped
 		}
 	}
+	// 落库前同步日志。同步失败会成为任务失败原因，任务上下文取消或超时优先决定终态。
 	run.Status, run.FinishedAt = Succeeded, stamp()
 	if output != nil {
 		if err := output.Sync(); err != nil {
@@ -200,28 +236,47 @@ func (s *Studio) execute(j *job) {
 	s.update(*run)
 }
 
-func (s *Studio) executeStep(ctx context.Context, plan Plan, run Execution, index int, step PlannedStep, output *logWriter) error {
-	if err := output.Err(); err != nil {
-		return err
+// executeStep 通过注册表调用组件，并统一检查日志写入错误。
+// 能产生进程退出码的组件通过注册信息声明该能力。
+func executeStep(ctx context.Context, input stepExecution) (*int, error) {
+	if err := input.output.Err(); err != nil {
+		return nil, err
 	}
-	if step.Component == archiveComponent {
-		return s.archive(ctx, plan, run, index, step, output)
+	component, err := stepComponents.lookup(input.step.Component)
+	if err != nil {
+		return nil, err
 	}
-	var err error
-	switch step.Component {
-	case processComponent:
-		err = process.Run(ctx, step.Path, plan.Dir, step.Args, environmentPairs(step.Env), output, output)
-	case jsScriptComponent, pythonScriptComponent, shellScriptComponent:
-		err = executeScript(ctx, plan.Dir, step, output)
-	default:
-		err = s.executeDelivery(ctx, plan.Dir, step, output)
+	err = component.handler.execute(ctx, input)
+	if writeErr := input.output.Err(); writeErr != nil {
+		return nil, fmt.Errorf("写入日志失败: %w", writeErr)
 	}
-	if writeErr := output.Err(); writeErr != nil {
-		return fmt.Errorf("写入日志失败: %w", writeErr)
+	if component.reportsExitCode {
+		return stepExitCode(err), err
 	}
-	return err
+	return nil, err
 }
 
+// stepExitCode 读取本地或远程进程的退出码。启动失败等没有实际退出码的错误返回 nil。
+func stepExitCode(err error) *int {
+	if err == nil {
+		code := 0
+		return &code
+	}
+	var local *exec.ExitError
+	if errors.As(err, &local) {
+		code := local.ExitCode()
+		return &code
+	}
+	var remote interface{ ExitStatus() int }
+	if errors.As(err, &remote) {
+		code := remote.ExitStatus()
+		return &code
+	}
+	return nil
+}
+
+// insertExecution 在同一个事务中分配项目内的下一次执行编号，并写入初始记录与计划快照。
+// record 保存供历史查询读取的执行状态，snapshot 保存已确认的计划，供后续重跑读取。
 func (s *Studio) insertExecution(run *Execution, plan Plan) error {
 	tx, err := s.db.Begin(context.Background())
 	if err != nil {
@@ -248,6 +303,7 @@ func (s *Studio) insertExecution(run *Execution, plan Plan) error {
 	return tx.Commit()
 }
 
+// writeExecution 按执行 ID 更新可用于筛选的状态列和完整的 JSON 执行记录。
 func (s *Studio) writeExecution(run Execution) error {
 	data, err := json.Marshal(run)
 	if err != nil {
@@ -257,6 +313,8 @@ func (s *Studio) writeExecution(run Execution) error {
 	return err
 }
 
+// update 尝试持久化进度，并通过变更回调通知界面刷新。
+// 持久化失败会写入应用日志，当前任务仍会进入后续执行或收尾流程。
 func (s *Studio) update(run Execution) {
 	if err := s.writeExecution(run); err != nil {
 		log.Printf("persist execution %s: %v", run.ID, err)
@@ -264,14 +322,18 @@ func (s *Studio) update(run Execution) {
 	s.changed()
 }
 
+// Executions 从数据库读取所有执行记录，按创建时间从新到旧排列。
 func (s *Studio) Executions() ([]Execution, error) {
 	return listJSON[Execution](s.db.Model("execution").OrderDesc("created_at"), "record")
 }
 
+// Execution 按 ID 读取一条已持久化的执行记录，包括当前状态和每个步骤的结果。
 func (s *Studio) Execution(id string) (Execution, error) {
 	return readJSON[Execution](s.db.Model("execution").Where("id", id), "record")
 }
 
+// Overview 汇总项目、最近六条执行记录、当前运行和排队数量、制品数量和大小，以及最近七天的执行趋势。
+// 这些数据来自数据库，执行趋势按应用所在时区的自然日统计。
 func (s *Studio) Overview() (Overview, error) {
 	var overview Overview
 	var err error
@@ -283,6 +345,7 @@ func (s *Studio) Overview() (Overview, error) {
 	if err != nil {
 		return overview, err
 	}
+	// 准备中、运行中和取消中都计入运行数量，排队数量单独统计。
 	counts, err := s.db.Model("execution").Fields(`COALESCE(SUM(status IN ('PREPARING','RUNNING','CANCELLING')),0) AS running,
 		COALESCE(SUM(status='QUEUED'),0) AS queued`).One()
 	if err != nil {
@@ -294,11 +357,15 @@ func (s *Studio) Overview() (Overview, error) {
 		return overview, err
 	}
 	overview.ArtifactCount, overview.ArtifactBytes = artifacts["total"].Int(), artifacts["bytes"].Int64()
+	// 日期按本地零点划分，再将每个区间的边界转换为数据库使用的 UTC 字符串格式。
+	// 趋势按任务创建时间归属日期，失败和超时计入失败数。
 	now := time.Now()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	for n := -6; n <= 0; n++ {
 		start, end := today.AddDate(0, 0, n), today.AddDate(0, 0, n+1)
-		day := Day{Date: start.Format(time.DateOnly)}
+		day := Day{
+			Date: start.Format(time.DateOnly),
+		}
 		counts, err := s.db.Model("execution").Fields("COALESCE(SUM(status='SUCCEEDED'),0) AS succeeded,COALESCE(SUM(status IN ('FAILED','TIMED_OUT')),0) AS failed").
 			Where("created_at >= ? AND created_at < ?", start.UTC().Format("2006-01-02T15:04:05.000000000Z"), end.UTC().Format("2006-01-02T15:04:05.000000000Z")).One()
 		if err != nil {

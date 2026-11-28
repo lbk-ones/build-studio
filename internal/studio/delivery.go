@@ -11,104 +11,36 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 )
 
-const (
-	uploadComponent      = "upload"
-	s3UploadComponent    = "s3-upload"
-	sshComponent         = "ssh"
-	notifyComponent      = "notify"
-	dockerBuildComponent = "docker-build"
-	dockerPushComponent  = "docker-push"
-)
-
-func deliveryFields(component string) []string {
-	switch component {
-	case uploadComponent:
-		return []string{"protocol", "source", "directory"}
-	case s3UploadComponent:
-		return []string{"source", "bucket", "prefix", "region"}
-	case sshComponent:
-		return []string{"script"}
-	case notifyComponent:
-		return []string{"channel", "title", "message", "from", "to", "smtpMode"}
-	case dockerBuildComponent:
-		return []string{"image", "context", "dockerfile"}
-	case dockerPushComponent:
-		return []string{"image"}
-	}
-	return nil
+// deliveryConfig 保存交付组件共同使用的字段和凭证规则。
+type deliveryConfig struct {
+	fields             []string
+	validateSettings   func(map[string]string) error
+	credentialKind     func(map[string]string) string
+	optionalCredential bool
 }
 
-func deliveryCredential(component string, settings map[string]string) string {
-	switch component {
-	case uploadComponent:
-		if settings["protocol"] == "sftp" {
-			return "ssh"
-		}
-		return "ftp"
-	case s3UploadComponent:
-		return "s3"
-	case sshComponent:
-		return "ssh"
-	case notifyComponent:
-		if settings["channel"] == "email" {
-			return "smtp"
-		}
-	case dockerBuildComponent, dockerPushComponent:
-		return "registry"
-	}
-	return ""
+// component_delivery 将配置和凭证处理接到各组件提供的预览、执行函数。
+type component_delivery struct {
+	deliveryConfig
+	planDelivery func(componentPlan, *PlannedStep, Credential) error
+	runDelivery  func(context.Context, stepExecution, Credential, credentialSecret) error
 }
 
-func validateDelivery(component, credentialID string, settings map[string]string) error {
-	required := func(keys ...string) bool {
-		for _, key := range keys {
-			if strings.TrimSpace(settings[key]) == "" {
-				return false
-			}
+func hasSettings(settings map[string]string, keys ...string) bool {
+	for _, key := range keys {
+		if strings.TrimSpace(settings[key]) == "" {
+			return false
 		}
-		return true
 	}
-	switch component {
-	case uploadComponent:
-		if !required("source", "directory") {
-			return fmt.Errorf("请填写本地文件规则和远程目录")
-		}
-		if mode := settings["protocol"]; mode != "sftp" && mode != "ftp" && mode != "ftps" {
-			return fmt.Errorf("请选择文件上传协议")
-		}
-	case s3UploadComponent:
-		if !required("source", "bucket") {
-			return fmt.Errorf("请填写本地文件规则和 S3 存储桶")
-		}
-	case sshComponent:
-		if !required("script") {
-			return fmt.Errorf("请填写 SSH 命令")
-		}
-	case notifyComponent:
-		if !required("title", "message") {
-			return fmt.Errorf("请填写通知标题和正文")
-		}
-		switch settings["channel"] {
-		case "desktop":
-		case "email":
-			if !required("from", "to") {
-				return fmt.Errorf("请填写发件人和收件人")
-			}
-			if mode := settings["smtpMode"]; mode != "tls" && mode != "starttls" {
-				return fmt.Errorf("请选择 SMTP 加密方式")
-			}
-		default:
-			return fmt.Errorf("请选择通知方式")
-		}
-	case dockerBuildComponent, dockerPushComponent:
-		if !required("image") {
-			return fmt.Errorf("请填写 Docker 镜像名")
-		}
-	default:
-		return fmt.Errorf("组件 %s 不可用", component)
+	return true
+}
+
+func (d deliveryConfig) validate(credentialID string, settings map[string]string) error {
+	if err := d.validateSettings(settings); err != nil {
+		return err
 	}
-	kind := deliveryCredential(component, settings)
-	if kind != "" && component != dockerBuildComponent && component != dockerPushComponent && credentialID == "" {
+	kind := d.credentialKind(settings)
+	if kind != "" && !d.optionalCredential && credentialID == "" {
 		return fmt.Errorf("请选择凭证")
 	}
 	if kind == "" && credentialID != "" {
@@ -120,132 +52,78 @@ func validateDelivery(component, credentialID string, settings map[string]string
 	return nil
 }
 
-func (s *Studio) planDelivery(result *PlannedStep, step Step, resolve func(string) (string, error),
-	overrides, defaults map[string]string, versions map[string][]ToolVersion) error {
-	settings := make(map[string]string)
-	for _, key := range deliveryFields(step.Component) {
-		value, err := resolve(step.Settings[key])
-		if err != nil {
-			return err
-		}
-		if strings.ContainsRune(value, 0) {
-			return fmt.Errorf("组件参数包含无效字符")
-		}
-		settings[key] = value
+// normalize 在保存时保留组件接受的配置键，并校验字段和凭证 ID。
+func (d deliveryConfig) normalize(_ *Studio, step *Step) error {
+	if err := d.validate(step.CredentialID, step.Settings); err != nil {
+		return fmt.Errorf("步骤 %s · %w", step.Name, err)
 	}
-	result.Settings = settings
-	result.CredentialID = step.CredentialID
-	if err := validateDelivery(step.Component, step.CredentialID, settings); err != nil {
-		return err
+	settings := make(map[string]string, len(d.fields))
+	for _, key := range d.fields {
+		settings[key] = step.Settings[key]
 	}
-	var credential Credential
-	if step.CredentialID != "" {
-		var err error
-		credential, err = s.credential(step.CredentialID)
-		if err != nil {
-			return err
-		}
-		if credential.Kind != deliveryCredential(step.Component, settings) {
-			return fmt.Errorf("凭证 %s 的类型与组件不匹配", credential.Name)
-		}
-		result.CredentialName, result.CredentialRevision = credential.Name, credential.Revision
-	}
-	switch step.Component {
-	case uploadComponent:
-		settings["source"] = filepath.ToSlash(strings.TrimSpace(settings["source"]))
-		if err := validatePattern(settings["source"]); err != nil {
-			return err
-		}
-		settings["directory"] = strings.TrimSpace(settings["directory"])
-		if strings.ContainsAny(settings["directory"], "\r\n\\") {
-			return fmt.Errorf("远程目录必须使用 / 分隔路径")
-		}
-		result.Detail = fmt.Sprintf("%s → %s · %s", settings["source"], credential.Host, settings["directory"])
-	case s3UploadComponent:
-		return planS3Upload(result, credential)
-	case sshComponent:
-		result.Detail = credential.Host + "\n" + settings["script"]
-	case notifyComponent:
-		if settings["channel"] == "email" {
-			if _, _, err := mailAddresses(settings); err != nil {
-				return err
-			}
-			result.Detail = settings["to"] + " · " + settings["title"]
-		} else {
-			result.Detail = "桌面 · " + settings["title"]
-		}
-	case dockerBuildComponent, dockerPushComponent:
-		image := strings.TrimSpace(settings["image"])
-		if image == "" || strings.HasPrefix(image, "-") || strings.ContainsAny(image, " \t\r\n\\@") {
-			return fmt.Errorf("请输入有效的镜像名（仓库/镜像:标签）")
-		}
-		if step.Component == dockerPushComponent && credential.ID != "" && registryAddress(image) != normalizeRegistry(credential.Host) {
-			return fmt.Errorf("镜像仓库与所选凭证的主机不匹配")
-		}
-		path, err := resolveTool("docker", "", overrides, defaults)
-		if err != nil {
-			return err
-		}
-		result.Path, result.Tool = path, "Docker"
-		result.ToolVersion = toolVersionAtPath(versions["docker"], path)
-		result.Env, err = toolEnvironment("docker", "", overrides, defaults, versions)
-		if err != nil {
-			return err
-		}
-		if step.Component == dockerBuildComponent {
-			dir, file := strings.TrimSpace(settings["context"]), strings.TrimSpace(settings["dockerfile"])
-			if dir == "" {
-				dir = "."
-			}
-			if file == "" {
-				file = filepath.Join(dir, "Dockerfile")
-			}
-			if !filepath.IsLocal(dir) || !filepath.IsLocal(file) {
-				return fmt.Errorf("Docker 构建上下文与 Dockerfile 必须位于工作目录内")
-			}
-			result.Args = []string{"build", "--file", file, "--tag", image, "--", dir}
-			result.Detail = image + " · " + file
-		} else {
-			result.Args = []string{"push", "--", image}
-			result.Detail = image
-		}
-	}
+	step.Settings, step.Command, step.ToolVersion = settings, "", ""
+	step.Args, step.Pattern = nil, ""
 	return nil
 }
 
-func (s *Studio) executeDelivery(ctx context.Context, dir string, step PlannedStep, output *logWriter) error {
+// preparePlan 展开并校验配置，记录预览时的凭证元数据和修订号。
+func (d deliveryConfig) preparePlan(p componentPlan, step Step, result *PlannedStep) (Credential, error) {
+	settings := make(map[string]string, len(d.fields))
+	for _, key := range d.fields {
+		value, err := p.resolve(step.Settings[key])
+		if err != nil {
+			return Credential{}, err
+		}
+		if strings.ContainsRune(value, 0) {
+			return Credential{}, fmt.Errorf("组件参数包含无效字符")
+		}
+		settings[key] = value
+	}
+	result.Settings, result.CredentialID = settings, step.CredentialID
+	if err := d.validate(step.CredentialID, settings); err != nil {
+		return Credential{}, err
+	}
 	var credential Credential
-	var secret credentialSecret
 	if step.CredentialID != "" {
 		var err error
-		credential, secret, err = s.credentialSecret(step.CredentialID, step.CredentialRevision)
+		credential, err = p.studio.credential(step.CredentialID)
 		if err != nil {
-			return err
+			return Credential{}, err
 		}
+		if credential.Kind != d.credentialKind(settings) {
+			return Credential{}, fmt.Errorf("凭证 %s 的类型与组件不匹配", credential.Name)
+		}
+		result.CredentialName, result.CredentialRevision = credential.Name, credential.Revision
 	}
-	settings := step.Settings
-	switch step.Component {
-	case uploadComponent:
-		return uploadFiles(ctx, dir, settings, credential, secret, output)
-	case s3UploadComponent:
-		return uploadS3Files(ctx, dir, settings, credential, secret, output)
-	case sshComponent:
-		return runSSH(ctx, settings["script"], credential, secret, output)
-	case notifyComponent:
-		if settings["channel"] == "email" {
-			return sendMail(ctx, settings, credential, secret)
-		}
-		if s.desktopNotifier == nil {
-			return fmt.Errorf("桌面通知未启用")
-		}
-		s.desktopNotifier(settings["title"], settings["message"])
-		return nil
-	case dockerBuildComponent, dockerPushComponent:
-		return s.runDocker(ctx, dir, step, credential, secret, output)
-	}
-	return fmt.Errorf("组件 %s 不可用", step.Component)
+	return credential, nil
 }
 
+func (d component_delivery) plan(p componentPlan, step Step, result *PlannedStep) error {
+	credential, err := d.preparePlan(p, step, result)
+	if err != nil {
+		return err
+	}
+	return d.planDelivery(p, result, credential)
+}
+
+// readDeliveryCredential 按预览确认时的修订号读取凭证。允许匿名执行的步骤可以没有凭证。
+func readDeliveryCredential(input stepExecution) (Credential, credentialSecret, error) {
+	if input.step.CredentialID == "" {
+		return Credential{}, credentialSecret{}, nil
+	}
+	return input.studio.credentialSecret(input.step.CredentialID, input.step.CredentialRevision)
+}
+
+func (d component_delivery) execute(ctx context.Context, input stepExecution) error {
+	credential, secret, err := readDeliveryCredential(input)
+	if err != nil {
+		return err
+	}
+	return d.runDelivery(ctx, input, credential, secret)
+}
+
+// matchingUploadFiles 在工作目录中按 Glob 枚举可上传的普通文件。
+// 匹配时检查文件名和取消信号，遇到读取错误或没有匹配文件时返回错误。
 func matchingUploadFiles(ctx context.Context, local *os.Root, pattern string) ([]string, error) {
 	var names []string
 	err := doublestar.GlobWalk(local.FS(), pattern, func(name string, entry os.DirEntry) error {
@@ -266,6 +144,7 @@ func matchingUploadFiles(ctx context.Context, local *os.Root, pattern string) ([
 	return names, nil
 }
 
+// openUploadFile 在受限的工作目录中打开要上传的文件，并再次确认它是普通文件。
 func openUploadFile(local *os.Root, name string) (*os.File, error) {
 	input, err := local.Open(filepath.FromSlash(name))
 	if err != nil {
@@ -279,6 +158,7 @@ func openUploadFile(local *os.Root, name string) (*os.File, error) {
 	return input, nil
 }
 
+// mailAddresses 解析发件人和收件人列表，校验收件人非空且邮件标题只有一行。
 func mailAddresses(settings map[string]string) (string, []*mail.Address, error) {
 	from, err := mail.ParseAddress(settings["from"])
 	if err != nil {

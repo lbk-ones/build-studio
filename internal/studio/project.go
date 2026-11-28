@@ -25,16 +25,22 @@ import (
 
 var scpGit = regexp.MustCompile(`^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+:[^\s]+$`)
 
+// Projects 按项目名称读取已登记项目，排序时忽略 ASCII 字母的大小写。
 func (s *Studio) Projects() ([]Project, error) {
 	return listJSON[Project](s.db.Model("project").Order("json_extract(definition, '$.name') COLLATE NOCASE"), "definition")
 }
 
+// project 按项目 ID 从数据库读取项目定义，供执行预览确定工作目录和关联流水线。
 func (s *Studio) project(projectID string) (Project, error) {
 	return readJSON[Project](s.db.Model("project").Where("id", projectID), "definition")
 }
 
 func (s *Studio) Import(ctx context.Context, request ImportRequest) (Project, error) {
-	p := Project{ID: id(), Name: strings.TrimSpace(request.Name), Source: request.Source}
+	p := Project{
+		ID:     id(),
+		Name:   strings.TrimSpace(request.Name),
+		Source: request.Source,
+	}
 	value := strings.TrimSpace(request.Value)
 	if value == "" {
 		return p, fmt.Errorf("请选择项目目录或输入 Git 仓库地址")
@@ -232,11 +238,56 @@ func detectKind(dir string) string {
 		}
 	}
 	markers := []struct{ file, kind string }{
-		{"pom.xml", "maven"}, {"build.gradle", "gradle"}, {"build.gradle.kts", "gradle"},
-		{"go.mod", "go"}, {"pnpm-lock.yaml", "pnpm"}, {"package-lock.json", "npm"},
-		{"yarn.lock", "yarn"}, {"package.json", "npm"}, {"pubspec.yaml", "flutter"},
-		{"Cargo.toml", "cargo"}, {"*.csproj", "dotnet"}, {"CMakeLists.txt", "cmake"},
-		{"pyproject.toml", "python"}, {"Dockerfile", "docker"}, {"Makefile", "make"},
+		{
+			"pom.xml",
+			"maven",
+		}, {
+			"build.gradle",
+			"gradle",
+		}, {
+			"build.gradle.kts",
+			"gradle",
+		},
+		{
+			"go.mod",
+			"go",
+		}, {
+			"pnpm-lock.yaml",
+			"pnpm",
+		}, {
+			"package-lock.json",
+			"npm",
+		},
+		{
+			"yarn.lock",
+			"yarn",
+		}, {
+			"package.json",
+			"npm",
+		}, {
+			"pubspec.yaml",
+			"flutter",
+		},
+		{
+			"Cargo.toml",
+			"cargo",
+		}, {
+			"*.csproj",
+			"dotnet",
+		}, {
+			"CMakeLists.txt",
+			"cmake",
+		},
+		{
+			"pyproject.toml",
+			"python",
+		}, {
+			"Dockerfile",
+			"docker",
+		}, {
+			"Makefile",
+			"make",
+		},
 	}
 	for _, marker := range markers {
 		files, _ := fs.Glob(root, marker.file)
@@ -287,6 +338,7 @@ func hasGoMainPackage(dir string) bool {
 	return found
 }
 
+// refreshGit 更新项目的 Git 基本状态，供执行前比较提交、分支和工作区改动状态。
 func refreshGit(ctx context.Context, p *Project) {
 	refreshGitWithDetails(ctx, p, nil)
 }
@@ -295,6 +347,8 @@ type gitVariables struct {
 	tag, log string
 }
 
+// refreshGitWithDetails 通过 Git 命令读取项目根目录所在仓库的基本状态，可同时采集当前提交的标签和日志。
+// 每次先清空旧状态，Git 不可用或目录不在工作树内时保留空状态。所有查询共享八秒的时限。
 func refreshGitWithDetails(ctx context.Context, p *Project, details *gitVariables) {
 	p.Commit, p.Branch, p.Remote, p.Dirty = "", "", "", false
 	git, err := exec.LookPath("git")
@@ -336,6 +390,7 @@ func refreshGitWithDetails(ctx context.Context, p *Project, details *gitVariable
 	}
 }
 
+// canonicalDir 将目录转为绝对路径，解析符号链接并确认结果是可访问的目录。
 func canonicalDir(value string) (string, error) {
 	dir, err := filepath.Abs(value)
 	if err == nil {
@@ -351,6 +406,7 @@ func canonicalDir(value string) (string, error) {
 	return dir, nil
 }
 
+// pathKey 生成用于目录判重和调度互斥的路径键。Windows 和 macOS 下会统一转为小写。
 func pathKey(p string) string {
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		return strings.ToLower(p)
@@ -358,6 +414,8 @@ func pathKey(p string) string {
 	return p
 }
 
+// workDir 解析项目配置的相对工作目录，空配置默认使用项目根目录。
+// 解析符号链接后再次检查目录是否仍位于项目内，返回供预览和执行使用的绝对路径。
 func workDir(p Project) (string, error) {
 	if p.WorkDir == "" {
 		p.WorkDir = "."

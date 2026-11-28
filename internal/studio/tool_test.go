@@ -29,10 +29,16 @@ func TestProjectToolVersionsReachChildProcesses(t *testing.T) {
 	if err := s.SetTool("wails3", launcher); err != nil {
 		t.Fatal(err)
 	}
-	pipeline, err := s.SavePipeline(Pipeline{Name: "Version test", Stages: []Stage{{Name: "Build", Steps: []Step{
-		commandStep("Direct", "task"),
-		commandStep("Child", "wails3"),
-	}}}})
+	pipeline, err := s.SavePipeline(Pipeline{
+		Name: "Version test",
+		Stages: []Stage{{
+			Name: "Build",
+			Steps: []Step{
+				commandStep("Direct", "task"),
+				commandStep("Child", "wails3"),
+			},
+		}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +47,24 @@ func TestProjectToolVersionsReachChildProcesses(t *testing.T) {
 		path    string
 		output  string
 	}{
-		{"1.0.0", first, "first-task-version"},
-		{"", second, "second-task-version"},
+		{
+			"1.0.0",
+			first,
+			"first-task-version",
+		},
+		{
+			"",
+			second,
+			"second-task-version",
+		},
 	}
 	runs := make([]Execution, 0, len(testCases))
 	for _, tc := range testCases {
-		project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: t.TempDir(), Name: "Version test"})
+		project, err := s.Import(t.Context(), ImportRequest{
+			Source: "local",
+			Value:  t.TempDir(),
+			Name:   "Version test",
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +73,9 @@ func TestProjectToolVersionsReachChildProcesses(t *testing.T) {
 		if _, err := s.SaveProject(project); err != nil {
 			t.Fatal(err)
 		}
-		request := RunRequest{ProjectID: project.ID}
+		request := RunRequest{
+			ProjectID: project.ID,
+		}
 		plan, err := s.Preview(t.Context(), request)
 		if err != nil || len(plan.Problems) > 0 {
 			t.Fatalf("preview: %v, %v", plan.Problems, err)
@@ -99,13 +119,23 @@ func TestPipelineStepsPinToolVersions(t *testing.T) {
 	}
 	step := commandStep("Pinned", "task", "parent")
 	step.ToolVersion = "1.0.0"
-	pipeline, err := s.SavePipeline(Pipeline{Name: "Pinned steps", Stages: []Stage{{Name: "Build", Steps: []Step{
-		step, commandStep("Inherited", "task"),
-	}}}})
+	pipeline, err := s.SavePipeline(Pipeline{
+		Name: "Pinned steps",
+		Stages: []Stage{{
+			Name: "Build",
+			Steps: []Step{
+				step, commandStep("Inherited", "task"),
+			},
+		}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: t.TempDir(), Name: "Task project"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  t.TempDir(),
+		Name:   "Task project",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,12 +144,20 @@ func TestPipelineStepsPinToolVersions(t *testing.T) {
 	if _, err := s.SaveProject(project); err != nil {
 		t.Fatal(err)
 	}
-	request := RunRequest{ProjectID: project.ID}
+	request := RunRequest{
+		ProjectID: project.ID,
+	}
 	preview, err := s.Preview(t.Context(), request)
 	if err != nil || len(preview.Problems) > 0 {
 		t.Fatalf("preview: %v, %v", preview.Problems, err)
 	}
-	for i, want := range []struct{ path, version string }{{first, "1.0.0"}, {second, "2.0.0"}} {
+	for i, want := range []struct{ path, version string }{{
+		first,
+		"1.0.0",
+	}, {
+		second,
+		"2.0.0",
+	}} {
 		planned := preview.Steps[i]
 		if planned.Path != want.path || planned.ToolVersion != want.version || planned.Tool != "Task" {
 			t.Fatalf("step %d: %+v", i, planned)
@@ -149,7 +187,9 @@ func TestPipelineStepsPinToolVersions(t *testing.T) {
 	if _, err := s.Start(t.Context(), request); err == nil {
 		t.Fatal("starting with an unavailable tool version succeeded")
 	}
-	historical, err := s.Preview(t.Context(), RunRequest{RerunID: run.ID})
+	historical, err := s.Preview(t.Context(), RunRequest{
+		RerunID: run.ID,
+	})
 	if err != nil || len(historical.Problems) > 0 || historical.Steps[0].Path != first {
 		t.Fatalf("rerun did not keep the original pin: %v, %v", historical.Steps, err)
 	}
@@ -189,7 +229,11 @@ func TestCustomToolRegistration(t *testing.T) {
 	}
 	defer s.Close()
 	path := testToolScript(t, "custom-tool", "echo Custom 1.0", "echo Custom 1.0")
-	if err := s.AddTool(ToolDefinition{Name: "custom-tool", Label: "Custom Tool", Path: path}); err != nil {
+	if err := s.AddTool(ToolDefinition{
+		Name:  "custom-tool",
+		Label: "Custom Tool",
+		Path:  path,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.AddToolVersion("custom-tool", "1.0", path); err != nil {

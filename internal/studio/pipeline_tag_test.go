@@ -27,23 +27,36 @@ func TestPipelineTagLifecycle(t *testing.T) {
 		t.Fatal("deleted the default tag")
 	}
 
-	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: t.TempDir(), Name: "Tagged app"})
+	project, err := s.Import(t.Context(), ImportRequest{
+		Source: "local",
+		Value:  t.TempDir(),
+		Name:   "Tagged app",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(project.Path, "result-灰度(canary).txt"), []byte("result"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	config := Pipeline{Name: "Tagged build", Stages: []Stage{archiveStage("result-${project.tag}.txt")}}
+	config := Pipeline{
+		Name:   "Tagged build",
+		Stages: []Stage{archiveStage("result-${project.tag}.txt")},
+	}
 	pipeline, err := s.SavePipeline(config)
 	if err != nil || pipeline.TagID != defaultTagID {
 		t.Fatalf("unexpected default tag %q: %v", pipeline.TagID, err)
 	}
-	tag, err := s.SavePipelineTag(PipelineTag{Name: "灰度", Code: "Canary"})
+	tag, err := s.SavePipelineTag(PipelineTag{
+		Name: "灰度",
+		Code: "Canary",
+	})
 	if err != nil || tag.Code != "canary" {
 		t.Fatalf("unexpected tag %+v: %v", tag, err)
 	}
-	if _, err := s.SavePipelineTag(PipelineTag{Name: "重复", Code: "CANARY"}); err == nil {
+	if _, err := s.SavePipelineTag(PipelineTag{
+		Name: "重复",
+		Code: "CANARY",
+	}); err == nil {
 		t.Fatal("saved a duplicate tag code")
 	}
 	config.TagID = "missing"
@@ -59,7 +72,10 @@ func TestPipelineTagLifecycle(t *testing.T) {
 		t.Fatal("deleted a tag in use")
 	}
 
-	request := RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID}
+	request := RunRequest{
+		ProjectID:  project.ID,
+		PipelineID: pipeline.ID,
+	}
 	plan, err := s.Preview(t.Context(), request)
 	if err != nil || plan.Tag == nil || *plan.Tag != tag {
 		t.Fatalf("unexpected preview tag %+v: %v", plan.Tag, err)
@@ -97,7 +113,9 @@ func TestPipelineTagLifecycle(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Tag == nil || *items[0].Tag != tag {
 		t.Fatalf("artifact lost its tag snapshot: %+v, %v", items, err)
 	}
-	historical, err := s.Preview(t.Context(), RunRequest{RerunID: run.ID})
+	historical, err := s.Preview(t.Context(), RunRequest{
+		RerunID: run.ID,
+	})
 	if err != nil || historical.Tag == nil || *historical.Tag != tag {
 		t.Fatalf("rerun lost its tag snapshot: %+v, %v", historical.Tag, err)
 	}
