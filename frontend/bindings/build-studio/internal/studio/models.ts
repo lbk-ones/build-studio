@@ -395,6 +395,11 @@ export interface Pipeline {
     "paramComments"?: { [_ in string]?: string } | null;
 
     /**
+     * RequiredParams 保存预览时必须解析为非空值的参数名。
+     */
+    "requiredParams"?: string[] | null;
+
+    /**
      * Stages 保存流水线的有序阶段，预览时按此顺序展开各阶段的步骤。
      */
     "stages": Stage[] | null;

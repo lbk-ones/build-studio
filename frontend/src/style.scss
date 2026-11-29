@@ -314,7 +314,7 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
   height: min(820px, calc(100dvh - 48px));
 
   .ep-dialog__header { flex-shrink: 0; }
-  .ep-dialog__body { display: grid; grid-template-columns: clamp(178px, 25%, 245px) minmax(0, 1fr); flex: 1; overflow: hidden; }
+  .ep-dialog__body { display: grid; grid-template-columns: clamp(148px, 16%, 220px) minmax(0, 1fr) clamp(190px, 20%, 310px); flex: 1; overflow: hidden; }
 }
 .pipeline-outline, .pipeline-content { min-height: 0; overflow: auto; }
 .pipeline-outline {

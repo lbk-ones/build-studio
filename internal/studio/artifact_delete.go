@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/gogf/gf/v2/database/gdb"
 )
 
@@ -16,12 +19,17 @@ func (s *Studio) DeleteArtifact(ctx context.Context, id string) error {
 	if id == "" {
 		return fmt.Errorf("请选择要删除的制品")
 	}
-	_, err := s.deleteArtifacts(ctx, id)
+	_, err := s.deleteArtifacts(ctx, artifactDeletion{id: id})
 	return err
 }
 
 func (s *Studio) DeleteAllArtifacts(ctx context.Context) (int, error) {
-	return s.deleteArtifacts(ctx, "")
+	return s.deleteArtifacts(ctx, artifactDeletion{})
+}
+
+type artifactDeletion struct {
+	id, projectID, executionID string
+	patterns                   []string
 }
 
 type trashedArtifact struct {
@@ -29,7 +37,7 @@ type trashedArtifact struct {
 	trash  string
 }
 
-func (s *Studio) deleteArtifacts(ctx context.Context, selected string) (int, error) {
+func (s *Studio) deleteArtifacts(ctx context.Context, selected artifactDeletion) (int, error) {
 	s.artifactMu.Lock()
 	defer s.artifactMu.Unlock()
 	base := filepath.Join(s.root, "artifacts")
@@ -49,13 +57,24 @@ func (s *Studio) deleteArtifacts(ctx context.Context, selected string) (int, err
 	count := 0
 	err = s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
 		model := tx.Model("artifact").Where("id <> ?", "")
-		if selected != "" {
-			model = model.Where("id", selected)
+		if selected.id != "" {
+			model = model.Where("id", selected.id)
+		}
+		if selected.executionID != "" {
+			run, err := tx.Model("execution").Where("id", selected.executionID).Where("project_id", selected.projectID).Count()
+			if err != nil {
+				return err
+			}
+			if run == 0 {
+				return fmt.Errorf("目标执行不存在或不属于当前项目")
+			}
+			model = model.Where("execution_id", selected.executionID)
 		}
 		items, err := listJSON[Artifact](model, "record")
 		if err != nil {
 			return err
 		}
+		var matchedIDs []string
 		for _, item := range items {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -64,6 +83,11 @@ func (s *Studio) deleteArtifacts(ctx context.Context, selected string) (int, err
 			if err != nil {
 				return err
 			}
+			archivePath := strings.SplitN(filepath.ToSlash(source), "/", 5)[4]
+			if len(selected.patterns) > 0 && !matchesArtifactPath(selected.patterns, archivePath) {
+				continue
+			}
+			matchedIDs = append(matchedIDs, item.ID)
 			files = append(files, source)
 			trash := filepath.Join(".trash", item.ID)
 			info, err := root.Lstat(source)
@@ -87,9 +111,13 @@ func (s *Studio) deleteArtifacts(ctx context.Context, selected string) (int, err
 				trash,
 			})
 		}
-		count = len(items)
-		_, err = model.Delete()
-		return err
+		count = len(matchedIDs)
+		for ids := range slices.Chunk(matchedIDs, 500) {
+			if _, err := tx.Model("artifact").WhereIn("id", ids).Delete(); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		for _, file := range moved {
@@ -109,6 +137,17 @@ func (s *Studio) deleteArtifacts(ctx context.Context, selected string) (int, err
 		s.changed()
 	}
 	return count, err
+}
+
+func matchesArtifactPath(patterns []string, name string) bool {
+	for _, rule := range patterns {
+		rule = path.Clean(rule)
+		if rule == "." || doublestar.MatchUnvalidated(rule, name) ||
+			(!strings.ContainsAny(rule, "*?[{") && strings.HasPrefix(name, rule+"/")) {
+			return true
+		}
+	}
+	return false
 }
 
 func artifactRelative(base string, item Artifact) (string, error) {

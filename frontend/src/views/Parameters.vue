@@ -1,25 +1,14 @@
 <script setup lang="ts">
 import { defineAsyncComponent, ref } from 'vue'
 import { Copy } from 'lucide-vue-next'
+import { globalParameterReferences } from '../parameterReferences'
 import { copyText, errorText, useStudio } from '../studio'
 
 const GlobalVariables = defineAsyncComponent(() => import('../components/GlobalVariables.vue'))
 const store = useStudio()
 const problem = ref('')
 const references = [
-  { syntax: '${global.uuid}', detail: '本次预览生成的 UUID v4 字符串' },
-  { syntax: '${global.snowKey}', detail: '本次预览生成的雪花算法 ID（十进制字符串）' },
-  { syntax: '${current.date}', detail: '运行预览时的本机时间，格式为 yyyyMMddHHmmss，例如 20261127143005' },
-  { syntax: '${project.name}', detail: '项目名称' },
-  { syntax: '${project.dir}', detail: '项目工作目录的绝对路径' },
-  { syntax: '${project.tag}', detail: '本次运行所用的环境标签，例如 开发(dev)' },
-  { syntax: '${runtime.artifactDir}', detail: '执行记录的制品根目录绝对路径。关联工作流使用来源构建的目录。' },
-  { syntax: '${runtime.artifactId}', detail: '制品根目录的最后一级名称。关联工作流使用来源构建的执行记录 ID。' },
-  { syntax: '${git.branch}', detail: '当前 Git 分支' },
-  { syntax: '${git.commit}', detail: '当前 Git 提交的完整哈希' },
-  { syntax: '${git.shortCommit}', detail: '当前 Git 提交哈希的前 8 位' },
-  { syntax: '${git.tag}', detail: '指向当前提交的 Git 标签。多个标签按名称排序取首个，没有标签时为空。' },
-  { syntax: '${git.log}', detail: '最近一次 Git 提交的摘要，格式为【短哈希】提交时间   提交人  提交信息' },
+  ...globalParameterReferences,
   { syntax: '${params.version}', detail: '名为 version 的自定义参数。可将 version 换成已定义的参数名。' },
 ]
 const parameterExample = '# 使用构建时间作为版本号\nversion=${current.date}\nartifact=app-${params.version}.zip'

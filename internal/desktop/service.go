@@ -103,6 +103,14 @@ func (s *Service) SavePipeline(p studio.Pipeline) (studio.Pipeline, error) {
 	return s.core.SavePipeline(p)
 }
 
+func (s *Service) PipelineHistory(pipelineID string) ([]studio.Pipeline, error) {
+	return s.core.PipelineHistory(pipelineID)
+}
+
+func (s *Service) RestorePipelineVersion(pipelineID string, version, currentVersion int) (studio.Pipeline, error) {
+	return s.core.RestorePipelineVersion(pipelineID, version, currentVersion)
+}
+
 // CreateProjectPipeline 新建一条流水线，并将它登记为 projectID 所指项目的专属流水线。
 // 传入的流水线必须是新定义，创建和项目关联由核心服务在同一事务完成。
 func (s *Service) CreateProjectPipeline(projectID string, p studio.Pipeline) (studio.Pipeline, error) {

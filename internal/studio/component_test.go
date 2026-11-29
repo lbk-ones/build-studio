@@ -93,7 +93,7 @@ func TestRegisteredComponentLifecycle(t *testing.T) {
 	defer s.Close()
 
 	expectedIDs := []string{
-		processComponent, jsScriptComponent, pythonScriptComponent, shellScriptComponent, archiveComponent,
+		processComponent, jsScriptComponent, pythonScriptComponent, shellScriptComponent, archiveComponent, fileComponent,
 		uploadComponent, s3UploadComponent, sshComponent, notifyComponent, dockerBuildComponent, dockerPushComponent,
 	}
 	// 验证新增注册自动出现在目录中，且既有组件的显示顺序不变。

@@ -7,7 +7,10 @@ import Modal from '../components/Modal.vue'
 import DeliveryFields from '../components/DeliveryFields.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
 import PipelineTagsDialog from '../components/PipelineTagsDialog.vue'
-import { api, defaultTagID, errorText, pairText, parameterLines, parsePairs, requiredField, scriptTools, useStudio, type Component, type Credential, type Pipeline, type PipelineTag, type Project, type Stage, type Step, type Tool } from '../studio'
+import PipelineHistoryDialog from '../components/PipelineHistoryDialog.vue'
+import ReferenceInput from '../components/ReferenceInput.vue'
+import { globalParameterReferences } from '../parameterReferences'
+import { api, defaultTagID, errorText, pairText, parameterLines, parsePairs, requiredField, scriptTools, useStudio, type Component, type Credential, type GlobalVariable, type Pipeline, type PipelineTag, type Project, type Stage, type Step, type Tool } from '../studio'
 
 const store = useStudio()
 const route = useRoute()
@@ -31,7 +34,24 @@ const dropTarget = shallowRef<{ entry: OutlineEntry; after: boolean }>()
 const outlineKeys = new WeakMap<OutlineEntry, number>()
 let nextOutlineKey = 0
 const removal = ref<Pipeline>()
+const historyPipeline = ref<Pipeline>()
 const params = ref('')
+const globalVariables = ref<GlobalVariable[]>([])
+const referenceProblem = ref('')
+const referenceTarget = shallowRef<HTMLInputElement | HTMLTextAreaElement>()
+const referenceNotice = ref('')
+const parameterKeys = computed(() => [...new Set(parameterLines(params.value).flatMap(line => {
+  const match = line.match(/^\s*([\w.-]+)\s*=/)
+  return match ? [match[1]] : []
+}))])
+const requiredOptions = computed(() => [...new Set([...parameterKeys.value, ...(draft.value?.requiredParams ?? [])])])
+const referenceGroups = computed(() => [
+  { label: '默认参数', entries: parameterKeys.value.map(name => ({
+    syntax: '${params.' + name + '}', detail: draft.value?.paramComments?.[name] ?? '',
+  })) },
+  { label: '全局参数', entries: globalParameterReferences },
+  { label: '全局变量', entries: globalVariables.value.map(item => ({ syntax: '${vars.' + item.name + '}', detail: '' })) },
+])
 const busy = ref(false)
 const pageProblem = ref('')
 const editorProblem = ref('')
@@ -93,6 +113,7 @@ function chooseComponent(step: StepDraft, component: string) {
   step.credentialId = ''
   step.toolVersion = ''
   if (scriptTools[component]) step.settings = { source: 'inline' }
+  else if (component === 'file-operation') step.settings = { operation: 'list' }
   else if (component === 'upload') step.settings = { protocol: 'sftp' }
   else if (component === 'notify') step.settings = { channel: 'desktop', smtpMode: 'starttls' }
   else step.settings = {}
@@ -132,6 +153,9 @@ function addDeployment(template?: Pipeline) {
       const comment = template.paramComments?.[key]
       if (comment) draft.value.paramComments[key] = comment
     }
+  }
+  if (template.requiredParams?.length) {
+    draft.value.requiredParams = [...new Set([...(draft.value.requiredParams ?? []), ...template.requiredParams])]
   }
   const stages = draft.value.stages
   const original = stages[0]?.steps[0]
@@ -188,6 +212,42 @@ async function loadTools() {
   }
 }
 
+async function loadReferences() {
+  referenceProblem.value = ''
+  try {
+    globalVariables.value = await api.GlobalVariables() ?? []
+  } catch (reason) {
+    referenceProblem.value = errorText(reason)
+  }
+}
+
+function trackReferenceTarget(event: FocusEvent) {
+  const element = event.target
+  referenceTarget.value = ((element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) &&
+    element.closest('[data-reference-input]') && element.selectionStart !== null) ? element : undefined
+  referenceNotice.value = ''
+}
+
+async function insertReference(syntax: string) {
+  const target = referenceTarget.value
+  if (!target?.isConnected || target.disabled || target.readOnly) {
+    referenceNotice.value = '请先聚焦带 { } 标记的输入框'
+    return
+  }
+  const start = target.selectionStart ?? target.value.length
+  target.setRangeText(syntax, start, target.selectionEnd ?? start, 'end')
+  target.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  if (!target.isConnected) return
+  target.focus()
+  target.setSelectionRange(start + syntax.length, start + syntax.length)
+}
+
+async function afterRestore() {
+  historyPipeline.value = undefined
+  await load()
+}
+
 function selectedTool(step: StepDraft) {
   return step.selectedTool ?? (step.toolVersion || toolsByName.value.has(step.command) ? step.command : '')
 }
@@ -202,19 +262,22 @@ function toolVersions(step: StepDraft) {
   return toolsByName.value.get(scriptTools[step.component] ?? selectedTool(step))?.versions ?? []
 }
 
-function updateScriptSetting(step: StepDraft, key: 'source' | 'file' | 'script', value: string) {
+function updateStepSetting(step: StepDraft, key: string, value: string) {
   step.settings = { ...step.settings, [key]: value }
 }
 
 function edit(p?: Pipeline, copy = false) {
   editorProblem.value = ''
+  referenceTarget.value = undefined
+  referenceNotice.value = ''
   activeSection.value = undefined
   endOutlineDrag()
   draft.value = p ? {
     ...structuredClone(toRaw(p)),
+    requiredParams: [...(p.requiredParams ?? [])],
     stages: (p.stages ?? []).map(stageDraft),
   } : {
-    id: '', name: '', description: '', version: 0, builtin: false, tagId: defaultTagID, params: {},
+    id: '', name: '', description: '', version: 0, builtin: false, tagId: defaultTagID, params: {}, requiredParams: [],
     stages: [{ name: '构建', steps: [emptyStep()] }],
   }
   if (copy && draft.value) {
@@ -224,6 +287,7 @@ function edit(p?: Pipeline, copy = false) {
   }
   params.value = pairText(draft.value?.params, draft.value?.paramComments)
   void loadTools()
+  void loadReferences()
 }
 
 function closeEditor() {
@@ -372,6 +436,7 @@ async function save() {
     const pipeline = { ...draft.value, stages, params: parsePairs(params.value) }
     if (projectSource.value) {
       await api.CreateProjectPipeline(projectSource.value.id, pipeline)
+      await store.refresh()
       closeEditor()
       store.tell('已创建并关联到项目')
       return
@@ -431,7 +496,7 @@ async function remove() {
         <div class="row-actions"><PipelineTagBadge :tag="tagsByID.get(p.tagId ?? defaultTagID)" /><el-tag size="small">v{{ p.version }}</el-tag></div>
         <p :title="p.description">{{ p.description }}</p>
         <div class="stage-chips" :title="stageSummary(p.stages)"><el-tag v-for="(stage, i) in p.stages" :key="i" size="small">{{ stage.name }}</el-tag></div>
-        <div class="row-actions"><el-button @click="edit(p)">编辑</el-button><el-button class="icon-button" text title="复制流水线" aria-label="复制流水线" @click="edit(p, true)"><Copy :size="16" /></el-button><el-button class="icon-button destructive" type="danger" text title="删除流水线" aria-label="删除流水线" @click="removal = p"><Trash2 :size="16" /></el-button></div>
+        <div class="row-actions"><el-button @click="edit(p)">编辑</el-button><el-button text @click="historyPipeline = p">版本</el-button><el-button class="icon-button" text title="复制流水线" aria-label="复制流水线" @click="edit(p, true)"><Copy :size="16" /></el-button><el-button class="icon-button destructive" type="danger" text title="删除流水线" aria-label="删除流水线" @click="removal = p"><Trash2 :size="16" /></el-button></div>
       </article></div>
     </section>
     <section class="collection"><h2>内置模板</h2>
@@ -448,8 +513,9 @@ async function remove() {
     </div></section>
   </div>
   <PipelineTagsDialog v-if="tagsOpen" :tags="tags" @changed="updateTags" @close="tagsOpen = false" />
+  <PipelineHistoryDialog v-if="historyPipeline" :pipeline="historyPipeline" @restored="afterRestore" @close="historyPipeline = undefined" />
   <Modal v-if="draft" :title="draft.id ? '编辑流水线' : '新建流水线'" class="pipeline-dialog"
-    width="min(1080px, calc(100vw - 40px))" :busy="busy" @close="closeEditor">
+    width="min(1620px, calc(100vw - 32px))" :busy="busy" @close="closeEditor">
     <nav class="pipeline-outline" aria-label="流水线阶段和步骤">
       <button type="button" class="outline-name" :aria-current="!activeSection ? 'location' : undefined" @click="showSection()">基本设置</button>
       <ol>
@@ -487,9 +553,10 @@ async function remove() {
       </ol>
     </nav>
     <el-form id="pipeline-editor" ref="form" :model="draft" :disabled="busy" scroll-to-error
-      :scroll-into-view-options="{ block: 'nearest' }" label-position="top" class="form-stack pipeline-content" @submit.prevent="save">
+      :scroll-into-view-options="{ block: 'nearest' }" label-position="top" class="form-stack pipeline-content"
+      @focusin="trackReferenceTarget" @submit.prevent="save">
       <div id="pipeline-details" class="form-stack">
-        <p v-if="projectSource" class="muted">保存后可在「{{ projectSource.name }}」的「执行」入口选择此流水线。</p>
+        <p v-if="projectSource" class="muted">保存后，此流水线将成为「{{ projectSource.name }}」的默认流水线。</p>
         <div class="form-grid">
           <el-form-item label="名称" prop="name" :rules="requiredField('名称')"><el-input v-model="draft.name" /></el-form-item>
           <el-form-item label="描述"><el-input v-model="draft.description" /></el-form-item>
@@ -500,9 +567,15 @@ async function remove() {
           </el-select>
         </el-form-item>
         <el-form-item label="默认参数" for="pipeline-parameters">
-          <el-input id="pipeline-parameters" v-model="params" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none"
+          <ReferenceInput id="pipeline-parameters" v-model="params" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none"
             spellcheck="false" placeholder="名称=值，每行一项" />
           <small>支持以 # 开头的整行注释。</small>
+        </el-form-item>
+        <el-form-item label="运行时必填参数">
+          <el-select v-model="draft.requiredParams" multiple filterable clearable aria-label="运行时必填参数" placeholder="从默认参数中选择">
+            <el-option v-for="key in requiredOptions" :key="key" :value="key" :label="key" />
+          </el-select>
+          <small>必填参数在预览时必须有值，可由默认参数、项目覆盖或运行参数提供。</small>
         </el-form-item>
       </div>
       <div v-if="toolsProblem" class="inline-error" role="alert">加载编辑器选项失败 · {{ toolsProblem }} <el-button size="small" @click="loadTools">重试</el-button></div>
@@ -533,7 +606,7 @@ async function remove() {
           <template v-if="step.component === 'process' || scriptTools[step.component]">
             <div :class="{ 'form-grid': scriptTools[step.component] || selectedTool(step) }">
               <el-form-item v-if="scriptTools[step.component]" label="脚本来源">
-                <el-select :model-value="step.settings?.source || 'inline'" aria-label="脚本来源" @update:model-value="updateScriptSetting(step, 'source', $event)">
+                  <el-select :model-value="step.settings?.source || 'inline'" aria-label="脚本来源" @update:model-value="updateStepSetting(step, 'source', $event)">
                   <el-option value="inline" label="内联脚本" />
                   <el-option value="file" label="项目文件" />
                 </el-select>
@@ -556,25 +629,42 @@ async function remove() {
             </div>
             <template v-if="scriptTools[step.component]">
               <el-form-item v-if="step.settings?.source === 'file'" label="脚本文件" :prop="`stages.${si}.steps.${i}.settings.file`" :rules="requiredField('脚本文件路径')">
-                <el-input :model-value="step.settings?.file" placeholder="相对于项目工作目录" @update:model-value="updateScriptSetting(step, 'file', $event)" />
+                <ReferenceInput :model-value="step.settings?.file" placeholder="相对于项目工作目录" @update:model-value="updateStepSetting(step, 'file', $event)" />
               </el-form-item>
               <el-form-item v-else label="脚本内容" :prop="`stages.${si}.steps.${i}.settings.script`" :rules="requiredField('脚本内容')">
-                <el-input :model-value="step.settings?.script" class="script-input" type="textarea" :autosize="{ minRows: 6, maxRows: 12 }" resize="none" spellcheck="false" @update:model-value="updateScriptSetting(step, 'script', $event)" />
+                <el-input :model-value="step.settings?.script" class="script-input" type="textarea" :autosize="{ minRows: 6, maxRows: 12 }" resize="none" spellcheck="false" @update:model-value="updateStepSetting(step, 'script', $event)" />
                 <small>脚本按原文执行，可通过下方参数传入流水线变量。</small>
               </el-form-item>
             </template>
             <el-form-item v-else-if="!selectedTool(step)" label="可执行程序" :prop="`stages.${si}.steps.${i}.command`" :rules="requiredField('可执行程序')">
-              <el-input :model-value="step.command" placeholder="命令名称、绝对路径或变量" @update:model-value="step.command = $event; step.selectedTool = ''" />
+              <ReferenceInput :model-value="step.command" placeholder="命令名称、绝对路径或变量" @update:model-value="step.command = $event; step.selectedTool = ''" />
             </el-form-item>
             <el-form-item label="参数">
-              <el-input v-model="step.argsText" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none" placeholder="每行一个参数" />
+              <ReferenceInput v-model="step.argsText" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none" placeholder="每行一个参数" />
               <small>支持以 # 开头的整行注释。</small>
             </el-form-item>
           </template>
-          <el-form-item v-else-if="step.component === 'archive'" label="归档匹配规则" :prop="`stages.${si}.steps.${i}.pattern`" :rules="requiredField('归档匹配规则')">
-            <el-input v-model="step.pattern" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" resize="none" spellcheck="false" :placeholder="'dist\ndeploy.sh\nconfig/*.yml'" />
-            <small>每行填写一个相对于项目工作目录的文件、目录或 Glob。目录会递归归档，重复匹配的文件只收录一次。</small>
-          </el-form-item>
+          <template v-else-if="step.component === 'archive'">
+            <el-form-item label="制品操作">
+              <el-select :model-value="step.settings?.operation || 'archive'" aria-label="制品操作"
+                @update:model-value="updateStepSetting(step, 'operation', $event)">
+                <el-option label="归档制品" value="archive" />
+                <el-option label="删除制品" value="delete" />
+              </el-select>
+            </el-form-item>
+            <el-form-item v-if="step.settings?.operation === 'delete'" label="目标执行 ID">
+              <ReferenceInput :model-value="step.settings?.executionId" placeholder="留空使用本次或来源执行"
+                @update:model-value="updateStepSetting(step, 'executionId', $event)" />
+              <small>关联工作流留空时使用来源构建。也可填同一项目的历史执行 ID。</small>
+            </el-form-item>
+            <el-form-item :label="step.settings?.operation === 'delete' ? '删除匹配规则' : '归档匹配规则'"
+              :prop="`stages.${si}.steps.${i}.pattern`" :rules="requiredField('制品匹配规则')">
+              <ReferenceInput v-model="step.pattern" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" resize="none" spellcheck="false"
+                :placeholder="step.settings?.operation === 'delete' ? '例如 dist/**/*.zip' : 'dist\ndeploy.sh\nconfig/*.yml'" />
+              <small v-if="step.settings?.operation === 'delete'">按归档前的相对路径匹配。每行一个文件、目录或 Glob，匹配的制品及其记录会一起删除。</small>
+              <small v-else>每行填写一个相对于项目工作目录的文件、目录或 Glob。目录会递归归档，重复匹配的文件只收录一次。</small>
+            </el-form-item>
+          </template>
           <DeliveryFields v-else :step="step" :credentials="credentials" />
           <div class="editor-row editor-options">
             <el-form-item label="超时秒数"><el-input-number v-model="step.timeout" :min="0" :max="3600" :precision="0" :value-on-clear="0" /></el-form-item>
@@ -585,6 +675,21 @@ async function remove() {
       </section>
       <el-button @click="addStage()"><Plus :size="16" />添加阶段</el-button>
     </el-form>
+    <aside class="pipeline-references" aria-label="插入引用">
+      <div class="reference-heading">
+        <strong>插入引用</strong>
+        <small role="status">{{ referenceNotice || (referenceTarget ? '插入到光标位置' : '选择带 { } 标记的输入框') }}</small>
+      </div>
+      <div v-if="referenceProblem" class="inline-error" role="alert">全局变量加载失败 <el-button text @click="loadReferences">重试</el-button></div>
+      <div class="reference-groups">
+        <section v-for="group in referenceGroups" :key="group.label">
+          <h3>{{ group.label }}</h3>
+          <button v-for="entry in group.entries" :key="entry.syntax" type="button" :title="entry.detail ? entry.syntax + '\n' + entry.detail : entry.syntax"
+            :disabled="busy" @pointerdown.prevent @click="insertReference(entry.syntax)"><code>{{ entry.syntax.slice(2, -1).replace(/^(params|vars)\./, '') }}</code></button>
+          <small v-if="!group.entries.length">暂无</small>
+        </section>
+      </div>
+    </aside>
     <template #footer>
       <div v-if="editorProblem" class="inline-error pipeline-error" role="alert">{{ editorProblem }}</div>
       <div v-if="stepShortcuts.length" class="row-actions pipeline-step-shortcuts" role="group" aria-label="快捷添加步骤">
@@ -608,6 +713,16 @@ async function remove() {
 </template>
 
 <style scoped>
+.pipeline-references { min-width: 0; min-height: 0; overflow: auto; padding: 4px 0 6px 10px; border-left: 1px solid var(--line); }
+.reference-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px; margin-bottom: 8px; }
+.reference-heading strong { font-size: 13px; }
+.reference-groups { display: grid; gap: 6px; }
+.reference-groups section { min-width: 0; }
+.reference-groups section + section { border-top: 1px solid var(--line); padding-top: 6px; }
+.reference-groups h3 { padding: 4px 3px; font-size: 12px; }
+.reference-groups button { display: block; width: 100%; border: 0; border-radius: 4px; background: transparent; color: var(--accent-dark); padding: 4px 3px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reference-groups button:hover, .reference-groups button:focus-visible { background: var(--ep-color-primary-light-9); }
+.reference-groups code { font-size: 11px; }
 .pipeline-step-shortcuts { flex-wrap: wrap; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
 .pipeline-step-shortcuts > span { max-width: 220px; font-size: 12px; }
 .pipelines-page { padding-top: 20px; gap: 14px; }

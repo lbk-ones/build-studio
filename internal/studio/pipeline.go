@@ -81,6 +81,12 @@ func (s *Studio) savePipeline(p Pipeline, projectID string) (Pipeline, error) {
 	if len(p.Stages) == 0 {
 		return p, fmt.Errorf("请添加至少一个阶段")
 	}
+	p.RequiredParams = slices.Compact(slices.Sorted(slices.Values(p.RequiredParams)))
+	for _, key := range p.RequiredParams {
+		if _, ok := p.Params[key]; !ok || !globalVariableName.MatchString(key) {
+			return p, fmt.Errorf("必填参数 %q 必须先在默认参数中定义", key)
+		}
+	}
 	for stageIndex := range p.Stages {
 		stage := &p.Stages[stageIndex]
 		if strings.TrimSpace(stage.Name) == "" || len(stage.Steps) == 0 {
@@ -151,6 +157,9 @@ func (s *Studio) savePipeline(p Pipeline, projectID string) (Pipeline, error) {
 		}
 		if count == 0 {
 			return p, fmt.Errorf("项目不存在")
+		}
+		if _, err := tx.Exec("UPDATE project SET definition = json_set(definition, '$.pipelineId', ?) WHERE id = ?", p.ID, projectID); err != nil {
+			return p, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -303,6 +312,14 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 			}
 		}
 	}
+	for _, key := range plan.Pipeline.RequiredParams {
+		value, err := expand(plan.Params[key], values, make(map[string]bool))
+		if err != nil {
+			plan.Problems = append(plan.Problems, fmt.Sprintf("必填参数 %s · %v", key, err))
+		} else if strings.TrimSpace(value) == "" {
+			plan.Problems = append(plan.Problems, "请填写必填参数 "+key)
+		}
+	}
 	globalTools, versions, err := s.toolConfiguration()
 	if err != nil {
 		return plan, err
@@ -333,6 +350,7 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	planning := componentPlan{
 		studio:       s,
 		dir:          plan.Dir,
+		projectID:    plan.Project.ID,
 		pipeline:     plan.Pipeline,
 		values:       values,
 		projectTools: projectTools,

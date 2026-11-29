@@ -29,11 +29,11 @@ func archivePatterns(input string) []string {
 // validatePattern 检查规则能否用于工作目录内的 Glob 匹配，并拒绝带有上级目录路径段的规则。
 func validatePattern(pattern string) error {
 	if !filepath.IsLocal(filepath.FromSlash(pattern)) || strings.Contains(pattern, "\\") || !doublestar.ValidatePattern(pattern) {
-		return fmt.Errorf("归档规则必须是工作目录内的 Glob 路径")
+		return fmt.Errorf("匹配规则必须是相对路径或 Glob")
 	}
 	for _, segment := range strings.Split(pattern, "/") {
 		if segment == ".." {
-			return fmt.Errorf("归档规则不能访问上级目录")
+			return fmt.Errorf("匹配规则不能包含上级目录")
 		}
 	}
 	return nil

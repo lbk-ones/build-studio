@@ -221,6 +221,10 @@ export function PickFolder(): $CancellablePromise<string> {
     return $Call.ByID(969976021);
 }
 
+export function PipelineHistory(pipelineID: string): $CancellablePromise<studio$0.Pipeline[] | null> {
+    return $Call.ByID(2006192418, pipelineID);
+}
+
 /**
  * PipelineTags 按登记顺序返回流水线标签，供编辑器选择。
  */
@@ -263,6 +267,10 @@ export function Quit(action: string): $CancellablePromise<void> {
  */
 export function ReadLog(id: string, offset: number): $CancellablePromise<studio$0.LogPage> {
     return $Call.ByID(3769100010, id, offset);
+}
+
+export function RestorePipelineVersion(pipelineID: string, version: number, currentVersion: number): $CancellablePromise<studio$0.Pipeline> {
+    return $Call.ByID(575121476, pipelineID, version, currentVersion);
 }
 
 /**

@@ -331,6 +331,7 @@ func deploymentTemplate(image bool) Pipeline {
 		p.ID, p.Name = "image-deploy", "镜像部署"
 		p.Description = "打包部署文件，构建并推送 Docker 镜像，上传部署包并解包启动。"
 		p.Params["image"] = ""
+		p.RequiredParams = []string{"image"}
 		p.ParamComments["image"] = "要构建和推送的完整 Docker 镜像名称，含仓库和标签。"
 		p.Params["deployCommand"] = "docker compose up -d --pull always"
 		steps = append(steps,

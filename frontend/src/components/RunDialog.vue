@@ -81,6 +81,9 @@ async function start() {
       <div class="preview-location"><strong>工作目录</strong><code>{{ plan.dir }}</code></div>
       <el-form-item label="运行参数">
         <el-input v-model="parameters" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none" placeholder="名称=值，每行一项" @input="needsPreview = true" />
+        <div v-if="plan.pipeline.requiredParams?.length" class="row-actions required-parameters" aria-label="必填参数">
+          <span>必填</span><el-tag v-for="key in plan.pipeline.requiredParams" :key="key" size="small">{{ key }}</el-tag>
+        </div>
         <small>支持以 # 开头的整行注释。</small>
       </el-form-item>
       <div class="info-line"><CircleAlert :size="17" /><span>{{ historical ? '本次重跑使用历史流水线配置与当前工作目录内容。' : '确认后将在本机执行以下步骤，构建可能写入项目目录。' }}<template v-if="plan.project.dirty"> 当前 Git 工作树存在未提交修改。</template></span></div>
@@ -109,3 +112,7 @@ async function start() {
     </div>
   </Modal>
 </template>
+
+<style scoped>
+.required-parameters { flex-wrap: wrap; width: 100%; margin-top: 6px; }
+</style>

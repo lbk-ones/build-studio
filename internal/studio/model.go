@@ -129,6 +129,8 @@ type Pipeline struct {
 	Params map[string]string `json:"params"`
 	// ParamComments 按参数名保存供编辑器展示的参数说明。
 	ParamComments map[string]string `json:"paramComments,omitempty"`
+	// RequiredParams 保存预览时必须解析为非空值的参数名。
+	RequiredParams []string `json:"requiredParams,omitempty"`
 	// Stages 保存流水线的有序阶段，预览时按此顺序展开各阶段的步骤。
 	Stages []Stage `json:"stages"`
 }

@@ -45,8 +45,8 @@ func TestCreateProjectPipelineAndListInCreationOrder(t *testing.T) {
 		t.Fatalf("want a custom pipeline copied from the template, got %+v (%v)", newer, err)
 	}
 	updated, err := s.project(project.ID)
-	if err != nil || updated.PipelineID != project.PipelineID || updated.WorkflowPipelineID != project.WorkflowPipelineID || !updated.Favorite {
-		t.Fatalf("want project settings preserved after linking an extra pipeline, got %+v (%v)", updated, err)
+	if err != nil || updated.PipelineID != newer.ID || updated.WorkflowPipelineID != project.WorkflowPipelineID || !updated.Favorite {
+		t.Fatalf("want the new default pipeline and other settings preserved, got %+v (%v)", updated, err)
 	}
 	older.Name = "A updated"
 	if _, err := s.SavePipeline(older); err != nil {
@@ -117,5 +117,40 @@ func TestPipelineDefaultVersionRemainsText(t *testing.T) {
 	})
 	if err != nil || runPlan.Params["version"] != version || runPlan.Steps[0].Pattern != artifact {
 		t.Fatalf("unexpected historical preview: %+v, %v", runPlan, err)
+	}
+}
+
+func TestRestorePipelineVersionPreservesHistory(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	original, err := s.SavePipeline(Pipeline{
+		Name: "Original", Params: map[string]string{"name": ""}, RequiredParams: []string{"name"},
+		Stages: []Stage{archiveStage("${params.name}")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := original
+	edited.Name = "Edited"
+	edited.RequiredParams = nil
+	edited, err = s.SavePipeline(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RestorePipelineVersion(original.ID, 1, 1); err == nil {
+		t.Fatal("stale rollback overwrote the active version")
+	}
+	restored, err := s.RestorePipelineVersion(original.ID, 1, 2)
+	if err != nil || restored.Version != 3 || restored.Name != original.Name ||
+		len(restored.RequiredParams) != 1 || restored.RequiredParams[0] != "name" {
+		t.Fatalf("unexpected restored version: %+v (%v)", restored, err)
+	}
+	history, err := s.PipelineHistory(original.ID)
+	if err != nil || len(history) != 3 || history[0].Version != 3 || history[1].Name != "Edited" ||
+		history[2].Version != 1 || history[2].Name != "Original" {
+		t.Fatalf("history changed after rollback: %+v (%v)", history, err)
 	}
 }

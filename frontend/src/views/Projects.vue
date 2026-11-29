@@ -23,11 +23,14 @@ const toolchain = ref<Tool[]>([])
 const pipelines = ref<Pipeline[]>([])
 const catalogLoading = ref(false)
 const catalogProblem = ref('')
-const pipelinePicker = ref<{ project: Project; mode: 'run' | 'create' }>()
+const pipelinePicker = ref<{ project: Project; mode: 'run' | 'create'; query: string }>()
 const pickerPipelines = computed(() => {
   const picker = pipelinePicker.value
   if (!picker) return []
-  return pipelines.value.filter(pipeline => picker.mode === 'create' ? pipeline.builtin : pipeline.id !== picker.project.pipelineId)
+  if (picker.mode === 'run') return pipelines.value
+  const query = picker.query.trim().toLowerCase()
+  return pipelines.value.filter(pipeline => pipeline.builtin &&
+    (!query || pipeline.name.toLowerCase().includes(query) || pipeline.description.toLowerCase().includes(query)))
 })
 const tags = ref<PipelineTag[]>([])
 const tagFilter = ref('')
@@ -187,8 +190,8 @@ async function remove() {
         </div>
         <div class="row-actions project-row-actions">
           <el-button @click="store.run(p.id)"><Play :size="15" />构建</el-button>
-          <el-button @click="pipelinePicker = { project: p, mode: 'run' }">执行</el-button>
-          <el-button @click="pipelinePicker = { project: p, mode: 'create' }"><GitFork :size="15" />新建流水线</el-button>
+          <el-button @click="pipelinePicker = { project: p, mode: 'run', query: '' }">执行</el-button>
+          <el-button @click="pipelinePicker = { project: p, mode: 'create', query: '' }"><GitFork :size="15" />新建流水线</el-button>
           <el-button class="icon-button" text :class="{ starred: p.favorite }" :aria-pressed="p.favorite" title="收藏项目" aria-label="收藏项目" @click="favorite(p)"><Star :size="18" /></el-button>
           <el-button class="icon-button" text title="项目配置" aria-label="项目配置" @click="open(p)"><Settings2 :size="18" /></el-button>
           <el-button class="icon-button destructive" type="danger" text title="移除项目" aria-label="移除项目" @click="removal = p; problem = ''"><Trash2 :size="17" /></el-button>
@@ -197,15 +200,19 @@ async function remove() {
     </section>
     <div v-if="!projects.length" class="card empty-state"><span class="empty-icon"><FolderGit2 :size="24" /></span><strong>{{ filter || tagFilter ? '未找到匹配项目' : '还没有项目' }}</strong><p>{{ filter || tagFilter ? '试试其他搜索词或标签。' : '添加本地目录或克隆 Git 仓库以开始构建。' }}</p><el-button v-if="!filter && !tagFilter" type="primary" @click="store.importOpen = true"><Plus :size="16" />添加项目</el-button></div>
   </div>
-  <Modal v-if="pipelinePicker" :title="pipelinePicker.mode === 'run' ? '执行额外流水线' : '选择流水线模板'"
+  <Modal v-if="pipelinePicker" :title="pipelinePicker.mode === 'run' ? '执行流水线' : '选择流水线模板'"
     wide @close="pipelinePicker = undefined">
     <div class="form-stack">
       <p class="muted">{{ pipelinePicker.project.name }}</p>
+      <el-input v-if="pipelinePicker.mode === 'create'" v-model="pipelinePicker.query" clearable
+        aria-label="搜索流水线模板" placeholder="搜索模板名称或描述">
+        <template #prefix><Search :size="16" /></template>
+      </el-input>
       <div v-if="catalogLoading" class="empty-state compact">正在加载流水线…</div>
       <div v-else-if="catalogProblem" class="inline-error" role="alert">
         {{ catalogProblem }} <el-button size="small" @click="loadPipelines">重试</el-button>
       </div>
-      <div v-else-if="!pickerPipelines.length" class="empty-state compact">暂无可选流水线</div>
+      <div v-else-if="!pickerPipelines.length" class="empty-state compact">{{ pipelinePicker.query.trim() ? '未找到匹配的模板' : '暂无可选流水线' }}</div>
       <div v-else class="pipeline-picker-grid">
         <button v-for="pipeline in pickerPipelines" :key="pipeline.id" type="button" class="card pipeline-choice"
           @click="choosePipeline(pipeline)">
@@ -213,8 +220,8 @@ async function remove() {
           <span class="pipeline-choice-meta">
             <span>{{ pipeline.builtin ? '内置模板' : `自定义 · v${pipeline.version}` }}</span>
             <PipelineTagBadge :tag="tagsByID.get(pipeline.tagId ?? defaultTagID)" />
-            <el-tag v-if="pipeline.projectId === pipelinePicker.project.id" size="small">已关联</el-tag>
-            <el-tag v-else-if="pipeline.id === pipelinePicker.project.pipelineId" size="small">项目默认</el-tag>
+            <el-tag v-if="pipeline.id === pipelinePicker.project.pipelineId" size="small">项目默认</el-tag>
+            <el-tag v-else-if="pipeline.projectId === pipelinePicker.project.id" size="small">已关联</el-tag>
           </span>
           <span v-if="pipeline.description" class="muted">{{ pipeline.description }}</span>
         </button>
