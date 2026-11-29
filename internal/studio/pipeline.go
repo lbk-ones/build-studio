@@ -294,6 +294,15 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	for _, variable := range variables {
 		values["vars."+variable.Name] = variable.Value
 	}
+	// 旧部署变量名仍可引用默认脚本。同名自定义变量优先。
+	for _, variable := range variables {
+		if variable.Builtin {
+			alias := "vars." + strings.TrimSuffix(variable.Name, "_")
+			if _, exists := values[alias]; !exists {
+				values[alias] = variable.Value
+			}
+		}
+	}
 	globalTools, versions, err := s.toolConfiguration()
 	if err != nil {
 		return plan, err

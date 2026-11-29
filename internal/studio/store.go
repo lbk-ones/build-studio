@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	_ "github.com/gogf/gf/contrib/drivers/sqlite/v2"
@@ -112,7 +113,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 6 {
+	if version.Int() > 8 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -158,12 +159,17 @@ func openStore(root string) (gdb.DB, error) {
 				}
 			}
 		}
+		if version.Int() < 8 {
+			if err := seedDeploymentVariables(tx, version.Int() == 7); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Exec(`
 			CREATE TABLE IF NOT EXISTS project_pipeline (
 				pipeline_id TEXT PRIMARY KEY REFERENCES pipeline(id) ON DELETE CASCADE,
 				project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE
 			);
-			PRAGMA user_version = 6;
+			PRAGMA user_version = 8;
 		`)
 		return err
 	})
@@ -172,6 +178,28 @@ func openStore(root string) (gdb.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+func seedDeploymentVariables(tx gdb.TX, migrateLegacyNames bool) error {
+	for _, variable := range deploymentVariables {
+		if migrateLegacyNames {
+			legacyName := strings.TrimSuffix(variable.Name, "_")
+			if _, err := tx.Exec(`
+				UPDATE global_variable SET id = ?, name = ?
+				WHERE name = ? AND NOT EXISTS (SELECT 1 FROM global_variable WHERE name = ?);
+			`, variable.ID, variable.Name, legacyName, variable.Name); err != nil {
+				return err
+			}
+		}
+		// 新名称已有记录时，保留已保存的内容和高亮类型。
+		if _, err := tx.Exec(`
+			INSERT INTO global_variable (id, name, value, value_type) VALUES (?, ?, ?, ?)
+			ON CONFLICT(name) DO UPDATE SET id = excluded.id;
+		`, variable.ID, variable.Name, variable.Value, variable.ValueType); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type modeler interface {

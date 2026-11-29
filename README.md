@@ -58,3 +58,23 @@ config/*.{yaml,yml}
 - `deploymentSourceDir` 默认引用 `${runtime.artifactDir}`。普通运行使用本次执行的制品根目录，关联工作流使用来源构建的制品根目录。直接运行模板时可将 `deploymentSourceDir` 设为已有的输出目录，例如 `dist`。如果只需某个归档步骤的文件，可指向制品根目录下对应的文件目录，例如 `${runtime.artifactDir}/002/files/dist`。
 - 上传支持 FTP、显式 FTPS 和 SFTP。SSH 支持密码或私钥，并通过所填的 SHA256 主机指纹或本机 `known_hosts` 验证服务器。邮件支持 TLS 或 STARTTLS 的 SMTP 服务器。Docker 组件需要本机 Docker CLI 能连接守护进程。
 - 「凭证管理」可保存 SSH、Git HTTPS、Harbor / 镜像仓库、FTP、SMTP 和通用密文。Windows 使用当前用户的 DPAPI 保护密文，其他平台使用数据目录内的本地 AES 密钥。流水线和预览保存凭证引用，Git HTTPS 导入和支持凭证的组件会在执行时加载它。
+
+### 预置部署脚本
+
+「参数和变量 → 变量」提供以下 Linux/systemd 部署脚本。默认变量的名称以 `_` 结尾，脚本与高亮类型可编辑。旧版部署引用仍可解析。脚本在部署包解压后准备运行环境，将应用目录下的 `current` 符号链接切换到新发布目录，再重启指定服务。服务启动失败时会恢复原链接并尝试重启旧版本。
+
+| 变量引用 | 默认入口 | 服务启动命令示例（工作目录为 `current`） |
+| --- | --- | --- |
+| `${vars.deploy.java_}` | `app.jar` | `/usr/bin/java -jar app.jar` |
+| `${vars.deploy.go_}` | `app` | `/srv/my-app/current/app` |
+| `${vars.deploy.python_}` | `app.py` | `/srv/my-app/current/.venv/bin/python app.py` |
+| `${vars.deploy.nodejs_}` | `server.js` | `/usr/bin/node server.js` |
+
+以 Java 为例，目标服务器需预先配置 `my-app.service`，将 `WorkingDirectory` 设为 `/srv/my-app/current`，并授予 SSH 用户写入应用目录及重启该服务的权限。使用「文件部署」模板时，让部署包内的默认入口位于解包目录中，并填写以下参数。
+
+```text
+remoteDir=/srv/my-app/releases/${global.uuid}
+deployCommand=DEPLOY_ROOT='/srv/my-app'; DEPLOY_SERVICE='my-app.service'; ${vars.deploy.java_}
+```
+
+入口名称或路径可通过在引用前加上 `DEPLOY_ENTRY='实际入口';` 指定。Go 制品需要保留执行权限。Python 脚本为每次发布创建虚拟环境，存在 `requirements.txt` 时安装依赖。Node.js 脚本在存在 `package-lock.json` 时安装生产依赖。

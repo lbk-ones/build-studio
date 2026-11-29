@@ -113,7 +113,7 @@ export function DeleteCredential(id: string): $CancellablePromise<void> {
 }
 
 /**
- * DeleteGlobalVariable 删除指定的自定义变量。
+ * DeleteGlobalVariable 删除指定的自定义变量。默认变量受保护。
  */
 export function DeleteGlobalVariable(id: string): $CancellablePromise<void> {
     return $Call.ByID(78212460, id);
@@ -163,7 +163,7 @@ export function ExportLog(id: string): $CancellablePromise<void> {
 }
 
 /**
- * GlobalVariables 返回工作区保存的自定义变量及其原始值。
+ * GlobalVariables 返回工作区的默认变量、自定义变量及其原始值。
  */
 export function GlobalVariables(): $CancellablePromise<studio$0.GlobalVariable[] | null> {
     return $Call.ByID(1246281292);

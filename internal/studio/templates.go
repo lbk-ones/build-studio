@@ -348,6 +348,7 @@ func deploymentTemplate(image bool) Pipeline {
 	} else {
 		p.Params["remoteDir"] = "/root/.buildStudio/${runtime.artifactId}"
 		p.ParamComments["remoteDir"] = "远程上传、解包和启动命令共用的目录，默认按制品目录 ID 分开。"
+		p.ParamComments["deployCommand"] = "解包后执行的命令。可引用 ${vars.deploy.java_} 等预置脚本，并设置 DEPLOY_ROOT 和 DEPLOY_SERVICE。"
 		remoteDir = "${params.remoteDir}"
 	}
 	steps = append(steps,

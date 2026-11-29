@@ -22,6 +22,11 @@ function reference(name: string) {
   return '${vars.' + name + '}'
 }
 
+function valuePreview(value: string) {
+  const newline = value.search(/[\r\n]/)
+  return newline < 0 ? value : value.slice(0, newline) + ' …'
+}
+
 const visibleItems = computed(() => {
   const search = query.value.trim().toLowerCase()
   return items.value.filter(item => reference(item.name).toLowerCase().includes(search) ||
@@ -49,12 +54,12 @@ function edit(id?: string) {
   const item = items.value.find(entry => entry.id === id)
   problem.value = ''
   typeQuery.value = ''
-  draft.value = item ? { ...item } : { id: '', name: '', value: '', valueType: 'text' }
+  draft.value = item ? { ...item } : { id: '', name: '', value: '', valueType: 'text', builtin: false }
 }
 
 function askRemoval(id: string) {
   problem.value = ''
-  removal.value = items.value.find(entry => entry.id === id)
+  removal.value = items.value.find(entry => entry.id === id && !entry.builtin)
 }
 
 async function save() {
@@ -105,6 +110,7 @@ async function remove() {
       </el-input>
       <el-button type="primary" :disabled="loading || !!loadError" @click="edit()"><Plus :size="16" />新增变量</el-button>
     </div>
+    <p class="muted variable-help">默认部署变量以 <code>_</code> 结尾，例如 <code>${vars.deploy.java_}</code>。打开变量可编辑脚本。</p>
     <div v-if="loadError" class="inline-error" role="alert">{{ loadError }}<el-button text type="primary" @click="load">重试</el-button></div>
     <div v-else-if="loading" class="card empty-state compact">正在加载变量…</div>
     <div v-else class="card">
@@ -113,14 +119,14 @@ async function remove() {
           <template #default="{ row }"><code>{{ reference(row.name) }}</code></template>
         </el-table-column>
         <el-table-column label="变量值" min-width="210" show-overflow-tooltip>
-          <template #default="{ row }"><code v-if="row.value" class="variable-value">{{ row.value }}</code><span v-else class="muted">空字符串</span></template>
+          <template #default="{ row }"><code v-if="row.value" class="variable-value">{{ valuePreview(row.value) }}</code><span v-else class="muted">空字符串</span></template>
         </el-table-column>
         <el-table-column label="操作" width="170">
           <template #default="{ row }">
             <div class="row-actions">
               <el-button text class="icon-button" :title="'复制 ' + reference(row.name)" :aria-label="'复制 ' + reference(row.name)" @click="emit('copy', reference(row.name))"><Copy :size="16" /></el-button>
               <el-button text type="primary" :aria-label="'编辑 ' + row.name" @click="edit(row.id)">编辑</el-button>
-              <el-button text type="danger" class="icon-button" :aria-label="'删除 ' + row.name" title="删除变量" @click="askRemoval(row.id)"><Trash2 :size="16" /></el-button>
+              <el-button v-if="!row.builtin" text type="danger" class="icon-button" :aria-label="'删除 ' + row.name" title="删除变量" @click="askRemoval(row.id)"><Trash2 :size="16" /></el-button>
             </div>
           </template>
         </el-table-column>
@@ -132,7 +138,7 @@ async function remove() {
     <el-form id="global-variable-form" :disabled="busy" label-position="top" class="form-stack" @submit.prevent="save">
       <div class="form-grid">
         <el-form-item label="变量名称">
-          <el-input v-model="draft.name" placeholder="例如 release.name" />
+          <el-input v-model="draft.name" :readonly="draft.builtin" placeholder="例如 release.name" />
           <small v-if="draft.name.trim()">引用语法 <code>{{ reference(draft.name.trim()) }}</code></small>
         </el-form-item>
         <el-form-item label="变量值类型">
@@ -170,5 +176,6 @@ async function remove() {
 
 <style scoped>
 .variable-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.variable-help { font-size: 12px; }
 .variable-value { white-space: pre; }
 </style>

@@ -123,7 +123,7 @@ func (s *Service) SavePipelineTag(tag studio.PipelineTag) (studio.PipelineTag, e
 // DeletePipelineTag 删除指定标签。默认开发标签和仍被流水线引用的标签会触发错误。
 func (s *Service) DeletePipelineTag(id string) error { return s.core.DeletePipelineTag(id) }
 
-// GlobalVariables 返回工作区保存的自定义变量及其原始值。
+// GlobalVariables 返回工作区的默认变量、自定义变量及其原始值。
 func (s *Service) GlobalVariables(ctx context.Context) ([]studio.GlobalVariable, error) {
 	return s.core.GlobalVariables(ctx)
 }
@@ -133,7 +133,7 @@ func (s *Service) SaveGlobalVariable(ctx context.Context, variable studio.Global
 	return s.core.SaveGlobalVariable(ctx, variable)
 }
 
-// DeleteGlobalVariable 删除指定的自定义变量。
+// DeleteGlobalVariable 删除指定的自定义变量。默认变量受保护。
 func (s *Service) DeleteGlobalVariable(ctx context.Context, id string) error {
 	return s.core.DeleteGlobalVariable(ctx, id)
 }

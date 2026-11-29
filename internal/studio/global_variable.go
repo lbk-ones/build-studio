@@ -12,6 +12,8 @@ import (
 
 var globalVariableName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
+const builtinVariableIDPrefix = "builtin:"
+
 func (s *Studio) GlobalVariables(ctx context.Context) ([]GlobalVariable, error) {
 	rows, err := s.db.Model("global_variable").Ctx(ctx).OrderAsc("rowid").All()
 	if err != nil {
@@ -19,11 +21,13 @@ func (s *Studio) GlobalVariables(ctx context.Context) ([]GlobalVariable, error) 
 	}
 	variables := make([]GlobalVariable, 0, len(rows))
 	for _, row := range rows {
+		variableID := row["id"].String()
 		variables = append(variables, GlobalVariable{
-			ID:        row["id"].String(),
+			ID:        variableID,
 			Name:      row["name"].String(),
 			Value:     row["value"].String(),
 			ValueType: row["value_type"].String(),
+			Builtin:   strings.HasPrefix(variableID, builtinVariableIDPrefix),
 		})
 	}
 	return variables, nil
@@ -31,6 +35,11 @@ func (s *Studio) GlobalVariables(ctx context.Context) ([]GlobalVariable, error) 
 
 func (s *Studio) SaveGlobalVariable(ctx context.Context, variable GlobalVariable) (GlobalVariable, error) {
 	variable.Name = strings.TrimSpace(variable.Name)
+	builtinName, builtin := strings.CutPrefix(variable.ID, builtinVariableIDPrefix)
+	variable.Builtin = builtin
+	if builtin && builtinName != variable.Name {
+		return variable, fmt.Errorf("默认变量不能重命名")
+	}
 	if !globalVariableName.MatchString(variable.Name) {
 		return variable, fmt.Errorf("变量名称只能包含英文字母、数字、下划线、点和短横线")
 	}
@@ -67,6 +76,9 @@ func (s *Studio) SaveGlobalVariable(ctx context.Context, variable GlobalVariable
 }
 
 func (s *Studio) DeleteGlobalVariable(ctx context.Context, id string) error {
+	if strings.HasPrefix(id, builtinVariableIDPrefix) {
+		return fmt.Errorf("默认变量不能删除")
+	}
 	_, err := s.db.Model("global_variable").Ctx(ctx).Where("id", id).Delete()
 	if err == nil {
 		s.changed()

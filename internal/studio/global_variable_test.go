@@ -14,7 +14,7 @@ func TestGlobalVariableValueTypeMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	original, saveErr := s.SaveGlobalVariable(ctx, GlobalVariable{Name: "legacy", Value: " 旧值\r\n "})
-	_, migrationErr := s.db.Exec(ctx, "ALTER TABLE global_variable DROP COLUMN value_type; PRAGMA user_version = 5;")
+	_, migrationErr := s.db.Exec(ctx, "DELETE FROM global_variable WHERE name <> 'legacy'; ALTER TABLE global_variable DROP COLUMN value_type; PRAGMA user_version = 5;")
 	s.Close()
 	if saveErr != nil || migrationErr != nil {
 		t.Fatalf("seed legacy variables: %v, %v", saveErr, migrationErr)
@@ -26,7 +26,7 @@ func TestGlobalVariableValueTypeMigration(t *testing.T) {
 	defer s.Close()
 
 	items, err := s.GlobalVariables(ctx)
-	if err != nil || len(items) != 1 || items[0] != original || original.ValueType != "text" {
+	if err != nil || !slices.Contains(items, original) || original.ValueType != "text" {
 		t.Fatalf("legacy variable was not preserved as text: %+v (%v)", items, err)
 	}
 }
@@ -44,6 +44,10 @@ func TestGlobalVariablesInPreview(t *testing.T) {
 		}
 	})
 
+	defaults, err := s.GlobalVariables(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	save := func(variable GlobalVariable) GlobalVariable {
 		t.Helper()
 		saved, err := s.SaveGlobalVariable(ctx, variable)
@@ -72,7 +76,7 @@ func TestGlobalVariablesInPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err := s.GlobalVariables(ctx)
-	if err != nil || !slices.Equal(items, []GlobalVariable{version, artifact, literal, empty}) {
+	if err != nil || !slices.Equal(items, slices.Concat(defaults, []GlobalVariable{version, artifact, literal, empty})) {
 		t.Fatalf("unexpected persisted variables: %+v (%v)", items, err)
 	}
 
@@ -124,7 +128,7 @@ func TestGlobalVariablesInPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	items, err = s.GlobalVariables(ctx)
-	if err != nil || !slices.Equal(items, []GlobalVariable{artifact, literal, empty}) {
+	if err != nil || !slices.Equal(items, slices.Concat(defaults, []GlobalVariable{artifact, literal, empty})) {
 		t.Fatalf("unexpected variables after deletion: %+v (%v)", items, err)
 	}
 	plan = preview()

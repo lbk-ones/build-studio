@@ -257,6 +257,7 @@ export interface GlobalVariable {
     "name": string;
     "value": string;
     "valueType": string;
+    "builtin": boolean;
 }
 
 /**

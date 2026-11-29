@@ -149,6 +149,7 @@ type GlobalVariable struct {
 	Name      string `json:"name"`
 	Value     string `json:"value"`
 	ValueType string `json:"valueType"`
+	Builtin   bool   `json:"builtin"`
 }
 
 // Tool 汇总一种工具的目录信息、当前解析结果及版本配置。
