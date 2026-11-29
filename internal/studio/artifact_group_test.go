@@ -88,6 +88,23 @@ func TestArtifactGroupsByExecution(t *testing.T) {
 	if err != nil || len(selected) != 1 || len(selected[0].Items) != 1 || selected[0].Size != int64(len(content)) {
 		t.Fatalf("group did not reflect deletion: %+v, %v", selected, err)
 	}
+	if err := os.Remove(selected[0].Items[0].Path); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := s.DeleteAllArtifacts(t.Context()); err != nil || count != 3 {
+		t.Fatalf("want to remove all three remaining records including the missing file: %d, %v", count, err)
+	}
+	if remaining, err := s.ArtifactGroups(t.Context(), ""); err != nil || len(remaining) != 0 {
+		t.Fatalf("artifact records remain after bulk deletion: %+v, %v", remaining, err)
+	}
+	for _, item := range groups[0].Items {
+		if _, err := os.Stat(item.Path); !os.IsNotExist(err) {
+			t.Fatalf("artifact file still exists after bulk deletion: %s, %v", item.Path, err)
+		}
+	}
+	if _, err := s.Execution(runs[0].ID); err != nil {
+		t.Fatalf("bulk deletion affected execution history: %v", err)
+	}
 }
 
 func TestArchiveMultiplePathsInOneStep(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +18,8 @@ import (
 var variable = regexp.MustCompile(`\$\{([^{}]+)\}`)
 
 const currentDateLayout = "20060102150405"
+const standalonePipelineSource = "pipeline"
+const pipelineRunsDir = "pipeline-runs"
 
 func (s *Studio) Pipelines() ([]Pipeline, error) {
 	// A pipeline keeps its original row as new revisions are saved.
@@ -230,14 +233,21 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 			if source.Status != Succeeded || source.WorkflowSourceID != "" {
 				return plan, fmt.Errorf("仅成功的构建可以执行关联工作流")
 			}
+			if source.StandaloneDir != "" {
+				return plan, fmt.Errorf("独立流水线没有项目关联的工作流")
+			}
 			request.ProjectID = source.ProjectID
 			plan.WorkflowSourceID = source.ID
 		}
-		plan.Project, err = s.project(request.ProjectID)
-		if err != nil {
-			return plan, err
-		}
 		pipelineID := request.PipelineID
+		if request.ProjectID != "" {
+			plan.Project, err = s.project(request.ProjectID)
+			if err != nil {
+				return plan, err
+			}
+		} else if pipelineID == "" {
+			return plan, fmt.Errorf("请选择项目或流水线")
+		}
 		if plan.WorkflowSourceID != "" {
 			pipelineID = plan.Project.WorkflowPipelineID
 			if pipelineID == "" {
@@ -251,6 +261,13 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		if err != nil {
 			return plan, err
 		}
+		if request.ProjectID == "" {
+			// 保留每条流水线独立的执行编号和制品命名空间，无需登记项目。
+			plan.Project = Project{
+				ID: "pipeline-" + plan.Pipeline.ID, Name: plan.Pipeline.Name,
+				Source: standalonePipelineSource, WorkDir: ".",
+			}
+		}
 		plan.Pipeline.TagID = pipelineTagID(plan.Pipeline.TagID)
 		tag, err := pipelineTag(s.db, plan.Pipeline.TagID)
 		if err != nil {
@@ -262,12 +279,22 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	}
 	// 请求参数最后合并，覆盖流水线、项目或历史快照提供的同名参数。
 	merge(plan.Params, request.Params)
-	plan.Dir, err = workDir(plan.Project)
-	if err != nil {
-		return plan, err
-	}
 	var git gitVariables
-	refreshGitWithDetails(ctx, &plan.Project, &git)
+	if plan.Project.Source == standalonePipelineSource {
+		root, err := canonicalDir(s.root)
+		if err != nil {
+			return plan, err
+		}
+		// 预览与启动使用同一个执行 ID，重跑则使用新的工作目录。
+		plan.Dir = filepath.Join(root, pipelineRunsDir, build.executionID)
+		plan.Project.Path = plan.Dir
+	} else {
+		plan.Dir, err = workDir(plan.Project)
+		if err != nil {
+			return plan, err
+		}
+		refreshGitWithDetails(ctx, &plan.Project, &git)
+	}
 	if err := ctx.Err(); err != nil {
 		return plan, err
 	}

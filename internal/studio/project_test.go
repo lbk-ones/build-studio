@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -101,11 +102,19 @@ func TestImportHTTPGitRepository(t *testing.T) {
 				t.Fatal(err)
 			}
 			if name == "anonymous" {
-				request.Name = "Second project"
 				second, err := s.Import(t.Context(), request)
-				if err != nil || second.Name != request.Name || second.Remote != address || second.Path == project.Path {
-					t.Fatalf("want a separate checkout for the same remote, got %+v (%v)", second, err)
+				if err != nil || second.Name != name+"（2）" || second.Remote != address || second.Path == project.Path {
+					t.Fatalf("want a numbered project and separate checkout for the same remote, got %+v (%v)", second, err)
 				}
+			}
+			history, err := s.ProjectImportHistory(t.Context())
+			want := ProjectImportSource{Source: "git", Value: address}
+			wantCount := 1
+			if name == "authenticated" {
+				wantCount = 2
+			}
+			if err != nil || len(history) != wantCount || history[0] != want {
+				t.Fatalf("want one history entry for %s at the top, got %+v (%v)", address, history, err)
 			}
 		})
 	}
@@ -135,6 +144,7 @@ func TestOpenAllowsNamedProjectsInSameDirectory(t *testing.T) {
 	}
 	original, importErr := old.Import(t.Context(), request)
 	_, schemaErr := old.db.Exec(t.Context(), `
+		DROP TABLE project_import_history;
 		DROP TABLE project_pipeline;
 		CREATE TABLE project_v4 (id TEXT PRIMARY KEY, path_key TEXT NOT NULL UNIQUE, definition TEXT NOT NULL);
 		INSERT INTO project_v4 SELECT id, path_key, definition FROM project;
@@ -155,18 +165,84 @@ func TestOpenAllowsNamedProjectsInSameDirectory(t *testing.T) {
 	if err != nil || loaded.Name != original.Name || loaded.Path != original.Path {
 		t.Fatalf("legacy project was not preserved: %+v (%v)", loaded, err)
 	}
+	history, err := s.ProjectImportHistory(t.Context())
+	if want := []ProjectImportSource{{Source: "local", Value: original.Path}}; err != nil || !slices.Equal(history, want) {
+		t.Fatalf("want history seeded from legacy projects, got %+v (%v)", history, err)
+	}
 	request.Name = "Second project"
 	second, err := s.Import(t.Context(), request)
 	if err != nil || second.ID == original.ID || second.Path != original.Path {
 		t.Fatalf("want another named project in the same directory, got %+v (%v)", second, err)
 	}
-	if _, err := s.Import(t.Context(), request); err == nil || !strings.Contains(err.Error(), "此目录下已有同名项目") {
-		t.Fatalf("want a duplicate error for the same name and directory, got %v", err)
+	numbered, err := s.Import(t.Context(), request)
+	if err != nil || numbered.Name != "Second project（2）" || numbered.Path != second.Path {
+		t.Fatalf("want a numbered project in the same directory, got %+v (%v)", numbered, err)
+	}
+	request.Value = t.TempDir()
+	next, err := s.Import(t.Context(), request)
+	if err != nil || next.Name != "Second project（3）" || next.Path == second.Path {
+		t.Fatalf("want the next available project name in a different directory, got %+v (%v)", next, err)
 	}
 	second.Name = original.Name
 	if _, err := s.SaveProject(second); err == nil || !strings.Contains(err.Error(), "此目录下已有同名项目") {
 		t.Fatalf("want a duplicate error when renaming a project, got %v", err)
 	}
+}
+
+func TestImportNumbersLongDuplicateNames(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	request := ImportRequest{Source: "local", Value: t.TempDir(), Name: strings.Repeat("项目", 25)}
+	for _, want := range []string{request.Name, strings.Repeat("项目", 23) + "项（2）"} {
+		project, err := s.Import(t.Context(), request)
+		if err != nil || project.Name != want {
+			t.Fatalf("want %q, got %q (%v)", want, project.Name, err)
+		}
+	}
+}
+
+func TestProjectImportHistoryPersistsRecentSources(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	s, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { s.Close() }()
+
+	add := func(dir, name string) Project {
+		t.Helper()
+		project, err := s.Import(ctx, ImportRequest{Source: "local", Value: dir, Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return project
+	}
+	first := add(t.TempDir(), "First")
+	second := add(t.TempDir(), "Second")
+	add(first.Path, "Same source")
+	if _, err := s.Import(ctx, ImportRequest{Source: "local", Value: filepath.Join(first.Path, "missing")}); err == nil {
+		t.Fatal("expected import of a missing directory to fail")
+	}
+	if err := s.DeleteProject(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	reopened, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = reopened
+	history, err := s.ProjectImportHistory(ctx)
+	want := []ProjectImportSource{{Source: "local", Value: first.Path}, {Source: "local", Value: second.Path}}
+	if err != nil || !slices.Equal(history, want) {
+		t.Fatalf("want persisted, deduplicated history in reverse import order, got %+v (%v)", history, err)
+	}
+	add(history[1].Value, "Reimported")
 }
 
 func TestImportSelectsTaskPipeline(t *testing.T) {

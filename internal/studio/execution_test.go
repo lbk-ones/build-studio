@@ -160,6 +160,106 @@ func TestRerunKeepsPipelineVersionAndArchive(t *testing.T) {
 	}
 }
 
+func TestStandalonePipelineUsesNewWorkDirForEachRun(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	createFile := testToolScript(t, "write-result", "printf done > result.txt", "echo done> result.txt")
+	pipeline, err := s.SavePipeline(Pipeline{
+		Name: "Standalone archive",
+		Stages: []Stage{
+			{Name: "Prepare", Steps: []Step{commandStep("Write result", createFile, "${project.dir}")}},
+			archiveStage("result.txt"),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(request RunRequest) (Execution, Plan) {
+		t.Helper()
+		plan, err := s.Preview(t.Context(), request)
+		if err != nil || len(plan.Problems) > 0 {
+			t.Fatalf("preview standalone pipeline: %v, %v", plan.Problems, err)
+		}
+		if plan.Project.Source != standalonePipelineSource || plan.Steps[0].Args[0] != plan.Dir {
+			t.Fatalf("preview did not resolve the standalone directory: %+v", plan)
+		}
+		if _, err := os.Stat(plan.Dir); !os.IsNotExist(err) {
+			t.Fatalf("preview created the work directory: %v", err)
+		}
+		request.Approval = plan.Approval
+		run, err := s.Start(t.Context(), request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForSuccess(t, s, run.ID)
+		if run.StandaloneDir != plan.Dir || filepath.Base(plan.Dir) != run.ID {
+			t.Fatalf("run directory %q does not match preview %q", run.StandaloneDir, plan.Dir)
+		}
+		if _, err := os.Stat(filepath.Join(run.StandaloneDir, "result.txt")); err != nil {
+			t.Fatal(err)
+		}
+		return run, plan
+	}
+
+	first, _ := start(RunRequest{PipelineID: pipeline.ID})
+	pipeline.Stages = []Stage{archiveStage("missing.txt")}
+	if _, err := s.SavePipeline(pipeline); err != nil {
+		t.Fatal(err)
+	}
+	second, rerun := start(RunRequest{RerunID: first.ID})
+	if second.StandaloneDir == first.StandaloneDir || second.Number != first.Number+1 || rerun.Pipeline.Version != 1 {
+		t.Fatalf("rerun should reuse the pipeline snapshot in a new directory: %+v", second)
+	}
+	if groups, err := s.ArtifactGroups(t.Context(), ""); err != nil || len(groups) != 2 {
+		t.Fatalf("expected two standalone execution artifact groups: %+v, %v", groups, err)
+	}
+	if projects, err := s.Projects(); err != nil || len(projects) != 0 {
+		t.Fatalf("standalone executions should not register projects: %+v, %v", projects, err)
+	}
+}
+
+func TestExecutionPageSortsAndFiltersBeforePaging(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Insert newest first to exercise sorting by time independently of insert order.
+	for day := 23; day >= 1; day-- {
+		status := Failed
+		if day%2 == 1 {
+			status = Succeeded
+		}
+		run := Execution{ID: id(), ProjectID: "test", Status: status, CreatedAt: fmt.Sprintf("2026-01-%02dT00:00:00.000000000Z", day)}
+		if err := s.insertExecution(&run, Plan{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, check := range []struct {
+		requested, page, total, count int
+		status, first, last           string
+	}{
+		{1, 1, 23, 10, "", "23", "14"},
+		{2, 2, 23, 10, "", "13", "04"},
+		{7, 3, 23, 3, "", "03", "01"},
+		{2, 2, 12, 2, Succeeded, "03", "01"},
+		{2, 1, 0, 0, Cancelled, "", ""},
+	} {
+		got, err := s.ExecutionPage(t.Context(), check.requested, check.status)
+		if err != nil || got.Page != check.page || got.Total != check.total || len(got.Items) != check.count {
+			t.Fatalf("page %d (%s): got %+v, %v", check.requested, check.status, got, err)
+		}
+		if check.count > 0 && (got.Items[0].CreatedAt[8:10] != check.first || got.Items[check.count-1].CreatedAt[8:10] != check.last) {
+			t.Fatalf("page %d (%s) is out of order: %+v", check.requested, check.status, got.Items)
+		}
+	}
+}
+
 func waitForSuccess(t *testing.T, s *Studio, id string) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {

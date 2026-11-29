@@ -89,6 +89,11 @@ func (s *Service) Import(ctx context.Context, r studio.ImportRequest) (studio.Pr
 	return s.core.Import(ctx, r)
 }
 
+// ProjectImportHistory 返回添加项目时可以复用的最近来源。
+func (s *Service) ProjectImportHistory(ctx context.Context) ([]studio.ProjectImportSource, error) {
+	return s.core.ProjectImportHistory(ctx)
+}
+
 // SaveProject 更新项目名称、工作目录、关联流水线等可编辑设置，并返回保存后的项目。
 // 核心服务会保留原有的项目来源和根目录，校验工作目录及关联流水线。
 func (s *Service) SaveProject(p studio.Project) (studio.Project, error) { return s.core.SaveProject(p) }
@@ -196,7 +201,7 @@ func (s *Service) CheckTool(ctx context.Context, name string) (studio.Tool, erro
 	return s.core.CheckTool(ctx, name)
 }
 
-// Preview 为普通构建、历史重跑或关联工作流生成执行计划。
+// Preview 为项目构建、独立流水线、历史重跑或关联工作流生成执行计划。
 // 计划中的 Problems 用于展示配置问题，Approval 供用户确认后提交给 Start。
 func (s *Service) Preview(ctx context.Context, r studio.RunRequest) (studio.Plan, error) {
 	return s.core.Preview(ctx, r)
@@ -212,6 +217,11 @@ func (s *Service) Cancel(id string) error { return s.core.Cancel(id) }
 
 // Executions 返回历史执行列表，按创建时间从新到旧排列。
 func (s *Service) Executions() ([]studio.Execution, error) { return s.core.Executions() }
+
+// ExecutionPage 返回执行中心当前页的记录及匹配总数。
+func (s *Service) ExecutionPage(ctx context.Context, page int, status string) (studio.ExecutionPage, error) {
+	return s.core.ExecutionPage(ctx, page, status)
+}
 
 // Execution 按 ID 返回一条执行记录，包括当前任务状态和各步骤的结果。
 func (s *Service) Execution(id string) (studio.Execution, error) { return s.core.Execution(id) }
@@ -246,7 +256,7 @@ func (s *Service) DeleteArtifact(ctx context.Context, id string) error {
 	return s.core.DeleteArtifact(ctx, id)
 }
 
-// DeleteAllArtifacts 清理所有已登记制品，返回删除的记录数量及清理过程中出现的错误。
+// DeleteAllArtifacts 清理全部归档文件及对应的制品记录，返回删除的记录数。
 func (s *Service) DeleteAllArtifacts(ctx context.Context) (int, error) {
 	return s.core.DeleteAllArtifacts(ctx)
 }

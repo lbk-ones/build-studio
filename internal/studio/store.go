@@ -22,6 +22,13 @@ CREATE TABLE IF NOT EXISTS project (
 	path_key TEXT NOT NULL,
 	definition TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_import_history (
+	id INTEGER PRIMARY KEY,
+	source TEXT NOT NULL,
+	source_key TEXT NOT NULL,
+	value TEXT NOT NULL,
+	UNIQUE (source, source_key)
+);
 CREATE TABLE IF NOT EXISTS pipeline (
 	id TEXT PRIMARY KEY,
 	version INTEGER NOT NULL
@@ -113,7 +120,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 8 {
+	if version.Int() > 9 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -164,12 +171,17 @@ func openStore(root string) (gdb.DB, error) {
 				return err
 			}
 		}
+		if version.Int() < 9 {
+			if err := seedProjectImportHistory(tx); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Exec(`
 			CREATE TABLE IF NOT EXISTS project_pipeline (
 				pipeline_id TEXT PRIMARY KEY REFERENCES pipeline(id) ON DELETE CASCADE,
 				project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE
 			);
-			PRAGMA user_version = 8;
+			PRAGMA user_version = 9;
 		`)
 		return err
 	})

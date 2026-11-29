@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -63,6 +65,9 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 		Version:          plan.Pipeline.Version,
 		Status:           Queued,
 		CreatedAt:        stamp(),
+	}
+	if plan.Project.Source == standalonePipelineSource {
+		run.StandaloneDir = plan.Dir
 	}
 	for _, step := range plan.Steps {
 		run.Steps = append(run.Steps, StepResult{
@@ -154,6 +159,9 @@ func (s *Studio) execute(j *job) {
 	}
 	ctx, cancel := context.WithTimeout(j.ctx, time.Hour)
 	defer cancel()
+	if failure == nil && ctx.Err() == nil && run.StandaloneDir != "" {
+		failure = s.createPipelineWorkDir(run.ID)
+	}
 	// 排队期间项目目录可能被移动或重新指向。执行前重新解析目录并比对已确认路径。
 	if failure == nil {
 		dir, err := workDir(j.plan.Project)
@@ -163,7 +171,7 @@ func (s *Studio) execute(j *job) {
 		failure = err
 	}
 	// 刷新 Git 状态并比对提交、分支和工作区是否有未提交改动。
-	if failure == nil {
+	if failure == nil && run.StandaloneDir == "" {
 		current := j.plan.Project
 		refreshGit(ctx, &current)
 		if current.Commit != j.plan.Project.Commit || current.Branch != j.plan.Project.Branch || current.Dirty != j.plan.Project.Dirty {
@@ -234,6 +242,21 @@ func (s *Studio) execute(j *job) {
 		run.Status, run.Error = Failed, failure.Error()
 	}
 	s.update(*run)
+}
+
+func (s *Studio) createPipelineWorkDir(executionID string) error {
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(pipelineRunsDir, 0700); err != nil {
+		return err
+	}
+	if err := root.Mkdir(filepath.Join(pipelineRunsDir, executionID), 0700); err != nil {
+		return fmt.Errorf("创建流水线工作目录 · %w", err)
+	}
+	return nil
 }
 
 // executeStep 通过注册表调用组件，并统一检查日志写入错误。
@@ -324,7 +347,37 @@ func (s *Studio) update(run Execution) {
 
 // Executions 从数据库读取所有执行记录，按创建时间从新到旧排列。
 func (s *Studio) Executions() ([]Execution, error) {
-	return listJSON[Execution](s.db.Model("execution").OrderDesc("created_at"), "record")
+	return listJSON[Execution](s.db.Model("execution").Order("created_at DESC, rowid DESC"), "record")
+}
+
+// ExecutionPage 按创建时间倒序读取十条执行记录，可按状态筛选。
+func (s *Studio) ExecutionPage(ctx context.Context, page int, status string) (ExecutionPage, error) {
+	const pageSize = 10
+	result := ExecutionPage{Items: []Execution{}}
+	err := s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+		total, err := tx.GetValue("SELECT COUNT(*) FROM execution WHERE (? = '' OR status = ?)", status, status)
+		if err != nil {
+			return err
+		}
+		result.Total = total.Int()
+		result.Page = min(max(1, page), max(1, (result.Total+pageSize-1)/pageSize))
+		rows, err := tx.GetAll(`
+			SELECT record FROM execution WHERE (? = '' OR status = ?)
+			ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?
+		`, status, status, pageSize, (result.Page-1)*pageSize)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var run Execution
+			if err := json.Unmarshal(row["record"].Bytes(), &run); err != nil {
+				return err
+			}
+			result.Items = append(result.Items, run)
+		}
+		return nil
+	})
+	return result, err
 }
 
 // Execution 按 ID 读取一条已持久化的执行记录，包括当前状态和每个步骤的结果。

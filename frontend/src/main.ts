@@ -2,7 +2,7 @@ import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import {
   ElButton, ElCheckbox, ElConfigProvider, ElDialog, ElForm, ElFormItem, ElInput,
-  ElInputNumber, ElOption, ElProgress, ElRadio, ElRadioGroup, ElSelect,
+  ElInputNumber, ElOption, ElPagination, ElProgress, ElRadio, ElRadioGroup, ElSelect,
   ElTable, ElTableColumn, ElTabPane, ElTabs, ElTag,
 } from 'element-plus'
 import App from './App.vue'
@@ -13,7 +13,7 @@ import './style.scss'
 const app = createApp(App).use(createPinia()).use(router)
 for (const component of [
   ElButton, ElCheckbox, ElConfigProvider, ElDialog, ElForm, ElFormItem, ElInput,
-  ElInputNumber, ElOption, ElProgress, ElRadio, ElRadioGroup, ElSelect,
+  ElInputNumber, ElOption, ElPagination, ElProgress, ElRadio, ElRadioGroup, ElSelect,
   ElTable, ElTableColumn, ElTabPane, ElTabs, ElTag,
 ]) app.use(component)
 app.mount('#app')

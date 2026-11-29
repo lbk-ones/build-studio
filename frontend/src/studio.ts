@@ -119,9 +119,13 @@ export const useStudio = defineStore('studio', () => {
     runRequest.value = { projectId, pipelineId, rerunId, params: {}, approval: '' }
   }
 
+  function runPipeline(pipelineId: string) {
+    run('', '', pipelineId)
+  }
+
   function runWorkflow(executionId: string) {
     runRequest.value = { projectId: '', pipelineId: '', rerunId: '', workflowSourceId: executionId, params: {}, approval: '' }
   }
 
-  return { info, overview, notice, error, revision, importOpen, runRequest, tell, refresh, run, runWorkflow }
+  return { info, overview, notice, error, revision, importOpen, runRequest, tell, refresh, run, runPipeline, runWorkflow }
 })

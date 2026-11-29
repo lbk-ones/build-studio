@@ -96,7 +96,7 @@ export function Credentials(): $CancellablePromise<studio$0.Credential[] | null>
 }
 
 /**
- * DeleteAllArtifacts 清理所有已登记制品，返回删除的记录数量及清理过程中出现的错误。
+ * DeleteAllArtifacts 清理全部归档文件及对应的制品记录，返回删除的记录数。
  */
 export function DeleteAllArtifacts(): $CancellablePromise<number> {
     return $Call.ByID(2133401257);
@@ -153,6 +153,13 @@ export function DownloadUpdate(): $CancellablePromise<void> {
  */
 export function Execution(id: string): $CancellablePromise<studio$0.Execution> {
     return $Call.ByID(520305538, id);
+}
+
+/**
+ * ExecutionPage 返回执行中心当前页的记录及匹配总数。
+ */
+export function ExecutionPage(page: number, status: string): $CancellablePromise<studio$0.ExecutionPage> {
+    return $Call.ByID(2199586729, page, status);
 }
 
 /**
@@ -248,11 +255,18 @@ export function Pipelines(): $CancellablePromise<studio$0.Pipeline[] | null> {
 }
 
 /**
- * Preview 为普通构建、历史重跑或关联工作流生成执行计划。
+ * Preview 为项目构建、独立流水线、历史重跑或关联工作流生成执行计划。
  * 计划中的 Problems 用于展示配置问题，Approval 供用户确认后提交给 Start。
  */
 export function Preview(r: studio$0.RunRequest): $CancellablePromise<studio$0.Plan> {
     return $Call.ByID(1166627616, r);
+}
+
+/**
+ * ProjectImportHistory 返回添加项目时可以复用的最近来源。
+ */
+export function ProjectImportHistory(): $CancellablePromise<studio$0.ProjectImportSource[] | null> {
+    return $Call.ByID(1785487624);
 }
 
 /**

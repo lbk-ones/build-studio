@@ -79,7 +79,7 @@ function dayLabel(date: string) {
         <div><strong>暂无构建记录</strong><p>导入项目并运行流水线，执行结果会显示在这里。</p></div>
       </div>
       <el-table v-else :data="store.overview.recent" row-key="id" class="studio-table">
-        <el-table-column label="项目" min-width="155">
+        <el-table-column label="执行来源" min-width="155">
           <template #default="{ row: run }"><RouterLink :to="'/executions/' + run.id" class="table-link"><GitBranch :size="15" />{{ run.projectName }} <small>#{{ run.number }}</small></RouterLink></template>
         </el-table-column>
         <el-table-column label="流水线" prop="pipeline" min-width="135" show-overflow-tooltip />

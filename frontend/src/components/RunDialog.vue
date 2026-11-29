@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { CircleAlert, Play, RefreshCw } from 'lucide-vue-next'
 import Modal from './Modal.vue'
@@ -18,6 +18,12 @@ const problem = ref('')
 const historical = Boolean(store.runRequest?.rerunId)
 const workflow = Boolean(store.runRequest?.workflowSourceId)
 const canChoosePipeline = !historical && !workflow && !store.runRequest?.pipelineId
+const standalone = computed(() => plan.value?.project.source === 'pipeline' ||
+  (!historical && !workflow && !store.runRequest?.projectId))
+const locationNotice = computed(() => {
+  if (standalone.value) return historical ? '本次重跑使用历史流水线配置，并创建新的工作目录。' : '开始执行时会自动创建此工作目录。'
+  return historical ? '本次重跑使用历史流水线配置与当前工作目录内容。' : '确认后将在本机执行以下步骤，构建可能写入项目目录。'
+})
 
 function close() { store.runRequest = undefined }
 
@@ -57,7 +63,7 @@ async function start() {
     close()
     await router.push('/executions/' + run.id)
     void store.refresh()
-    store.tell('构建已加入执行队列')
+    store.tell(run.standaloneDir ? '流水线已加入执行队列' : '构建已加入执行队列')
   } catch (reason) {
     problem.value = errorText(reason)
     needsPreview.value = true
@@ -68,10 +74,10 @@ async function start() {
 </script>
 
 <template>
-  <Modal :title="historical ? '使用历史配置重跑' : '预览并执行构建'" wide :busy="busy" @close="close">
+  <Modal :title="historical ? '使用历史配置重跑' : standalone ? '预览并执行流水线' : '预览并执行构建'" wide :busy="busy" @close="close">
     <div v-if="busy && !plan" class="empty-state compact">正在解析流水线…</div>
     <el-form v-if="plan" :disabled="busy" label-position="top" class="form-stack" @submit.prevent>
-      <div class="build-preview-head"><strong>{{ plan.project.name }}</strong><div class="row-actions"><PipelineTagBadge :tag="plan.tag" /><el-tag>{{ plan.pipeline.name }} · v{{ plan.pipeline.version }}</el-tag></div></div>
+      <div class="build-preview-head"><strong>{{ standalone ? '独立执行' : plan.project.name }}</strong><div class="row-actions"><PipelineTagBadge :tag="plan.tag" /><el-tag>{{ plan.pipeline.name }} · v{{ plan.pipeline.version }}</el-tag></div></div>
       <el-form-item v-if="canChoosePipeline" label="流水线">
         <el-select v-model="chosen" @change="preview(true)">
           <el-option value="" label="项目默认流水线" />
@@ -86,7 +92,7 @@ async function start() {
         </div>
         <small>支持以 # 开头的整行注释。</small>
       </el-form-item>
-      <div class="info-line"><CircleAlert :size="17" /><span>{{ historical ? '本次重跑使用历史流水线配置与当前工作目录内容。' : '确认后将在本机执行以下步骤，构建可能写入项目目录。' }}<template v-if="plan.project.dirty"> 当前 Git 工作树存在未提交修改。</template></span></div>
+      <div class="info-line"><CircleAlert :size="17" /><span>{{ locationNotice }}<template v-if="plan.project.dirty"> 当前 Git 工作树存在未提交修改。</template></span></div>
       <ol class="preview-steps">
         <li v-for="(step, i) in plan.steps" :key="i">
           <div class="preview-step-heading">

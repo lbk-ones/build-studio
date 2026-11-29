@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import type { FormInstance } from 'element-plus'
+import type { FormInstance, InputInstance } from 'element-plus'
 import { FolderOpen, GitBranch } from 'lucide-vue-next'
 import Modal from './Modal.vue'
-import { api, errorText, requiredField, useStudio, type Credential } from '../studio'
+import { api, errorText, requiredField, useStudio, type Credential, type ProjectImportSource } from '../studio'
 
 const store = useStudio()
 const router = useRouter()
 const form = ref<FormInstance>()
+const sourceInput = ref<InputInstance>()
 const source = ref('local')
 const folder = ref('')
 const remote = ref('')
@@ -17,19 +18,41 @@ const busy = ref(false)
 const problem = ref('')
 const credentialId = ref('')
 const gitCredentials = ref<Credential[]>([])
+const history = ref<ProjectImportSource[]>([])
+const historyProblem = ref('')
 const gitProtocol = computed(() => remote.value.trim().match(/^(https?):\/\//i)?.[1]?.toLowerCase() ?? '')
 
 watch(gitProtocol, () => { credentialId.value = '' })
 
 onMounted(async () => {
-  try {
-    gitCredentials.value = (await api.Credentials() ?? []).filter(item => item.kind === 'git')
-  } catch (error) {
-    problem.value = errorText(error)
+  const [credentialsResult, historyResult] = await Promise.allSettled([api.Credentials(), api.ProjectImportHistory()])
+  if (credentialsResult.status === 'fulfilled') {
+    gitCredentials.value = (credentialsResult.value ?? []).filter(item => item.kind === 'git')
+  } else {
+    problem.value = errorText(credentialsResult.reason)
+  }
+  if (historyResult.status === 'fulfilled') {
+    history.value = historyResult.value ?? []
+  } else {
+    historyProblem.value = errorText(historyResult.reason)
   }
 })
 
 function close() { store.importOpen = false }
+
+async function reuse(entry: ProjectImportSource) {
+  source.value = entry.source
+  if (entry.source === 'local') {
+    folder.value = entry.value
+  } else {
+    if (remote.value !== entry.value) credentialId.value = ''
+    remote.value = entry.value
+  }
+  problem.value = ''
+  await nextTick()
+  form.value?.clearValidate()
+  sourceInput.value?.focus()
+}
 
 async function pick() {
   try {
@@ -69,12 +92,12 @@ async function add() {
       </el-radio-group>
       <el-form-item v-if="source === 'local'" key="folder" label="项目目录" prop="folder" :rules="requiredField('项目目录')">
         <div class="field-inline">
-          <el-input v-model="folder" aria-label="项目目录" placeholder="选择或输入本地路径" />
+          <el-input ref="sourceInput" v-model="folder" aria-label="项目目录" placeholder="选择或输入本地路径" />
           <el-button @click="pick"><FolderOpen :size="16" />浏览</el-button>
         </div>
       </el-form-item>
       <el-form-item v-else key="remote" label="仓库地址" prop="remote" :rules="requiredField('仓库地址')">
-        <el-input v-model="remote" placeholder="http://…、https://… 或 git@host:org/repo.git" />
+        <el-input ref="sourceInput" v-model="remote" aria-label="仓库地址" placeholder="http://…、https://… 或 git@host:org/repo.git" />
         <small>SSH 仓库使用本机 SSH Agent 和 known_hosts。</small>
       </el-form-item>
       <el-form-item v-if="source === 'git' && gitProtocol" label="Git 凭证">
@@ -84,6 +107,19 @@ async function add() {
         </el-select>
       </el-form-item>
       <el-form-item label="项目名称"><el-input v-model="name" placeholder="留空时使用目录或仓库名称" /></el-form-item>
+      <section v-if="history.length || historyProblem" class="import-history" aria-labelledby="import-history-heading">
+        <h3 id="import-history-heading">添加历史</h3>
+        <ul v-if="history.length">
+          <li v-for="entry in history" :key="entry.source + ':' + entry.value">
+            <button type="button" :disabled="busy" :title="entry.value" @click="reuse(entry)">
+              <FolderOpen v-if="entry.source === 'local'" :size="15" aria-hidden="true" />
+              <GitBranch v-else :size="15" aria-hidden="true" />
+              <span>{{ entry.value }}</span>
+            </button>
+          </li>
+        </ul>
+        <small v-else class="muted">读取添加历史失败（{{ historyProblem }}）</small>
+      </section>
       <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
       <div class="dialog-actions">
         <el-button @click="close">取消</el-button>
@@ -92,3 +128,41 @@ async function add() {
     </el-form>
   </Modal>
 </template>
+
+<style scoped lang="scss">
+.import-history {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+
+  h3 { color: var(--text); font-size: 12px; font-weight: 650; }
+  ul {
+    max-height: 116px;
+    overflow: auto;
+    list-style: none;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+  }
+  button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+    padding: 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    text-align: left;
+
+    &:hover:enabled { background: var(--canvas); }
+    &:focus-visible { outline-offset: -2px; }
+    &:disabled { cursor: default; color: var(--muted); }
+    svg { flex: 0 0 auto; color: var(--accent); }
+    span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  }
+}
+</style>

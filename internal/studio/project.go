@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gogf/gf/v2/database/gdb"
 )
@@ -110,14 +111,14 @@ func (s *Studio) Import(ctx context.Context, request ImportRequest) (Project, er
 			}
 			return p, fmt.Errorf("克隆失败: %s", strings.TrimSpace(output.String())+" "+err.Error())
 		}
-		p, err = s.addProject(ctx, p, dir)
+		p, err = s.addProject(ctx, p, dir, value)
 		imported = err == nil
 		return p, err
 	}
 	if p.Source != "local" {
 		return p, fmt.Errorf("未知项目来源")
 	}
-	return s.addProject(ctx, p, dir)
+	return s.addProject(ctx, p, dir, "")
 }
 
 func validGit(value string) bool {
@@ -136,7 +137,7 @@ func validGit(value string) bool {
 	return u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "ssh"
 }
 
-func (s *Studio) addProject(ctx context.Context, p Project, dir string) (Project, error) {
+func (s *Studio) addProject(ctx context.Context, p Project, dir, sourceValue string) (Project, error) {
 	root, err := canonicalDir(dir)
 	if err != nil {
 		return p, err
@@ -157,15 +158,58 @@ func (s *Studio) addProject(ctx context.Context, p Project, dir string) (Project
 		}
 	}
 	refreshGit(ctx, &p)
-	data, err := json.Marshal(p)
+	if p.Source == "local" {
+		sourceValue = root
+	}
+	err = s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+		name, err := availableProjectName(tx, p.Name)
+		if err != nil {
+			return err
+		}
+		p.Name = name
+		data, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO project (id, path_key, definition) VALUES (?, ?, ?)", p.ID, pathKey(root), string(data)); err != nil {
+			return projectWriteError(err)
+		}
+		return recordProjectImport(tx, p.Source, sourceValue)
+	})
 	if err != nil {
 		return p, err
 	}
-	if _, err := s.db.Model("project").Ctx(ctx).Insert(gdb.Map{"id": p.ID, "path_key": pathKey(root), "definition": string(data)}); err != nil {
-		return p, projectWriteError(err)
-	}
 	s.changed()
 	return p, nil
+}
+
+// availableProjectName 在导入事务内查找可用的项目名称。
+func availableProjectName(tx gdb.TX, name string) (string, error) {
+	rows, err := tx.GetAll("SELECT json_extract(definition, '$.name') AS name FROM project")
+	if err != nil {
+		return "", err
+	}
+	names := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		names[row["name"].String()] = struct{}{}
+	}
+	if _, exists := names[name]; !exists {
+		return name, nil
+	}
+	for number := 2; ; number++ {
+		suffix := fmt.Sprintf("（%d）", number)
+		prefix := name
+		if limit := maxNameBytes - len(suffix); len(prefix) > limit {
+			for !utf8.RuneStart(prefix[limit]) {
+				limit--
+			}
+			prefix = strings.TrimRight(prefix[:limit], " .")
+		}
+		candidate := prefix + suffix
+		if _, exists := names[candidate]; !exists {
+			return candidate, nil
+		}
+	}
 }
 
 func projectWriteError(err error) error {
@@ -434,10 +478,12 @@ func workDir(p Project) (string, error) {
 	return dir, nil
 }
 
+const maxNameBytes = 150
+
 func validateName(value string) error {
-	if value == "" || value == "." || value == ".." || len(value) > 150 ||
+	if value == "" || value == "." || value == ".." || len(value) > maxNameBytes ||
 		strings.Trim(value, ". ") != value || strings.ContainsAny(value, "/\\:*?\"<>|\r\n\x00") {
-		return fmt.Errorf("请输入有效名称（最多 150 字节，不含文件路径字符）")
+		return fmt.Errorf("请输入有效名称（最多 %d 字节，不含文件路径字符）", maxNameBytes)
 	}
 	return nil
 }

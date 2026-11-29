@@ -24,12 +24,13 @@ func (s *Studio) DeleteArtifact(ctx context.Context, id string) error {
 }
 
 func (s *Studio) DeleteAllArtifacts(ctx context.Context) (int, error) {
-	return s.deleteArtifacts(ctx, artifactDeletion{})
+	return s.deleteArtifacts(ctx, artifactDeletion{all: true})
 }
 
 type artifactDeletion struct {
 	id, projectID, executionID string
 	patterns                   []string
+	all                        bool
 }
 
 type trashedArtifact struct {
@@ -56,7 +57,7 @@ func (s *Studio) deleteArtifacts(ctx context.Context, selected artifactDeletion)
 	var files []string
 	count := 0
 	err = s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
-		model := tx.Model("artifact").Where("id <> ?", "")
+		model := tx.Model("artifact")
 		if selected.id != "" {
 			model = model.Where("id", selected.id)
 		}
@@ -87,7 +88,9 @@ func (s *Studio) deleteArtifacts(ctx context.Context, selected artifactDeletion)
 			if len(selected.patterns) > 0 && !matchesArtifactPath(selected.patterns, archivePath) {
 				continue
 			}
-			matchedIDs = append(matchedIDs, item.ID)
+			if !selected.all {
+				matchedIDs = append(matchedIDs, item.ID)
+			}
 			files = append(files, source)
 			trash := filepath.Join(".trash", item.ID)
 			info, err := root.Lstat(source)
@@ -110,6 +113,15 @@ func (s *Studio) deleteArtifacts(ctx context.Context, selected artifactDeletion)
 				source,
 				trash,
 			})
+		}
+		if selected.all {
+			result, err := tx.Exec("DELETE FROM artifact")
+			if err != nil {
+				return err
+			}
+			deleted, err := result.RowsAffected()
+			count = int(deleted)
+			return err
 		}
 		count = len(matchedIDs)
 		for ids := range slices.Chunk(matchedIDs, 500) {

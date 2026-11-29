@@ -189,14 +189,19 @@ export interface Execution {
     "number": number;
 
     /**
-     * ProjectID 是此次运行所属项目的标识。
+     * ProjectID 标识所属项目，独立执行使用流水线专用的标识。
      */
     "projectId": string;
 
     /**
-     * ProjectName 是启动执行时保存的项目显示名称。
+     * ProjectName 是项目显示名称，独立执行时使用流水线名称。
      */
     "projectName": string;
+
+    /**
+     * StandaloneDir 是独立执行自动生成的绝对工作目录。
+     */
+    "standaloneDir"?: string;
 
     /**
      * Pipeline 是启动执行时保存的流水线显示名称。
@@ -247,6 +252,15 @@ export interface Execution {
      * Steps 按计划中的顺序保存各步骤的执行结果。
      */
     "steps": StepResult[] | null;
+}
+
+/**
+ * ExecutionPage 保存当前页、匹配记录总数和按创建时间倒序排列的执行记录。
+ */
+export interface ExecutionPage {
+    "page": number;
+    "total": number;
+    "items": Execution[] | null;
 }
 
 /**
@@ -430,7 +444,7 @@ export interface PipelineTag {
  */
 export interface Plan {
     /**
-     * Project 是预览时采用的项目配置及刷新后的 Git 状态快照。
+     * Project 是项目和 Git 状态快照，独立流水线使用临时的执行配置。
      */
     "project": Project;
 
@@ -656,16 +670,24 @@ export interface Project {
 }
 
 /**
- * RunRequest 用于预览或启动普通构建、历史重跑及关联工作流。
+ * ProjectImportSource 是添加项目时可再次使用的本地目录或 Git 地址。
+ */
+export interface ProjectImportSource {
+    "source": string;
+    "value": string;
+}
+
+/**
+ * RunRequest 用于预览或启动项目构建、独立流水线、历史重跑及关联工作流。
  */
 export interface RunRequest {
     /**
-     * ProjectID 是普通构建的目标项目标识，关联工作流从来源执行中确定项目。
+     * ProjectID 是项目构建的目标项目标识，独立流水线留空，关联工作流从来源执行中确定项目。
      */
     "projectId": string;
 
     /**
-     * PipelineID 是普通构建所选的流水线标识，留空时使用项目默认流水线。
+     * PipelineID 是所选流水线标识，项目构建留空时使用项目默认流水线。
      */
     "pipelineId": string;
 

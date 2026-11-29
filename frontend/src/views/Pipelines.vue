@@ -496,7 +496,12 @@ async function remove() {
         <div class="row-actions"><PipelineTagBadge :tag="tagsByID.get(p.tagId ?? defaultTagID)" /><el-tag size="small">v{{ p.version }}</el-tag></div>
         <p :title="p.description">{{ p.description }}</p>
         <div class="stage-chips" :title="stageSummary(p.stages)"><el-tag v-for="(stage, i) in p.stages" :key="i" size="small">{{ stage.name }}</el-tag></div>
-        <div class="row-actions"><el-button @click="edit(p)">编辑</el-button><el-button text @click="historyPipeline = p">版本</el-button><el-button class="icon-button" text title="复制流水线" aria-label="复制流水线" @click="edit(p, true)"><Copy :size="16" /></el-button><el-button class="icon-button destructive" type="danger" text title="删除流水线" aria-label="删除流水线" @click="removal = p"><Trash2 :size="16" /></el-button></div>
+        <div class="row-actions pipeline-card-actions">
+          <el-button @click="edit(p)">编辑</el-button><el-button text @click="historyPipeline = p">版本</el-button>
+          <el-button class="icon-button" text title="复制流水线" aria-label="复制流水线" @click="edit(p, true)"><Copy :size="16" /></el-button>
+          <el-button class="icon-button destructive" type="danger" text title="删除流水线" aria-label="删除流水线" @click="removal = p"><Trash2 :size="16" /></el-button>
+          <el-button class="pipeline-run-button" type="primary" link @click="store.runPipeline(p.id)">执行</el-button>
+        </div>
       </article></div>
     </section>
     <section class="collection"><h2>内置模板</h2>
@@ -505,7 +510,10 @@ async function remove() {
       <article v-for="p in templates" :key="p.id" class="card library-card">
         <div class="template-heading">
           <h3 :title="p.name">{{ p.name }}</h3>
-          <el-button text type="primary" :aria-label="'从模板创建 · ' + p.name" @click="edit(p, true)"><Plus :size="14" />创建</el-button>
+          <div class="row-actions pipeline-card-actions">
+            <el-button text type="primary" :aria-label="'从模板创建 · ' + p.name" @click="edit(p, true)"><Plus :size="14" />创建</el-button>
+            <el-button class="pipeline-run-button" link type="primary" :aria-label="'执行 · ' + p.name" @click="store.runPipeline(p.id)">执行</el-button>
+          </div>
         </div>
         <p :title="p.description">{{ p.description }}</p>
         <div class="stage-chips" :title="stageSummary(p.stages)"><el-tag v-for="(stage, i) in p.stages" :key="i" size="small">{{ stage.name }}</el-tag></div>
@@ -713,6 +721,10 @@ async function remove() {
 </template>
 
 <style scoped>
+.pipeline-card-actions { flex-wrap: nowrap; gap: 4px; }
+.pipeline-card-actions :deep(.ep-button) { height: 28px; margin-inline-start: 0; padding-inline: 7px; font-size: 12px; }
+.pipeline-card-actions :deep(.ep-button.icon-button) { width: 28px; padding-inline: 0; }
+.pipeline-card-actions :deep(.ep-button.pipeline-run-button) { height: 24px; padding-inline: 4px; }
 .pipeline-references { min-width: 0; min-height: 0; overflow: auto; padding: 4px 0 6px 10px; border-left: 1px solid var(--line); }
 .reference-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px; margin-bottom: 8px; }
 .reference-heading strong { font-size: 13px; }
@@ -750,5 +762,5 @@ async function remove() {
 .pipelines-page .library-card :deep(.ep-button) { --ep-component-size: 28px; }
 .template-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .template-heading h3 { min-width: 0; }
-.template-heading :deep(.ep-button) { flex-shrink: 0; padding-inline: 6px; }
+.template-heading .pipeline-card-actions { flex-shrink: 0; }
 </style>

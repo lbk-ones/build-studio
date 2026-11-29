@@ -9,6 +9,10 @@ import { activeStatus, api, copyText, duration, errorText, formatTime, statuses,
 const route = useRoute()
 const store = useStudio()
 const records = ref<Execution[]>([])
+const page = ref(1)
+const pageSize = 10
+const total = ref(0)
+const loadingRuns = ref(false)
 const run = ref<Execution>()
 const problem = ref('')
 const logs = ref('')
@@ -21,6 +25,7 @@ const limit = 400_000
 let offset = 0
 let reading = false
 let revision = 0
+let loadRequest = 0
 let timer: ReturnType<typeof setInterval>
 const id = computed(() => typeof route.params.id === 'string' ? route.params.id : '')
 const active = computed(() => !!run.value && activeStatus.includes(run.value.status))
@@ -37,7 +42,6 @@ const scrollLabel = computed(() => {
   if (!active.value) return '构建已结束，自动滚动已停止'
   return paused.value ? '继续滚动' : '暂停滚动'
 })
-const visibleRuns = computed(() => filter.value ? records.value.filter(record => record.status === filter.value) : records.value)
 const steps = computed(() => run.value?.steps ?? [])
 const completed = computed(() => steps.value.filter(step => !activeStatus.includes(step.status)).length)
 const cleanLog = computed(() => logs.value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, ''))
@@ -52,17 +56,32 @@ function artifactsLink(executionId: string) {
 
 async function load() {
   const selected = id.value
+  const current = ++loadRequest
+  if (!selected) loadingRuns.value = true
   try {
     if (!selected) {
-      const rows = await api.Executions()
-      if (!id.value) records.value = rows ?? []
+      const result = await api.ExecutionPage(page.value, filter.value)
+      if (current === loadRequest && !id.value) {
+        records.value = result.items ?? []
+        page.value = result.page
+        total.value = result.total
+        problem.value = ''
+      }
       return
     }
     const detail = await api.Execution(selected)
-    if (selected === id.value) run.value = detail
+    if (current === loadRequest && selected === id.value) run.value = detail
   } catch (reason) {
-    if (selected === id.value) problem.value = errorText(reason)
+    if (current === loadRequest && selected === id.value) problem.value = errorText(reason)
+  } finally {
+    if (current === loadRequest) loadingRuns.value = false
   }
+}
+
+function changePage(value: number) {
+  if (page.value === value) return
+  page.value = value
+  void load()
 }
 
 async function tail() {
@@ -108,9 +127,13 @@ watch(id, () => {
   void load()
   void tail()
 }, { immediate: true })
+watch(filter, () => {
+  page.value = 1
+  void load()
+})
 watch(() => store.revision, () => { void load(); void tail() })
 onMounted(() => { timer = setInterval(() => { if (id.value) void tail() }, 550) })
-onUnmounted(() => { clearInterval(timer); revision++ })
+onUnmounted(() => { clearInterval(timer); revision++; loadRequest++ })
 
 async function action(task: () => Promise<unknown>, success = '') {
   problem.value = ''
@@ -131,8 +154,9 @@ async function action(task: () => Promise<unknown>, success = '') {
         <RouterLink to="/executions" class="text-link back-link"><ArrowLeft :size="16" />执行中心</RouterLink>
         <RouterLink v-if="run?.workflowSourceId" :to="'/executions/' + run.workflowSourceId" class="text-link back-link">查看来源执行</RouterLink>
       </div>
-      <header class="page-heading"><div><h1>{{ run ? run.projectName + ' #' + run.number : '执行详情' }}</h1><p v-if="run">{{ run.pipeline }} · v{{ run.version }} · {{ formatTime(run.startedAt || run.createdAt) }}</p></div>
+      <header class="page-heading"><div><h1>{{ run ? run.projectName + ' #' + run.number : '执行详情' }}</h1><p v-if="run"><template v-if="!run.standaloneDir">{{ run.pipeline }} · </template>v{{ run.version }} · {{ formatTime(run.startedAt || run.createdAt) }}</p></div>
         <div v-if="run" class="row-actions execution-actions">
+          <el-tag v-if="run.standaloneDir" size="small" type="info">独立执行</el-tag>
           <PipelineTagBadge :tag="run.tag" /><Status :status="run.status" />
           <RouterLink :to="artifactsLink(run.id)" class="button"><Package :size="16" />查看制品</RouterLink>
           <el-button v-if="active" type="danger" plain @click="action(() => api.Cancel(id))"><Square :size="14" />取消任务</el-button>
@@ -141,6 +165,7 @@ async function action(task: () => Promise<unknown>, success = '') {
         </div>
       </header>
       <div v-if="problem || run?.error" class="inline-error" role="alert">{{ problem || run?.error }}</div>
+      <div v-if="run?.standaloneDir" class="preview-location"><strong>工作目录</strong><code>{{ run.standaloneDir }}</code></div>
       <section v-if="run" class="card steps-card">
         <div class="card-heading"><div><h2>执行步骤</h2><p>{{ completed }} / {{ steps.length }} 个步骤结束</p></div><span class="muted">{{ duration(run.startedAt, run.finishedAt) }}</span></div>
         <el-progress class="build-progress" :percentage="steps.length ? completed / steps.length * 100 : 0" :stroke-width="7" :show-text="false" aria-label="步骤进度" />
@@ -165,13 +190,17 @@ async function action(task: () => Promise<unknown>, success = '') {
           <el-option value="" label="所有状态" />
           <el-option v-for="(label, value) in statuses" :key="value" :value="value" :label="label" />
         </el-select>
-        <span class="muted">{{ visibleRuns.length }} 条记录</span>
+        <span class="muted">{{ total }} 条记录</span>
       </div>
       <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
-      <section class="card">
-        <div v-if="!visibleRuns.length" class="empty-state"><span class="empty-icon"><History :size="24" /></span><strong>暂无执行记录</strong><p>从项目管理中启动一次构建。</p><RouterLink class="button" to="/projects">查看项目</RouterLink></div>
-        <el-table v-else :data="visibleRuns" row-key="id" class="studio-table">
-          <el-table-column label="项目" min-width="155">
+      <section class="card" :aria-busy="loadingRuns">
+        <div v-if="!records.length && loadingRuns" class="empty-state compact" role="status">正在加载执行记录…</div>
+        <div v-else-if="!records.length && !problem" class="empty-state">
+          <span class="empty-icon"><History :size="24" /></span><strong>{{ filter ? '暂无符合该状态的执行记录' : '暂无执行记录' }}</strong>
+          <div v-if="!filter" class="row-actions"><RouterLink class="button" to="/projects">查看项目</RouterLink><RouterLink class="button" to="/pipelines">查看流水线</RouterLink></div>
+        </div>
+        <el-table v-else :data="records" row-key="id" class="studio-table">
+          <el-table-column label="执行来源" min-width="155">
             <template #default="{ row: item }"><RouterLink :to="'/executions/' + item.id" class="table-link"><TerminalSquare :size="16" />{{ item.projectName }} #{{ item.number }}</RouterLink></template>
           </el-table-column>
           <el-table-column label="流水线" min-width="150" show-overflow-tooltip><template #default="{ row: item }">{{ item.pipeline }} · v{{ item.version }}</template></el-table-column>
@@ -191,6 +220,10 @@ async function action(task: () => Promise<unknown>, success = '') {
             </template>
           </el-table-column>
         </el-table>
+        <div v-if="total > pageSize" class="execution-pagination">
+          <el-pagination :current-page="page" :page-size="pageSize" :total="total"
+            layout="prev, pager, next" aria-label="执行记录分页" @update:current-page="changePage" />
+        </div>
       </section>
     </template>
   </div>
@@ -198,4 +231,5 @@ async function action(task: () => Promise<unknown>, success = '') {
 
 <style scoped>
 .execution-actions { flex-wrap: wrap; justify-content: flex-end; }
+.execution-pagination { display: flex; justify-content: flex-end; padding: 12px 16px; }
 </style>

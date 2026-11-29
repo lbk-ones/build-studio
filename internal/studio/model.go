@@ -63,6 +63,12 @@ type ImportRequest struct {
 	CredentialID string `json:"credentialId,omitempty"`
 }
 
+// ProjectImportSource 是添加项目时可再次使用的本地目录或 Git 地址。
+type ProjectImportSource struct {
+	Source string `json:"source"`
+	Value  string `json:"value"`
+}
+
 // Component 描述流水线编辑器中可选的一种步骤组件。
 type Component struct {
 	// ID 是组件标识，流水线步骤使用它指定执行方式。
@@ -200,11 +206,11 @@ type ToolDefinition struct {
 	VersionArgs []string `json:"versionArgs"`
 }
 
-// RunRequest 用于预览或启动普通构建、历史重跑及关联工作流。
+// RunRequest 用于预览或启动项目构建、独立流水线、历史重跑及关联工作流。
 type RunRequest struct {
-	// ProjectID 是普通构建的目标项目标识，关联工作流从来源执行中确定项目。
+	// ProjectID 是项目构建的目标项目标识，独立流水线留空，关联工作流从来源执行中确定项目。
 	ProjectID string `json:"projectId"`
-	// PipelineID 是普通构建所选的流水线标识，留空时使用项目默认流水线。
+	// PipelineID 是所选流水线标识，项目构建留空时使用项目默认流水线。
 	PipelineID string `json:"pipelineId"`
 	// RerunID 是重跑所引用的历史执行标识，用于读取当时的项目、流水线和参数快照。
 	RerunID string `json:"rerunId"`
@@ -256,7 +262,7 @@ type PlannedStep struct {
 
 // Plan 保存一次执行的预览结果，也作为实际执行及后续重跑的配置快照。
 type Plan struct {
-	// Project 是预览时采用的项目配置及刷新后的 Git 状态快照。
+	// Project 是项目和 Git 状态快照，独立流水线使用临时的执行配置。
 	Project Project `json:"project"`
 	// Pipeline 是预览时采用的特定版本流水线定义。
 	Pipeline Pipeline `json:"pipeline"`
@@ -298,10 +304,12 @@ type Execution struct {
 	ID string `json:"id"`
 	// Number 是同一项目内递增的执行序号。
 	Number int `json:"number"`
-	// ProjectID 是此次运行所属项目的标识。
+	// ProjectID 标识所属项目，独立执行使用流水线专用的标识。
 	ProjectID string `json:"projectId"`
-	// ProjectName 是启动执行时保存的项目显示名称。
+	// ProjectName 是项目显示名称，独立执行时使用流水线名称。
 	ProjectName string `json:"projectName"`
+	// StandaloneDir 是独立执行自动生成的绝对工作目录。
+	StandaloneDir string `json:"standaloneDir,omitempty"`
 	// Pipeline 是启动执行时保存的流水线显示名称。
 	Pipeline string `json:"pipeline"`
 	// WorkflowSourceID 是关联工作流所引用的来源构建标识，普通构建时为空。
@@ -322,6 +330,13 @@ type Execution struct {
 	Error string `json:"error"`
 	// Steps 按计划中的顺序保存各步骤的执行结果。
 	Steps []StepResult `json:"steps"`
+}
+
+// ExecutionPage 保存当前页、匹配记录总数和按创建时间倒序排列的执行记录。
+type ExecutionPage struct {
+	Page  int         `json:"page"`
+	Total int         `json:"total"`
+	Items []Execution `json:"items"`
 }
 
 // Artifact 是一个已归档文件的记录，保存其来源、位置及用于校验的摘要。

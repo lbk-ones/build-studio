@@ -60,7 +60,7 @@ async function removeArtifacts() {
   try {
     if (target === 'all') {
       const count = await api.DeleteAllArtifacts()
-      store.tell(`已删除 ${count} 项制品`)
+      store.tell(`已删除 ${count} 项制品及对应记录`)
     } else {
       await api.DeleteArtifact(target.id)
       store.tell('已删除制品')
@@ -152,7 +152,7 @@ async function removeArtifacts() {
     </section>
   </div>
   <Modal v-if="removal" :title="removal === 'all' ? '删除全部制品' : '删除制品'" :busy="deleting" @close="removal = undefined">
-    <p>{{ removal === 'all' ? '将永久删除全部本地归档文件。' : `将永久删除归档文件「${removal.name}」。` }}历史执行记录会保留。</p>
+    <p>{{ removal === 'all' ? '将永久删除全部本地归档文件及对应的制品记录。' : `将永久删除归档文件「${removal.name}」及其制品记录。` }}仍可在执行中心查看构建历史。</p>
     <p v-if="removalError" class="inline-error" role="alert">{{ removalError }}</p>
     <template #footer>
       <div class="row-actions dialog-footer-actions">
