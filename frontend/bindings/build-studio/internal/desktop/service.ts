@@ -49,6 +49,13 @@ export function Artifacts(): $CancellablePromise<studio$0.Artifact[] | null> {
 }
 
 /**
+ * AutostartEnabled reports whether Build Studio is registered to run at login.
+ */
+export function AutostartEnabled(): $CancellablePromise<boolean> {
+    return $Call.ByID(53338842);
+}
+
+/**
  * Cancel 按执行 ID 请求取消排队中或已开始的任务，最终执行状态可通过 Execution 查询。
  */
 export function Cancel(id: string): $CancellablePromise<void> {
@@ -335,6 +342,13 @@ export function SavePipelineTag(tag: studio$0.PipelineTag): $CancellablePromise<
  */
 export function SaveProject(p: studio$0.Project): $CancellablePromise<studio$0.Project> {
     return $Call.ByID(4168343786, p);
+}
+
+/**
+ * SetAutostart changes the login registration for the current Windows user.
+ */
+export function SetAutostart(enabled: boolean): $CancellablePromise<void> {
+    return $Call.ByID(933838745, enabled);
 }
 
 /**

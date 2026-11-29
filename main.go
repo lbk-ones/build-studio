@@ -23,7 +23,11 @@ var assets embed.FS
 var icon []byte
 
 func main() {
+	startHidden := isAutostartLaunch(os.Args)
 	root := os.Getenv("BUILD_STUDIO_HOME")
+	if startHidden && len(os.Args) > 2 && filepath.IsAbs(os.Args[2]) {
+		root = os.Args[2]
+	}
 	if root == "" {
 		config, err := os.UserConfigDir()
 		if err != nil {
@@ -68,8 +72,8 @@ func main() {
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: instanceID,
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
-				if window != nil {
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				if window != nil && !isAutostartLaunch(data.Args) {
 					window.Show()
 					window.Focus()
 				}
@@ -103,6 +107,7 @@ func main() {
 		Height:           900,
 		MinWidth:         920,
 		MinHeight:        620,
+		Hidden:           startHidden,
 		Frameless:        runtime.GOOS != "darwin",
 		BackgroundColour: application.NewRGB(247, 248, 252),
 		Mac: application.MacWindow{
@@ -137,13 +142,17 @@ func main() {
 		menu := app.NewMenu()
 		menu.Add("打开 Build Studio").OnClick(func(*application.Context) { showWindow() })
 		menu.Add("退出").OnClick(func(*application.Context) { quit() })
-		app.SystemTray.New().SetIcon(icon).SetMenu(menu).OnDoubleClick(showWindow)
+		app.SystemTray.New().SetIcon(icon).SetMenu(menu).OnClick(showWindow)
 	}
 	service := desktop.New(core, app, window, traySupported, quit)
 	app.RegisterService(application.NewService(service))
 	if err := app.Run(); err != nil {
 		log.Printf("Build Studio 运行失败: %v", err)
 	}
+}
+
+func isAutostartLaunch(args []string) bool {
+	return runtime.GOOS == "windows" && len(args) > 1 && args[1] == desktop.AutostartArgument
 }
 
 func openAppLog(root string) (*os.File, error) {

@@ -14,11 +14,12 @@ import (
 // DesktopInfo 是前端读取的桌面运行信息，包含平台、实际数据目录、托盘能力和应用版本。
 // 字段通过 JSON 传给界面，平台值使用 Go 的操作系统标识。
 type DesktopInfo struct {
-	Platform       string `json:"platform"`
-	DataDir        string `json:"dataDir"`
-	Tray           bool   `json:"tray"`
-	Version        string `json:"version"`
-	UpdatesEnabled bool   `json:"updatesEnabled"`
+	Platform           string `json:"platform"`
+	DataDir            string `json:"dataDir"`
+	Tray               bool   `json:"tray"`
+	Version            string `json:"version"`
+	UpdatesEnabled     bool   `json:"updatesEnabled"`
+	AutostartSupported bool   `json:"autostartSupported"`
 }
 
 // Service 是注册到 Wails 的桌面服务。项目、流水线和执行请求交由 Studio 处理，
@@ -48,11 +49,12 @@ func New(core *studio.Studio, app *application.App, window *application.WebviewW
 // Info 返回当前平台、构建引擎使用的数据目录、系统托盘开关和应用版本。
 func (s *Service) Info() DesktopInfo {
 	return DesktopInfo{
-		Platform:       runtime.GOOS,
-		DataDir:        s.core.Root(),
-		Tray:           s.tray,
-		Version:        Version,
-		UpdatesEnabled: updatesEnabled(),
+		Platform:           runtime.GOOS,
+		DataDir:            s.core.Root(),
+		Tray:               s.tray,
+		Version:            Version,
+		UpdatesEnabled:     isReleaseBuild(),
+		AutostartSupported: runtime.GOOS == "windows" && isReleaseBuild(),
 	}
 }
 

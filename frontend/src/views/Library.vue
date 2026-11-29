@@ -9,6 +9,9 @@ const store = useStudio()
 const components = ref<Component[]>([])
 const problem = ref('')
 const update = useUpdate()
+const autostart = ref<boolean>()
+const autostartBusy = ref(false)
+const autostartProblem = ref('')
 const scriptCommands: Partial<Record<string, { inline: string; file: string }>> = {
   'js-script': { inline: 'node - [参数…]', file: 'node "<脚本绝对路径>" [参数…]' },
   'python-script': { inline: 'python -u - [参数…]', file: 'python -u "<脚本绝对路径>" [参数…]' },
@@ -24,6 +27,36 @@ async function load() {
   }
 }
 watch(() => props.section, load, { immediate: true })
+
+async function loadAutostart() {
+  if (autostartBusy.value) return
+  autostartBusy.value = true
+  autostartProblem.value = ''
+  try {
+    autostart.value = await api.AutostartEnabled()
+  } catch (reason) {
+    autostartProblem.value = errorText(reason)
+  } finally {
+    autostartBusy.value = false
+  }
+}
+watch(() => props.section === 'settings' && store.info?.autostartSupported, supported => {
+  if (supported) void loadAutostart()
+}, { immediate: true })
+
+async function setAutostart(enabled: boolean) {
+  if (autostartBusy.value) return
+  autostartBusy.value = true
+  autostartProblem.value = ''
+  try {
+    await api.SetAutostart(enabled)
+    autostart.value = enabled
+  } catch (reason) {
+    autostartProblem.value = errorText(reason)
+  } finally {
+    autostartBusy.value = false
+  }
+}
 
 async function openDataFolder() {
   try {
@@ -70,6 +103,17 @@ async function openDataFolder() {
           </div>
         </div>
         <div v-if="update.problem && !update.dialogOpen" class="settings-row"><div class="inline-error" role="alert">{{ update.problem }}</div></div>
+        <template v-if="store.info?.autostartSupported">
+          <div class="settings-row">
+            <div><strong>开机自启</strong><small>登录 Windows 后在托盘启动。</small></div>
+            <el-switch aria-label="开机自启" :model-value="autostart ?? false" :loading="autostartBusy"
+              :disabled="autostart === undefined || autostartBusy" @update:model-value="value => setAutostart(value === true)" />
+          </div>
+          <div v-if="autostartProblem" class="settings-row">
+            <div class="inline-error" role="alert">{{ autostartProblem }}</div>
+            <el-button v-if="autostart === undefined" :disabled="autostartBusy" @click="loadAutostart">重试</el-button>
+          </div>
+        </template>
         <div class="settings-row"><strong>构建并发</strong><span>全局 2 · 每个工作目录 1</span></div>
         <div class="settings-row"><strong>单次构建超时</strong><span>60 分钟</span></div>
       </section>

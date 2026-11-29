@@ -56,13 +56,13 @@ func releaseAsset(request updater.CheckRequest, assets []github.ReleaseAsset) in
 	return -1
 }
 
-func updatesEnabled() bool {
+func isReleaseBuild() bool {
 	return productionBuild && os.Getenv("BUILD_STUDIO_DEV") != "1"
 }
 
 // ConfigureUpdater connects production builds to the project's GitHub Releases.
 func ConfigureUpdater(app *application.App) error {
-	if !updatesEnabled() {
+	if !isReleaseBuild() {
 		return nil
 	}
 	provider, err := github.New(github.Config{

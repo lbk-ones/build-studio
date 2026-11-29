@@ -11,6 +11,7 @@ export interface DesktopInfo {
     "tray": boolean;
     "version": string;
     "updatesEnabled": boolean;
+    "autostartSupported": boolean;
 }
 
 export interface UpdateInfo {
