@@ -3,14 +3,20 @@ package studio
 import (
 	"build-studio/internal/process"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
 // componentScript 供各脚本组件共用，统一校验脚本来源并运行已解析的解释器。
 type componentScript struct{}
+
+// The script languages have their own ${...} syntax. Expand only Build Studio references.
+var scriptReference = regexp.MustCompile(`\$\{(?:params|vars|global|current|project|git|runtime)\.[A-Za-z0-9_.-]+\}`)
 
 // normalize 校验脚本来源和解释器版本格式，清理脚本组件用不到的字段。
 func (componentScript) normalize(_ *Studio, step *Step) error {
@@ -54,6 +60,14 @@ func planScript(p componentPlan, step Step, result *PlannedStep, interpreter str
 	result.Settings = settings
 	result.Args = append(result.Args, interpreterArgs...)
 	if settings["source"] == "inline" {
+		script, err := expandReferences(settings["script"], p.values, make(map[string]bool), scriptReference)
+		if err != nil {
+			return err
+		}
+		if strings.ContainsRune(script, 0) {
+			return fmt.Errorf("展开后的脚本包含无效字符")
+		}
+		settings["script"] = script
 		result.Args = append(result.Args, inlineArgs...)
 	} else {
 		file, err := p.resolve(settings["file"])
@@ -67,6 +81,22 @@ func planScript(p componentPlan, step Step, result *PlannedStep, interpreter str
 		result.Args = append(result.Args, filepath.Join(p.dir, settings["file"]))
 	}
 	return p.planCommand(step, interpreter, result)
+}
+
+// runInlineScriptFile materializes the approved script for tools that require a filename.
+func runInlineScriptFile(ctx context.Context, input stepExecution, pattern string, argIndex int) error {
+	file, err := os.CreateTemp("", pattern)
+	if err != nil {
+		return fmt.Errorf("创建临时脚本: %w", err)
+	}
+	defer os.Remove(file.Name())
+	_, err = file.WriteString(input.step.Settings["script"])
+	if err := errors.Join(err, file.Close()); err != nil {
+		return fmt.Errorf("写入临时脚本: %w", err)
+	}
+	input.step.Args = slices.Clone(input.step.Args)
+	input.step.Args[argIndex] = file.Name()
+	return runPlannedCommand(ctx, input)
 }
 
 // execute 使用计划中解析好的解释器执行脚本。内联脚本从标准输入读取。

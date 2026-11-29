@@ -31,7 +31,7 @@ export const kinds: Record<string, string> = {
 }
 
 export const scriptTools: Partial<Record<string, string>> = {
-  'js-script': 'node', 'python-script': 'python', 'shell-script': 'bash',
+  'js-script': 'node', 'python-script': 'python', 'shell-script': 'bash', 'groovy-script': 'groovy', taskfile: 'task',
 }
 
 export const credentialKinds: Record<string, string> = {

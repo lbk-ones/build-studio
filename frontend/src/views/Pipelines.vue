@@ -603,7 +603,7 @@ async function remove() {
               <el-input v-model="step.name" aria-label="步骤名称" placeholder="步骤名称" />
             </el-form-item>
             <el-form-item class="editor-component">
-              <el-select :model-value="step.component" aria-label="组件" @update:model-value="chooseComponent(step, $event)">
+              <el-select :model-value="step.component" filterable placeholder="搜索组件" aria-label="组件" @update:model-value="chooseComponent(step, $event)">
                 <el-option v-for="component in components" :key="component.id" :value="component.id" :label="component.name" />
               </el-select>
             </el-form-item>
@@ -626,8 +626,8 @@ async function remove() {
                   <el-option v-for="tool in tools" :key="tool.name" :value="tool.name" :label="tool.label === tool.name ? tool.label : `${tool.label} · ${tool.name}`" />
                 </el-select>
               </el-form-item>
-              <el-form-item v-if="scriptTools[step.component] || selectedTool(step)" :label="scriptTools[step.component] ? '解释器版本' : '工具版本'">
-                <el-select :model-value="step.toolVersion || ''" :aria-label="scriptTools[step.component] ? '解释器版本' : '工具版本'" @update:model-value="step.toolVersion = $event">
+              <el-form-item v-if="scriptTools[step.component] || selectedTool(step)" :label="step.component === 'taskfile' || !scriptTools[step.component] ? '工具版本' : '解释器版本'">
+                <el-select :model-value="step.toolVersion || ''" aria-label="工具版本" @update:model-value="step.toolVersion = $event">
                   <el-option value="" label="跟随项目或全局默认" />
                   <el-option v-if="step.toolVersion && !toolVersions(step).some(entry => entry.version === step.toolVersion)" :value="step.toolVersion" :label="step.toolVersion + ' · 未配置'" disabled />
                   <el-option v-for="entry in toolVersions(step)" :key="entry.version" :value="entry.version" :label="entry.available ? entry.version : entry.version + ' · 路径不可用'" :disabled="!entry.available" />
@@ -639,9 +639,9 @@ async function remove() {
               <el-form-item v-if="step.settings?.source === 'file'" label="脚本文件" :prop="`stages.${si}.steps.${i}.settings.file`" :rules="requiredField('脚本文件路径')">
                 <ReferenceInput :model-value="step.settings?.file" placeholder="相对于项目工作目录" @update:model-value="updateStepSetting(step, 'file', $event)" />
               </el-form-item>
-              <el-form-item v-else label="脚本内容" :prop="`stages.${si}.steps.${i}.settings.script`" :rules="requiredField('脚本内容')">
-                <el-input :model-value="step.settings?.script" class="script-input" type="textarea" :autosize="{ minRows: 6, maxRows: 12 }" resize="none" spellcheck="false" @update:model-value="updateStepSetting(step, 'script', $event)" />
-                <small>脚本按原文执行，可通过下方参数传入流水线变量。</small>
+              <el-form-item v-else :label="step.component === 'taskfile' ? 'Taskfile 内容' : '脚本内容'" :prop="`stages.${si}.steps.${i}.settings.script`" :rules="requiredField('脚本内容')">
+                <ReferenceInput :model-value="step.settings?.script" class="script-input" type="textarea" :autosize="{ minRows: 6, maxRows: 12 }" resize="none" spellcheck="false" @update:model-value="updateStepSetting(step, 'script', $event)" />
+                <small>支持在预览时展开 <code>${params.name}</code>、<code>${vars.name}</code> 等引用。</small>
               </el-form-item>
             </template>
             <el-form-item v-else-if="!selectedTool(step)" label="可执行程序" :prop="`stages.${si}.steps.${i}.command`" :rules="requiredField('可执行程序')">
@@ -649,7 +649,8 @@ async function remove() {
             </el-form-item>
             <el-form-item label="参数">
               <ReferenceInput v-model="step.argsText" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none" placeholder="每行一个参数" />
-              <small>支持以 # 开头的整行注释。</small>
+              <small v-if="step.component === 'taskfile'">每行填写一个任务名或 Task 参数，留空运行 default。</small>
+              <small v-else>支持以 # 开头的整行注释。</small>
             </el-form-item>
           </template>
           <template v-else-if="step.component === 'archive'">

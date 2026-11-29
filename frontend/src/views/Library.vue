@@ -18,6 +18,11 @@ const scriptCommands: Partial<Record<string, { inline: string; file: string }>> 
   'js-script': { inline: 'node - [参数…]', file: 'node "<脚本绝对路径>" [参数…]' },
   'python-script': { inline: 'python -u - [参数…]', file: 'python -u "<脚本绝对路径>" [参数…]' },
   'shell-script': { inline: 'bash -s -- [参数…]', file: 'bash "<脚本绝对路径>" [参数…]' },
+  'groovy-script': { inline: 'groovy "<临时脚本>.groovy" [参数…]', file: 'groovy "<脚本绝对路径>" [参数…]' },
+  taskfile: {
+    inline: 'task --dir "<工作目录>" --taskfile "<临时 Taskfile>.yml" [任务…]',
+    file: 'task --dir "<工作目录>" --taskfile "<Taskfile 绝对路径>" [任务…]',
+  },
 }
 
 async function load() {
@@ -98,7 +103,6 @@ async function openDataFolder() {
             <dt>内联脚本</dt><dd><code>{{ scriptCommands[item.id]?.inline }}</code></dd>
             <dt>项目文件</dt><dd><code>{{ scriptCommands[item.id]?.file }}</code></dd>
           </dl>
-          <p>内联代码通过标准输入传入，文件模式使用绝对路径。方括号内为可选参数。</p>
         </details>
       </article></section>
     </template>

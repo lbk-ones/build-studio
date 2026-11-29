@@ -222,6 +222,11 @@ func (s *Service) CheckTool(ctx context.Context, name string) (studio.Tool, erro
 	return s.core.CheckTool(ctx, name)
 }
 
+// CheckAllTools 检测所有已找到的工具及已登记的可用版本。
+func (s *Service) CheckAllTools(ctx context.Context) ([]studio.Tool, error) {
+	return s.core.CheckAllTools(ctx)
+}
+
 // Preview 为项目构建、独立流水线、历史重跑或关联工作流生成执行计划。
 // 计划中的 Problems 用于展示配置问题，Approval 供用户确认后提交给 Start。
 func (s *Service) Preview(ctx context.Context, r studio.RunRequest) (studio.Plan, error) {

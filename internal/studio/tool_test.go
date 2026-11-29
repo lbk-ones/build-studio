@@ -222,6 +222,30 @@ func testToolScript(t *testing.T, name, unix, windows string) string {
 	return path
 }
 
+func TestWindowsPythonSkipsInstallShortcut(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows command lookup")
+	}
+	local := t.TempDir()
+	aliases := filepath.Join(local, "Microsoft", "WindowsApps")
+	if err := os.MkdirAll(aliases, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOCALAPPDATA", local)
+	t.Setenv("PATH", aliases)
+	if err := os.WriteFile(filepath.Join(aliases, "python.cmd"), []byte("@exit /b 9009\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := resolveTool("python", "", nil, nil); err == nil {
+		t.Fatalf("accepted install-only alias: %s", path)
+	}
+	real := testToolScript(t, "python3", "exit 0", "exit /b 0")
+	t.Setenv("PATH", aliases+string(os.PathListSeparator)+filepath.Dir(real))
+	if path, err := resolveTool("python", "", nil, nil); err != nil || path != real {
+		t.Fatalf("Python resolved to %s, want %s: %v", path, real, err)
+	}
+}
+
 func TestCustomToolRegistration(t *testing.T) {
 	s, err := Open(t.TempDir(), nil)
 	if err != nil {
@@ -242,5 +266,49 @@ func TestCustomToolRegistration(t *testing.T) {
 	tool, err := s.CheckTool(t.Context(), "custom-tool")
 	if err != nil || tool.Version != "Custom 1.0" || tool.DefaultVersion != "1.0" {
 		t.Fatalf("custom tool: %+v, %v", tool, err)
+	}
+}
+
+func TestCheckAllToolsReportsRegisteredVersionsAndFailures(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	first := testToolScript(t, "groovy", "echo current-groovy", "echo current-groovy")
+	second := testToolScript(t, "groovy", "echo alternate-groovy", "echo alternate-groovy")
+	broken := testToolScript(t, "groovy", "exit 2", "exit /b 2")
+	pwsh := testToolScript(t, "pwsh", "echo 7.6.0", "echo 7.6.0")
+	t.Setenv("PATH", filepath.Dir(pwsh))
+	for name, path := range map[string]string{"one": first, "two": second, "broken": broken} {
+		if err := s.AddToolVersion("groovy", name, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetToolVersion("groovy", "one"); err != nil {
+		t.Fatal(err)
+	}
+	tools, err := s.CheckAllTools(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := make(map[string]Tool)
+	for _, tool := range tools {
+		found[tool.Name] = tool
+	}
+	groovy := found["groovy"]
+	if groovy.Version != "current-groovy" || groovy.CheckError != "" || len(groovy.Versions) != 3 {
+		t.Fatalf("unexpected Groovy results: %+v", groovy)
+	}
+	detected := make(map[string]ToolVersion)
+	for _, version := range groovy.Versions {
+		detected[version.Version] = version
+	}
+	if detected["one"].DetectedVersion != "current-groovy" || detected["two"].DetectedVersion != "alternate-groovy" ||
+		detected["broken"].CheckError == "" {
+		t.Fatalf("unexpected registered versions: %+v", detected)
+	}
+	if powershell := found["powershell"]; powershell.Path != pwsh || powershell.Version != "7.6.0" {
+		t.Fatalf("unexpected PowerShell result: %+v", powershell)
 	}
 }

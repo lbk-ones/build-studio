@@ -120,7 +120,9 @@ func (s *Studio) installToolVersion(ctx context.Context, name, version string, p
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
 	release := presetRelease(name, version)
-	if release.goPackage != "" {
+	if name == "flutter" {
+		err = installFlutter(ctx, dir, version, release.executable, paths)
+	} else if release.goPackage != "" {
 		err = installGoCommand(ctx, dir, release.goPackage, paths)
 	} else {
 		err = downloadTool(ctx, dir, release)
@@ -139,6 +141,57 @@ func (s *Studio) installToolVersion(ctx context.Context, name, version string, p
 		return err
 	}
 	complete = true
+	return nil
+}
+
+func installFlutter(ctx context.Context, dir, version, executable string, paths map[string]string) error {
+	index := slices.IndexFunc(flutterStable, func(release struct{ version, revision string }) bool {
+		return release.version == version
+	})
+	if index < 0 {
+		return fmt.Errorf("没有 Flutter %s 的安装预设", version)
+	}
+	git, err := resolveTool("git", "", nil, paths)
+	if err != nil {
+		return fmt.Errorf("安装 Flutter 需要 Git，请先在工具链中配置 Git")
+	}
+	var output bytes.Buffer
+	gitEnv := []string{"GIT_TERMINAL_PROMPT=0"}
+	args := []string{"clone", "--quiet", "--depth", "1", "--branch", version}
+	if runtime.GOOS == "windows" {
+		args = append(args, "--config", "core.longpaths=true")
+	}
+	args = append(args, "--", "https://github.com/flutter/flutter.git", "flutter")
+	err = process.Run(ctx, git, dir, args, gitEnv, &output, &output)
+	if err != nil {
+		return fmt.Errorf("下载 Flutter 源码失败: %w\n%s", err, strings.TrimSpace(output.String()))
+	}
+	output.Reset()
+	sdk := filepath.Join(dir, "flutter")
+	if err := process.Run(ctx, git, sdk, []string{"rev-parse", "HEAD"}, gitEnv, &output, &output); err != nil {
+		return fmt.Errorf("读取 Flutter SDK 版本失败: %w", err)
+	}
+	if strings.TrimSpace(output.String()) != flutterStable[index].revision {
+		return fmt.Errorf("Flutter %s 的 Git 提交与官方发布记录不符", version)
+	}
+	output.Reset()
+	env, err := toolEnvironment("flutter", git, nil, paths, nil)
+	if err != nil {
+		return err
+	}
+	if env == nil {
+		env = make(map[string]string)
+	}
+	env["FLUTTER_SUPPRESS_ANALYTICS"] = "true"
+	env["CI"] = "true"
+	runner := filepath.Join(dir, filepath.FromSlash(executable))
+	if err := process.Run(ctx, runner, sdk, []string{"--version"}, environmentPairs(env), &output, &output); err != nil {
+		message := strings.TrimSpace(output.String())
+		if len(message) > 3000 {
+			message = message[len(message)-3000:]
+		}
+		return fmt.Errorf("初始化 Flutter SDK 失败: %w\n%s", err, message)
+	}
 	return nil
 }
 

@@ -171,7 +171,8 @@ type Tool struct {
 	// Configured 是已保存的全局默认路径，未设置全局默认路径时为空。
 	Configured string `json:"configured"`
 	// Version 是检测命令输出的首行文本，由工具探测操作填充。
-	Version string `json:"version"`
+	Version    string `json:"version"`
+	CheckError string `json:"checkError,omitempty"`
 	// VersionArg 是运行版本检测命令时传入的参数，仅供后端使用。
 	VersionArg []string `json:"-"`
 	// DefaultVersion 是全局默认路径匹配到的已记录版本，匹配不到时为空。
@@ -191,7 +192,9 @@ type ToolVersion struct {
 	// Managed 表示该版本由应用安装和管理。
 	Managed bool `json:"managed"`
 	// Available 表示检查时该版本登记的可执行文件路径有效。
-	Available bool `json:"available"`
+	Available       bool   `json:"available"`
+	DetectedVersion string `json:"detectedVersion,omitempty"`
+	CheckError      string `json:"checkError,omitempty"`
 }
 
 // ToolDefinition 定义用户添加的自定义工具及其版本检测方式。

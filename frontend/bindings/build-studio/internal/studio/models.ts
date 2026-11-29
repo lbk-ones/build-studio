@@ -851,6 +851,7 @@ export interface Tool {
      * Version 是检测命令输出的首行文本，由工具探测操作填充。
      */
     "version": string;
+    "checkError"?: string;
 
     /**
      * DefaultVersion 是全局默认路径匹配到的已记录版本，匹配不到时为空。
@@ -916,4 +917,6 @@ export interface ToolVersion {
      * Available 表示检查时该版本登记的可执行文件路径有效。
      */
     "available": boolean;
+    "detectedVersion"?: string;
+    "checkError"?: string;
 }

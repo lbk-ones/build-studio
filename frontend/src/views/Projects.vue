@@ -38,7 +38,7 @@ const tagsByID = computed(() => new Map(tags.value.map(tag => [tag.id, tag])))
 const tagIDsByPipeline = computed(() => new Map(pipelines.value.map(p => [p.id, p.tagId ?? defaultTagID])))
 const toolDependencies: Partial<Record<string, string[]>> = {
   mvn: ['java'], gradle: ['java'], npm: ['node'], pnpm: ['node'], yarn: ['node'],
-  wails: ['go', 'node'], wails3: ['go', 'node'],
+  wails: ['go', 'node'], wails3: ['go', 'node'], groovy: ['java'],
 }
 const versionTools = computed(() => {
   const project = draft.value

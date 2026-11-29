@@ -54,6 +54,11 @@ var tools = []Tool{
 		VersionArg: []string{"-version"},
 	},
 	{
+		Name:       "groovy",
+		Label:      "Groovy",
+		VersionArg: []string{"--version"},
+	},
+	{
 		Name:       "mvn",
 		Label:      "Maven",
 		VersionArg: []string{"--version"},
@@ -92,6 +97,11 @@ var tools = []Tool{
 		Name:       "bash",
 		Label:      "Bash",
 		VersionArg: []string{"--version"},
+	},
+	{
+		Name:       "powershell",
+		Label:      "PowerShell",
+		VersionArg: []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[string]$PSVersionTable.PSVersion"},
 	},
 	{
 		Name:       "make",

@@ -10,6 +10,8 @@ const tools = ref<Tool[]>([])
 const selected = ref('')
 const problem = ref('')
 const checking = ref('')
+const checkingAll = ref(false)
+const checkingVersions = computed(() => checkingAll.value || !!checking.value)
 const loading = ref(false)
 const saving = ref(false)
 const installing = ref<string[]>([])
@@ -37,7 +39,9 @@ const detectionHint = computed(() => {
   switch (name) {
     case 'java': return `优先查找 JAVA_HOME/bin 下的 java，然后${fromPath}`
     case 'npm': return `优先在工具链已配置的 Node.js 可执行文件所在目录查找 npm，然后${fromPath}`
-    case 'python': return '在系统 PATH 中先查找 python，再查找 python3。'
+    case 'python': return '在系统 PATH 中查找 python 或 python3。Windows 上会跳过仅用于安装的商店别名。'
+    case 'powershell': return '在系统 PATH 中优先查找 pwsh，其次查找 powershell。'
+    case 'groovy': return '在系统 PATH 中查找 groovy，执行时使用已配置的 JDK 或系统 Java。'
     case 'bash':
       return store.info?.platform === 'windows'
         ? '先在系统 PATH 中查找 Bash，跳过 Windows 系统目录下的 WSL 启动器，再根据 Git 的位置查找 Git Bash。'
@@ -77,6 +81,20 @@ async function check(name: string) {
     problem.value = errorText(reason)
   } finally {
     checking.value = ''
+  }
+}
+
+async function checkAll() {
+  if (checkingVersions.value || loading.value) return
+  checkingAll.value = true
+  problem.value = ''
+  try {
+    tools.value = await api.CheckAllTools() ?? []
+    store.tell('版本检测完成')
+  } catch (reason) {
+    problem.value = errorText(reason)
+  } finally {
+    checkingAll.value = false
   }
 }
 
@@ -178,24 +196,36 @@ async function cancelInstall() {
   <div class="page">
     <header class="page-heading">
       <div><h1>工具链</h1><p>安装并切换工具版本，或在项目配置中锁定版本。</p></div>
-      <div class="row-actions"><el-button :disabled="loading || !!checking" @click="reload"><RefreshCw :size="16" />重新检测路径</el-button><el-button type="primary" @click="newTool = { name: '', label: '', path: '', versionArgs: '' }; problem = ''"><Plus :size="16" />新增工具</el-button></div>
+      <div class="row-actions">
+        <el-button :disabled="loading || checkingVersions" @click="reload"><RefreshCw :size="16" />重新检测路径</el-button>
+        <el-button :loading="checkingAll" :disabled="loading || !!checking" @click="checkAll">一键检测所有版本</el-button>
+        <el-button type="primary" :disabled="checkingVersions" @click="newTool = { name: '', label: '', path: '', versionArgs: '' }; problem = ''"><Plus :size="16" />新增工具</el-button>
+      </div>
     </header>
     <div v-if="problem && !item && !newTool" class="inline-error" role="alert">{{ problem }}</div>
     <section class="card">
       <el-table :data="tools" row-key="name" class="studio-table">
         <el-table-column label="工具" min-width="120">
-          <template #default="{ row: tool }"><span class="table-link"><Cpu :size="16" />{{ tool.label }}</span></template>
+          <template #default="{ row: tool }">
+            <div class="tool-label">
+              <span class="table-link"><Cpu :size="16" />{{ tool.label }}</span>
+              <el-tag v-if="tool.presets?.length" type="success" size="small" disable-transitions>可一键安装</el-tag>
+            </div>
+          </template>
         </el-table-column>
         <el-table-column label="默认可执行文件" min-width="225">
           <template #default="{ row: tool }"><code v-if="tool.path" class="truncate tool-path" :title="tool.path">{{ tool.path }}</code><span v-else class="muted">{{ tool.configured ? '路径不可用' : '未发现' }}</span></template>
         </el-table-column>
         <el-table-column label="当前版本" min-width="120">
-          <template #default="{ row: tool }"><span class="truncate" :title="tool.version">{{ tool.version || tool.defaultVersion || '—' }}</span></template>
+          <template #default="{ row: tool }">
+            <span v-if="tool.checkError" class="warning-text" :title="tool.checkError">检测失败</span>
+            <span v-else class="truncate" :title="tool.version">{{ tool.version || tool.defaultVersion || '—' }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="操作" width="205">
           <template #default="{ row: tool }"><div class="row-actions">
-            <el-button type="primary" text :disabled="!tool.path || !!checking || loading" @click="check(tool.name)">{{ checking === tool.name ? '检测中' : '检查版本' }}</el-button>
-            <el-button type="primary" text :disabled="!!checking || loading" @click="open(tool.name)">管理版本</el-button>
+            <el-button type="primary" text :disabled="!tool.path || checkingVersions || loading" @click="check(tool.name)">{{ checking === tool.name ? '检测中' : '检查版本' }}</el-button>
+            <el-button type="primary" text :disabled="checkingVersions || loading" @click="open(tool.name)">管理版本</el-button>
           </div></template>
         </el-table-column>
       </el-table>
@@ -249,12 +279,16 @@ async function cancelInstall() {
         <el-button type="primary" text :disabled="cancelling" @click="cancelInstall">取消安装</el-button>
       </div>
       <p v-else-if="missing.length && (item.name === 'wails3' || item.name === 'wails') && !tools.some(tool => tool.name === 'go' && tool.path)" class="muted">安装 Wails 需要先配置 Go。</p>
+      <p v-else-if="item.name === 'groovy' && !tools.some(tool => tool.name === 'java' && tool.path)" class="muted">运行 Groovy 需要先配置 JDK。</p>
+      <p v-else-if="item.name === 'flutter' && !tools.some(tool => tool.name === 'git' && tool.path)" class="muted">安装 Flutter 需要先配置 Git。</p>
       <p v-if="!versions.length" class="muted">暂无已登记的版本。</p>
       <ul v-else class="version-list">
         <li v-for="row in versions" :key="row.name">
           <div class="version-details">
             <div><strong>{{ row.name }}</strong> <span class="muted">{{ row.entry?.available ? (row.entry.managed ? '已安装' : '本地版本') : row.entry ? '路径不可用' : '未安装' }}</span></div>
             <code v-if="row.entry" class="truncate muted" :title="row.entry.path">{{ row.entry.path }}</code>
+            <small v-if="row.entry?.checkError" class="warning-text" :title="row.entry.checkError">检测失败</small>
+            <small v-else-if="row.entry?.detectedVersion">{{ row.entry.detectedVersion }}</small>
           </div>
           <el-button v-if="row.entry && !row.entry.managed" type="primary" text :disabled="busy" @click="editPath('version', row.entry)">修改路径</el-button>
           <el-button v-else-if="row.preset && !row.entry?.available" type="primary" text :disabled="busy" @click="install([row.name])">{{ row.entry ? '重新安装' : '安装' }}</el-button>
@@ -279,6 +313,7 @@ async function cancelInstall() {
 </template>
 
 <style scoped lang="scss">
+.tool-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .default-row {
   display: grid;
   grid-template-columns: minmax(140px, 1fr) auto;

@@ -69,6 +69,13 @@ export function CancelToolInstall(name: string): $CancellablePromise<void> {
     return $Call.ByID(3308461395, name);
 }
 
+/**
+ * CheckAllTools 检测所有已找到的工具及已登记的可用版本。
+ */
+export function CheckAllTools(): $CancellablePromise<studio$0.Tool[] | null> {
+    return $Call.ByID(3893286390);
+}
+
 export function CheckForUpdate(): $CancellablePromise<$models.UpdateInfo | null> {
     return $Call.ByID(2381466274);
 }

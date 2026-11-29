@@ -447,8 +447,12 @@ func merge(dst, src map[string]string) {
 // expand 递归展开形如 ${名称} 的变量，使用当前展开路径检测循环引用。
 // Git 日志、Git 标签及制品目录的值按原样插入，避免其中出现的变量语法被再次解释。
 func expand(input string, values map[string]string, stack map[string]bool) (string, error) {
+	return expandReferences(input, values, stack, variable)
+}
+
+func expandReferences(input string, values map[string]string, stack map[string]bool, pattern *regexp.Regexp) (string, error) {
 	var failure error
-	result := variable.ReplaceAllStringFunc(input, func(token string) string {
+	result := pattern.ReplaceAllStringFunc(input, func(token string) string {
 		key := token[2 : len(token)-1]
 		if failure != nil {
 			return token
@@ -463,7 +467,7 @@ func expand(input string, values map[string]string, stack map[string]bool) (stri
 			return value
 		default:
 			stack[key] = true
-			value, failure = expand(value, values, stack)
+			value, failure = expandReferences(value, values, stack, pattern)
 			delete(stack, key)
 			return value
 		}

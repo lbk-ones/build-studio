@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gogf/gf/v2/database/gdb"
@@ -266,20 +268,77 @@ func (s *Studio) CheckTool(ctx context.Context, name string) (Tool, error) {
 	if err != nil {
 		return item, err
 	}
+	item.Version, err = s.detectToolVersion(ctx, item, item.Path, paths, versions)
+	return item, err
+}
+
+// CheckAllTools probes resolved defaults and every available registered version.
+func (s *Studio) CheckAllTools(ctx context.Context) ([]Tool, error) {
+	catalog, err := s.toolCatalog()
+	if err != nil {
+		return nil, err
+	}
+	paths, versions, err := s.toolConfiguration()
+	if err != nil {
+		return nil, err
+	}
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for i := range catalog {
+		if ctx.Err() != nil {
+			break
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			item := configuredTool(catalog[i], paths, versions[catalog[i].Name])
+			type result struct{ version, problem string }
+			results := make(map[string]result)
+			probe := func(path string) result {
+				key := pathKey(path)
+				if previous, ok := results[key]; ok {
+					return previous
+				}
+				version, err := s.detectToolVersion(ctx, item, path, paths, versions)
+				checked := result{version: version}
+				if err != nil {
+					checked.problem = err.Error()
+				}
+				results[key] = checked
+				return checked
+			}
+			if item.Path != "" {
+				checked := probe(item.Path)
+				item.Version, item.CheckError = checked.version, checked.problem
+			}
+			for i := range item.Versions {
+				version := &item.Versions[i]
+				if version.Available {
+					checked := probe(version.Path)
+					version.DetectedVersion, version.CheckError = checked.version, checked.problem
+				}
+			}
+			catalog[i] = item
+		})
+	}
+	wg.Wait()
+	return catalog, ctx.Err()
+}
+
+func (s *Studio) detectToolVersion(ctx context.Context, item Tool, path string, paths map[string]string, versions map[string][]ToolVersion) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var output bytes.Buffer
-	env, err := toolEnvironment(name, "", nil, paths, versions)
+	env, err := toolEnvironment(item.Name, path, nil, paths, versions)
 	if err != nil {
-		return item, err
+		return "", err
 	}
-	err = process.Run(ctx, item.Path, s.root, item.VersionArg, environmentPairs(env), &output, &output)
+	err = process.Run(ctx, path, s.root, item.VersionArg, environmentPairs(env), &output, &output)
 	if err != nil {
-		return item, fmt.Errorf("版本检测失败: %w", err)
+		return "", fmt.Errorf("版本检测失败: %w", err)
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(output.String()), "\n")
-	item.Version = strings.TrimSpace(first)
-	return item, nil
+	return strings.TrimSpace(first), nil
 }
 
 func findTool(name string) (Tool, error) {
@@ -342,6 +401,14 @@ func resolveTool(name, dir string, overrides, defaults map[string]string) (strin
 	if name == "bash" && runtime.GOOS == "windows" {
 		return windowsBash(overrides, defaults)
 	}
+	if name == "powershell" {
+		if path, err := exec.LookPath("pwsh"); err == nil && filepath.IsAbs(path) {
+			return path, nil
+		}
+	}
+	if name == "python" && runtime.GOOS == "windows" {
+		return windowsPython()
+	}
 	if path, err := exec.LookPath(name); err == nil && filepath.IsAbs(path) {
 		return path, nil
 	}
@@ -351,6 +418,37 @@ func resolveTool(name, dir string, overrides, defaults map[string]string) (strin
 		}
 	}
 	return "", fmt.Errorf("未找到 %s，请检查项目或工具链配置", name)
+}
+
+func windowsPython() (string, error) {
+	aliasDir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Microsoft", "WindowsApps")
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	var aliases []string
+	for _, name := range []string{"python", "python3"} {
+		for _, dir := range dirs {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			path, err := exec.LookPath(filepath.Join(dir, name))
+			if err != nil {
+				continue
+			}
+			if !strings.EqualFold(filepath.Clean(dir), aliasDir) {
+				return path, nil
+			}
+			aliases = append(aliases, path)
+		}
+	}
+	// Store installations can also use these aliases. The install-only shortcuts fail with --version.
+	for _, path := range aliases {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := process.Run(ctx, path, filepath.Dir(path), []string{"--version"}, nil, io.Discard, io.Discard)
+		cancel()
+		if err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("未找到可用的 Python，请安装 Python 或在工具链中指定解释器路径")
 }
 
 func windowsBash(overrides, defaults map[string]string) (string, error) {
@@ -448,7 +546,7 @@ func toolEnvironment(name, pinnedPath string, overrides, defaults map[string]str
 		env["GOTOOLCHAIN"] = "local"
 		env["GOROOT"] = ""
 	}
-	if name == "mvn" || name == "gradle" || toolVersionAtPath(versions["java"], selectedPath("java", overrides, defaults)) != "" {
+	if name == "mvn" || name == "gradle" || name == "groovy" || toolVersionAtPath(versions["java"], selectedPath("java", overrides, defaults)) != "" {
 		javaHome, err := configuredJavaHome(overrides, defaults)
 		if err != nil {
 			return nil, err

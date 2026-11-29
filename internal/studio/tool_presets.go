@@ -10,10 +10,19 @@ import (
 
 const java8Version = "8u512-b09"
 
+// Flutter framework revisions published in the official stable SDK archive.
+var flutterStable = []struct{ version, revision string }{
+	{"3.50.1", "ae9b586f34a8443573f82ef57c3bf914a908cbf7"},
+	{"3.47.9", "c197ca5199e9ee5661e865596c9c07294dfab51c"},
+	{"3.44.9", "6b182d2c7585eba26d4edce0f97630effd256c33"},
+}
+
 var commonToolVersions = map[string][]string{
 	"go":     {"1.26.11", "1.25.13", "1.24.13"},
 	"node":   {"26.13.1", "24.22.3", "22.23.5"},
+	"python": {"3.14.10", "3.13.18", "3.12.16"},
 	"java":   {"25.0.5.1+2", "21.0.13.1+2", "17.0.21.1+2", java8Version},
+	"groovy": {"5.1.3", "4.0.33", "3.0.25"},
 	"mvn":    {"3.9.16", "3.8.8"},
 	"gradle": {"9.9.2", "8.14.5"},
 	"task":   {"3.54.0", "3.52.0", "3.49.1"},
@@ -35,6 +44,15 @@ func presetVersions(name string) []string {
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		return []string{}
 	}
+	if name == "flutter" {
+		versions := []string{}
+		if runtime.GOARCH == "amd64" || runtime.GOOS == "darwin" {
+			for _, release := range flutterStable {
+				versions = append(versions, release.version)
+			}
+		}
+		return versions
+	}
 	if name == "java" && runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
 		return []string{"21.0.12.1+1"}
 	}
@@ -52,6 +70,12 @@ func presetRelease(name, version string) toolRelease {
 		ext, exe = ".zip", ".exe"
 	}
 	switch name {
+	case "flutter":
+		executable := "flutter/bin/flutter"
+		if osName == "windows" {
+			executable += ".bat"
+		}
+		return toolRelease{executable: executable}
 	case "go":
 		download := fmt.Sprintf("https://dl.google.com/go/go%s.%s-%s%s", version, osName, arch, ext)
 		return toolRelease{
@@ -74,6 +98,22 @@ func presetRelease(name, version string) toolRelease {
 			checksum:   base + "SHASUMS256.txt",
 			executable: dir + bin + "node" + exe,
 		}
+	case "python":
+		const release = "20261124"
+		architecture := "x86_64"
+		if arch == "arm64" {
+			architecture = "aarch64"
+		}
+		target, executable := "unknown-linux-gnu", "python/bin/python3"
+		switch osName {
+		case "windows":
+			target, executable = "pc-windows-msvc", "python/python.exe"
+		case "darwin":
+			target = "apple-darwin"
+		}
+		base := "https://github.com/astral-sh/python-build-standalone/releases/download/" + release + "/"
+		file := fmt.Sprintf("cpython-%s+%s-%s-%s-install_only.tar.gz", version, release, architecture, target)
+		return toolRelease{url: base + file, checksum: base + "SHA256SUMS", executable: executable}
 	case "java":
 		if arch == "amd64" {
 			arch = "x64"
@@ -122,6 +162,17 @@ func presetRelease(name, version string) toolRelease {
 			url:        download,
 			checksum:   download + ".sha256",
 			executable: dir + "/bin/" + bin,
+		}
+	case "groovy":
+		bin := "groovy"
+		if osName == "windows" {
+			bin += ".bat"
+		}
+		download := fmt.Sprintf("https://archive.apache.org/dist/groovy/%s/distribution/apache-groovy-binary-%s.zip", version, version)
+		return toolRelease{
+			url:        download,
+			checksum:   download + ".sha256",
+			executable: "groovy-" + version + "/bin/" + bin,
 		}
 	case "task":
 		base := "https://github.com/go-task/task/releases/download/v" + version + "/"
