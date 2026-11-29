@@ -38,6 +38,11 @@ tasks:
     cmds:
       - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
 
+  dev:run:
+    summary: Runs the development application with isolated data
+    cmds:
+      - BUILD_STUDIO_HOME="{{.ROOT_DIR}}/.buildstudio-dev" BUILD_STUDIO_DEV=1 wails3 task run
+
   install:msix:tools:
     summary: Installs tools required for Windows MSIX packaging
     cmds:

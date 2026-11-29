@@ -2,7 +2,9 @@ package desktop
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -54,8 +56,15 @@ func releaseAsset(request updater.CheckRequest, assets []github.ReleaseAsset) in
 	return -1
 }
 
-// ConfigureUpdater connects the Wails updater to this project's GitHub Releases.
+func updatesEnabled() bool {
+	return productionBuild && os.Getenv("BUILD_STUDIO_DEV") != "1"
+}
+
+// ConfigureUpdater connects production builds to the project's GitHub Releases.
 func ConfigureUpdater(app *application.App) error {
+	if !updatesEnabled() {
+		return nil
+	}
 	provider, err := github.New(github.Config{
 		Repository: updateRepository, ChecksumAsset: "SHA256SUMS", AssetMatcher: releaseAsset,
 	})
@@ -74,12 +83,14 @@ func (s *Service) CheckForUpdate(ctx context.Context) (*UpdateInfo, error) {
 		return nil, fmt.Errorf("更新操作正在进行")
 	}
 	defer s.updateMu.Unlock()
+	s.updateDigest = ""
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	release, err := s.app.Updater.Check(ctx)
 	if err != nil || release == nil {
 		return nil, err
 	}
+	s.updateDigest = hex.EncodeToString(release.Verification.Digest)
 	return &UpdateInfo{Version: release.Version, Notes: release.Notes}, nil
 }
 
@@ -101,5 +112,8 @@ func (s *Service) RestartForUpdate(ctx context.Context) error {
 		return fmt.Errorf("更新操作正在进行")
 	}
 	defer s.updateMu.Unlock()
-	return s.core.RestartWhenIdle(func() error { return s.app.Updater.Restart(ctx) })
+	if s.app.Updater.State() != updater.StateReady {
+		return fmt.Errorf("请先下载并校验更新")
+	}
+	return s.core.RestartWhenIdle(func() error { return s.restartStagedUpdate(ctx) })
 }

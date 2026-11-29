@@ -1,4 +1,5 @@
 .task
+/.buildstudio-dev/
 .wails
 bin
 frontend/dist

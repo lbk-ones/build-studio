@@ -10,6 +10,7 @@ export interface DesktopInfo {
     "dataDir": string;
     "tray": boolean;
     "version": string;
+    "updatesEnabled": boolean;
 }
 
 export interface UpdateInfo {

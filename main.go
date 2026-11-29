@@ -4,7 +4,9 @@ import (
 	"build-studio/internal/desktop"
 	"build-studio/internal/studio"
 	"embed"
+	"io"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,13 +23,43 @@ var assets embed.FS
 var icon []byte
 
 func main() {
+	root := os.Getenv("BUILD_STUDIO_HOME")
+	if root == "" {
+		config, err := os.UserConfigDir()
+		if err != nil {
+			log.Fatal(err)
+		}
+		root = filepath.Join(config, "BuildStudio")
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	output := io.Writer(os.Stderr)
+	logFile, err := openAppLog(root)
+	if err != nil {
+		log.Printf("打开应用日志失败: %v", err)
+	} else {
+		defer logFile.Close()
+		output = io.MultiWriter(logFile, os.Stderr)
+		log.SetOutput(output)
+	}
+
 	var window *application.WebviewWindow
 	var core *studio.Studio
 	var quitting atomic.Bool
+	instanceID := "com.buildstudio.desktop"
+	if os.Getenv("BUILD_STUDIO_DEV") == "1" {
+		instanceID = "com.buildstudio.desktop.dev"
+	}
+	// Some Linux desktop environments have no system tray.
+	traySupported := runtime.GOOS != "linux"
 	app := application.New(application.Options{
 		Name:        "Build Studio",
 		Description: "本地构建与发布工作台",
 		Icon:        icon,
+		Logger:      slog.New(slog.NewTextHandler(output, nil)),
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
 		},
@@ -35,7 +67,7 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		SingleInstance: &application.SingleInstanceOptions{
-			UniqueID: "com.buildstudio.desktop",
+			UniqueID: instanceID,
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
 				if window != nil {
 					window.Show()
@@ -52,21 +84,9 @@ func main() {
 			return false
 		},
 	})
-	root := os.Getenv("BUILD_STUDIO_HOME")
-	if root == "" {
-		config, err := os.UserConfigDir()
-		if err != nil {
-			log.Fatal(err)
-		}
-		root = filepath.Join(config, "BuildStudio")
-	}
-	root, err := filepath.Abs(root)
-	if err != nil {
-		log.Fatal(err)
-	}
 	core, err = studio.Open(root, func() { app.Event.Emit("studio:changed") })
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("启动 Build Studio v%s 失败: %v", desktop.Version, err)
 	}
 	defer core.Close()
 	if err := desktop.ConfigureUpdater(app); err != nil {
@@ -90,28 +110,48 @@ func main() {
 		},
 	})
 	window.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-		if !quitting.Load() && core.Busy() {
+		if quitting.Load() {
+			return
+		}
+		if traySupported {
+			event.Cancel()
+			window.Hide()
+		} else if core.Busy() {
 			event.Cancel()
 			appEventClose(window)
 		}
 	})
 
-	// Some Linux desktop environments have no system tray, so keep the close dialog usable without one.
-	traySupported := runtime.GOOS != "linux"
-	if traySupported {
-		menu := app.NewMenu()
-		menu.Add("打开 Build Studio").OnClick(func(*application.Context) { window.Show(); window.Focus() })
-		menu.Add("退出").OnClick(func(*application.Context) { app.Quit() })
-		app.SystemTray.New().SetIcon(icon).SetMenu(menu)
-	}
-	service := desktop.New(core, app, window, traySupported, func() {
+	quit := func() {
 		quitting.Store(true)
 		app.Quit()
-	})
+	}
+	if traySupported {
+		showWindow := func() {
+			window.Show()
+			if window.IsMinimised() {
+				window.UnMinimise()
+			}
+			window.Focus()
+		}
+		menu := app.NewMenu()
+		menu.Add("打开 Build Studio").OnClick(func(*application.Context) { showWindow() })
+		menu.Add("退出").OnClick(func(*application.Context) { quit() })
+		app.SystemTray.New().SetIcon(icon).SetMenu(menu).OnDoubleClick(showWindow)
+	}
+	service := desktop.New(core, app, window, traySupported, quit)
 	app.RegisterService(application.NewService(service))
 	if err := app.Run(); err != nil {
-		log.Print(err)
+		log.Printf("Build Studio 运行失败: %v", err)
 	}
+}
+
+func openAppLog(root string) (*os.File, error) {
+	dir := filepath.Join(root, "logs")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(dir, "app.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 }
 
 func appEventClose(window *application.WebviewWindow) {

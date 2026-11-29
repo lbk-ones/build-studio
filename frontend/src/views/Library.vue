@@ -2,17 +2,13 @@
 import { ref, watch } from 'vue'
 import { Box, ExternalLink, TerminalSquare } from 'lucide-vue-next'
 import { api, errorText, useStudio, type Component } from '../studio'
-import type { UpdateInfo } from '../../bindings/build-studio/internal/desktop/models'
+import { useUpdate } from '../update'
 
 const props = defineProps<{ section: 'components' | 'settings' }>()
 const store = useStudio()
 const components = ref<Component[]>([])
 const problem = ref('')
-const update = ref<UpdateInfo | null>(null)
-const updateStatus = ref('')
-const updateProblem = ref('')
-const updateBusy = ref(false)
-const updateReady = ref(false)
+const update = useUpdate()
 const scriptCommands: Partial<Record<string, { inline: string; file: string }>> = {
   'js-script': { inline: 'node - [参数…]', file: 'node "<脚本绝对路径>" [参数…]' },
   'python-script': { inline: 'python -u - [参数…]', file: 'python -u "<脚本绝对路径>" [参数…]' },
@@ -34,51 +30,6 @@ async function openDataFolder() {
     await api.OpenDataFolder()
   } catch (reason) {
     problem.value = errorText(reason)
-  }
-}
-
-async function checkForUpdate() {
-  updateBusy.value = true
-  updateStatus.value = '正在检查更新…'
-  updateProblem.value = ''
-  update.value = null
-  updateReady.value = false
-  try {
-    update.value = await api.CheckForUpdate()
-    updateStatus.value = update.value ? '可用版本 v' + update.value.version : '没有可用更新'
-  } catch (reason) {
-    updateStatus.value = ''
-    updateProblem.value = errorText(reason)
-  } finally {
-    updateBusy.value = false
-  }
-}
-
-async function downloadUpdate() {
-  updateBusy.value = true
-  updateStatus.value = '正在下载并校验更新…'
-  updateProblem.value = ''
-  try {
-    await api.DownloadUpdate()
-    updateReady.value = true
-    updateStatus.value = '更新已就绪，重启后生效'
-  } catch (reason) {
-    update.value = null
-    updateStatus.value = ''
-    updateProblem.value = errorText(reason)
-  } finally {
-    updateBusy.value = false
-  }
-}
-
-async function restartForUpdate() {
-  updateBusy.value = true
-  updateProblem.value = ''
-  try {
-    await api.RestartForUpdate()
-  } catch (reason) {
-    updateProblem.value = errorText(reason)
-    updateBusy.value = false
   }
 }
 
@@ -111,21 +62,14 @@ async function restartForUpdate() {
           <div>
             <strong>应用版本</strong>
             <span>{{ store.info?.version ? 'Build Studio v' + store.info.version : '—' }}</span>
-            <small v-if="updateStatus" role="status">{{ updateStatus }}</small>
+            <small v-if="update.status" role="status">{{ update.status }}</small>
           </div>
-          <div class="row-actions">
-            <el-button v-if="updateReady" type="primary" :loading="updateBusy" @click="restartForUpdate">重启并更新</el-button>
-            <template v-else>
-              <el-button :disabled="updateBusy" @click="checkForUpdate">检查更新</el-button>
-              <el-button v-if="update" type="primary" :loading="updateBusy" @click="downloadUpdate">下载更新</el-button>
-            </template>
+          <div v-if="store.info?.updatesEnabled" class="row-actions">
+            <el-button :disabled="update.busy" @click="update.check()">检查更新</el-button>
+            <el-button v-if="update.release" :disabled="update.busy" type="primary" @click="update.dialogOpen = true">查看更新</el-button>
           </div>
         </div>
-        <div v-if="updateProblem" class="settings-row"><div class="inline-error" role="alert">{{ updateProblem }}</div></div>
-        <div v-if="update?.notes" class="settings-row"><details>
-          <summary>v{{ update.version }} 更新说明</summary>
-          <p class="update-notes">{{ update.notes }}</p>
-        </details></div>
+        <div v-if="update.problem && !update.dialogOpen" class="settings-row"><div class="inline-error" role="alert">{{ update.problem }}</div></div>
         <div class="settings-row"><strong>构建并发</strong><span>全局 2 · 每个工作目录 1</span></div>
         <div class="settings-row"><strong>单次构建超时</strong><span>60 分钟</span></div>
       </section>
@@ -135,5 +79,4 @@ async function restartForUpdate() {
 
 <style scoped>
 .settings-row > .row-actions { display: flex; }
-.update-notes { max-height: 230px; overflow: auto; margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

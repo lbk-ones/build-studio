@@ -278,7 +278,7 @@ export function Projects(): $CancellablePromise<studio$0.Project[] | null> {
 
 /**
  * Quit 根据前端提交的 action 处理关窗操作。tray 在启用托盘时隐藏窗口，后台任务继续运行。
- * exit 调用启动入口传入的退出函数。托盘不可用或操作值未知时返回错误。
+ * exit 在可用时隐藏到托盘，否则调用启动入口传入的退出函数。
  */
 export function Quit(action: string): $CancellablePromise<void> {
     return $Call.ByID(3076610595, action);

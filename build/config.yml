@@ -43,6 +43,6 @@ dev_mode:
       #   http: "http://localhost:5173/"
       #   timeout: "60s"
       #   interval: "200ms"
-    - cmd: wails3 task run
+    - cmd: wails3 task dev:run
       type: primary
       exit_policy: shutdown

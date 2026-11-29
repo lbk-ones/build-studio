@@ -6,11 +6,14 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { Activity, Box, Braces, CheckCircle2, ChevronRight, CircleAlert, Cpu, FolderGit2, GitFork, KeyRound,
   LayoutDashboard, Minus, Package, Settings, Square, Copy, X } from 'lucide-vue-next'
 import { api, errorText, useStudio } from './studio'
+import { useUpdate } from './update'
 import ImportDialog from './components/ImportDialog.vue'
 import RunDialog from './components/RunDialog.vue'
 import Modal from './components/Modal.vue'
+import UpdateDialog from './components/UpdateDialog.vue'
 
 const store = useStudio()
+const update = useUpdate()
 const route = useRoute()
 const closeRequest = ref(false)
 const maximised = ref(false)
@@ -55,7 +58,10 @@ onMounted(() => {
     refreshTimer = setTimeout(() => { void store.refresh() }, 150)
   }))
   off.push(Events.On('studio:close-request', () => { closeRequest.value = true }))
-  void api.Info().then(info => { store.info = info }).catch(error => { store.error = errorText(error) })
+  void api.Info().then(info => {
+    store.info = info
+    if (info.updatesEnabled && update.stage === 'idle') void update.check(false)
+  }).catch(error => { store.error = errorText(error) })
   void store.refresh()
 })
 onUnmounted(() => {
@@ -90,7 +96,7 @@ async function quit(action: string) {
           <el-button text :title="maximised ? '还原' : '最大化'" :aria-label="maximised ? '还原' : '最大化'" @click="toggleMaximise">
             <Copy v-if="maximised" :size="13" /><Square v-else :size="12" />
           </el-button>
-          <el-button text class="window-close" title="关闭窗口" aria-label="关闭窗口" @click="Window.Close()"><X :size="16" /></el-button>
+          <el-button text class="window-close" :title="store.info?.tray ? '隐藏到托盘' : '关闭窗口'" :aria-label="store.info?.tray ? '隐藏到托盘' : '关闭窗口'" @click="Window.Close()"><X :size="16" /></el-button>
         </div>
       </header>
 
@@ -126,12 +132,14 @@ async function quit(action: string) {
     <Transition><div v-if="store.notice" class="toast" role="status"><CheckCircle2 :size="18" />{{ store.notice }}</div></Transition>
     <ImportDialog v-if="store.importOpen" />
     <RunDialog v-if="store.runRequest" />
+    <UpdateDialog />
     <Modal v-if="closeRequest" title="仍有任务在运行" @close="closeRequest = false">
-      <p class="muted">退出 Build Studio 会取消未完成的构建和工具安装。已有日志和已安装的版本会保留。</p>
+      <p v-if="store.info?.tray" class="muted">隐藏到托盘后，构建和工具安装会继续运行。</p>
+      <p v-else class="muted">退出 Build Studio 会取消未完成的构建和工具安装。已有日志和已安装的版本会保留。</p>
       <div class="dialog-actions">
         <el-button @click="closeRequest = false">返回</el-button>
-        <el-button v-if="store.info?.tray" @click="quit('tray')">在托盘继续</el-button>
-        <el-button type="danger" plain @click="quit('exit')">取消任务并退出</el-button>
+        <el-button v-if="store.info?.tray" type="primary" @click="quit('tray')">隐藏到托盘</el-button>
+        <el-button v-else type="danger" plain @click="quit('exit')">取消任务并退出</el-button>
       </div>
     </Modal>
   </el-config-provider>

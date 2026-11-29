@@ -14,21 +14,23 @@ import (
 // DesktopInfo 是前端读取的桌面运行信息，包含平台、实际数据目录、托盘能力和应用版本。
 // 字段通过 JSON 传给界面，平台值使用 Go 的操作系统标识。
 type DesktopInfo struct {
-	Platform string `json:"platform"`
-	DataDir  string `json:"dataDir"`
-	Tray     bool   `json:"tray"`
-	Version  string `json:"version"`
+	Platform       string `json:"platform"`
+	DataDir        string `json:"dataDir"`
+	Tray           bool   `json:"tray"`
+	Version        string `json:"version"`
+	UpdatesEnabled bool   `json:"updatesEnabled"`
 }
 
 // Service 是注册到 Wails 的桌面服务。项目、流水线和执行请求交由 Studio 处理，
 // 窗口、原生对话框和系统文件管理器由 Wails 提供。
 type Service struct {
-	core     *studio.Studio
-	app      *application.App
-	window   *application.WebviewWindow
-	tray     bool
-	quit     func()
-	updateMu sync.Mutex
+	core         *studio.Studio
+	app          *application.App
+	window       *application.WebviewWindow
+	tray         bool
+	quit         func()
+	updateMu     sync.Mutex
+	updateDigest string
 }
 
 // New 创建待注册的桌面服务，绑定构建引擎、Wails 应用和主窗口。
@@ -46,10 +48,11 @@ func New(core *studio.Studio, app *application.App, window *application.WebviewW
 // Info 返回当前平台、构建引擎使用的数据目录、系统托盘开关和应用版本。
 func (s *Service) Info() DesktopInfo {
 	return DesktopInfo{
-		Platform: runtime.GOOS,
-		DataDir:  s.core.Root(),
-		Tray:     s.tray,
-		Version:  Version,
+		Platform:       runtime.GOOS,
+		DataDir:        s.core.Root(),
+		Tray:           s.tray,
+		Version:        Version,
+		UpdatesEnabled: updatesEnabled(),
 	}
 }
 
@@ -61,7 +64,7 @@ func (s *Service) PickFolder() (string, error) {
 }
 
 // Quit 根据前端提交的 action 处理关窗操作。tray 在启用托盘时隐藏窗口，后台任务继续运行。
-// exit 调用启动入口传入的退出函数。托盘不可用或操作值未知时返回错误。
+// exit 在可用时隐藏到托盘，否则调用启动入口传入的退出函数。
 func (s *Service) Quit(action string) error {
 	switch action {
 	case "tray":
@@ -70,7 +73,11 @@ func (s *Service) Quit(action string) error {
 		}
 		s.window.Hide()
 	case "exit":
-		s.quit()
+		if s.tray {
+			s.window.Hide()
+		} else {
+			s.quit()
+		}
 	default:
 		return fmt.Errorf("未知窗口操作")
 	}

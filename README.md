@@ -8,17 +8,23 @@ Build Studio 是基于 Wails 3 的本地桌面构建工作台。当前版本提�
 
 ```sh
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
-wails3 dev
+wails3 task dev
 wails3 build VERSION=0.1.0
 ```
 
 Windows 构建产物位于 `bin/buildstudio.exe`。在各自的系统上构建运行，可验证 macOS 原生窗口按钮和 Windows/Linux 自绘窗口按钮。
 
+`wails3 dev` 和 `wails3 task dev` 都会使用仓库下的 `.buildstudio-dev` 保存开发数据库和日志。开发版有独立的单实例标识，可以和发布版同时运行。直接从 GoLand 启动时，可以在运行配置里把 `BUILD_STUDIO_HOME` 设为同一个绝对路径，并设定 `BUILD_STUDIO_DEV=1`。
+
 ### 发布与更新
 
 GitHub Actions 构建 Windows x64、Linux x64 和 macOS Universal。推送 `vX.Y.Z` 标签后，三端构建全部成功才会创建 GitHub Release，并附上三个便携包和 `SHA256SUMS`。手动运行工作流时可以填写版本号，从 Actions 下载构建产物。
 
-「设置 → 应用版本」显示构建时写入的版本号。点击「检查更新」，可从本项目的 GitHub Releases 下载对应平台的版本。下载通过 SHA-256 校验后可选择重启安装，安装目录需要当前用户可写。新版沿用现有工作区数据。macOS 发布包使用 ad-hoc 签名。
+发布版启动后会检查 GitHub Releases，发现新版时弹出提示。点击「确定」后下载对应平台的更新包，SHA-256 校验通过后自动重启安装。点击「取消」可以继续使用当前版本，也可在「设置 → 应用版本」手动检查或查看更新。若仍有构建或工具安装在运行，可在任务完成后重试安装。开发模式关闭更新功能。
+
+安装目录需要当前用户可写。新版沿用现有工作区数据。macOS 发布包使用 ad-hoc 签名。
+
+Windows 版由独立的 PowerShell 脚本等待应用退出，再替换当前正在运行的 `.exe` 并从原路径启动，已有快捷方式可以继续使用。若替换失败或 Windows 无法创建新版进程，脚本会尝试恢复并重新打开旧版。新版进程一旦启动，数据库可能已迁移，脚本会保留已安装的新版，并在启动失败时显示错误。其他目录里的旧版副本应手动更新。
 
 ## 构建项目
 
@@ -27,6 +33,8 @@ GitHub Actions 构建 Windows x64、Linux x64 和 macOS Universal。推送 `vX.Y
 3. 到执行中心查看状态与日志。包含归档步骤的构建可以在制品管理中查看文件并复制 SHA-256。
 
 项目、流水线版本、执行快照和制品索引通过 GoFrame ORM 写入 SQLite。升级时沿用原有数据文件。设置页显示当前路径，也可以用 `BUILD_STUDIO_HOME` 指定独立数据目录。制品管理支持单项或全部删除归档文件，项目源码和历史执行记录会保留。
+
+应用自身的日志保存在数据目录下的 `logs/app.log`，包括数据库打开失败、更新器初始化失败和桌面框架日志。可以从「设置 → 本地数据 → 打开目录」找到它。
 
 ## 工具链版本
 
