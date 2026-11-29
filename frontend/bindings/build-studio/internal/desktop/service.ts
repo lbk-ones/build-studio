@@ -113,6 +113,13 @@ export function DeleteCredential(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * DeleteGlobalVariable 删除指定的自定义变量。
+ */
+export function DeleteGlobalVariable(id: string): $CancellablePromise<void> {
+    return $Call.ByID(78212460, id);
+}
+
+/**
  * DeletePipeline 按 ID 删除自定义流水线。若它仍是项目的构建流水线或执行工作流，核心服务会返回错误。
  */
 export function DeletePipeline(id: string): $CancellablePromise<void> {
@@ -153,6 +160,13 @@ export function Executions(): $CancellablePromise<studio$0.Execution[] | null> {
  */
 export function ExportLog(id: string): $CancellablePromise<void> {
     return $Call.ByID(2141376504, id);
+}
+
+/**
+ * GlobalVariables 返回工作区保存的自定义变量及其原始值。
+ */
+export function GlobalVariables(): $CancellablePromise<studio$0.GlobalVariable[] | null> {
+    return $Call.ByID(1246281292);
 }
 
 /**
@@ -257,6 +271,13 @@ export function ReadLog(id: string, offset: number): $CancellablePromise<studio$
  */
 export function SaveCredential(request: studio$0.CredentialRequest): $CancellablePromise<studio$0.Credential> {
     return $Call.ByID(656528884, request);
+}
+
+/**
+ * SaveGlobalVariable 新建或更新供流水线预览使用的自定义变量。
+ */
+export function SaveGlobalVariable(variable: studio$0.GlobalVariable): $CancellablePromise<studio$0.GlobalVariable> {
+    return $Call.ByID(771556558, variable);
 }
 
 /**

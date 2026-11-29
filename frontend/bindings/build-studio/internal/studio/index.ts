@@ -9,6 +9,7 @@ export type {
     CredentialRequest,
     Day,
     Execution,
+    GlobalVariable,
     ImportRequest,
     LogPage,
     Overview,

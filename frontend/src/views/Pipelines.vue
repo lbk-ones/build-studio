@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref, shallowRef, toRaw } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { FormInstance } from 'element-plus'
-import { ArrowDown, ArrowUp, Bell, Container, Copy, GripVertical, Plus, Search, Tags, Trash2, Upload } from 'lucide-vue-next'
+import { Archive, ArrowDown, ArrowUp, Bell, Container, Copy, FileTerminal, GripVertical, Plus, Search, Server, Tags, Terminal, Trash2, Upload } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import DeliveryFields from '../components/DeliveryFields.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
@@ -33,12 +33,26 @@ let nextOutlineKey = 0
 const removal = ref<Pipeline>()
 const params = ref('')
 const busy = ref(false)
-const problem = ref('')
+const pageProblem = ref('')
+const editorProblem = ref('')
+const removalProblem = ref('')
 const tools = ref<Tool[]>([])
 const toolsLoading = ref(false)
 const toolsProblem = ref('')
 const credentials = ref<Credential[]>([])
 const components = ref<Component[]>([])
+const shortcutIcons = { ssh: Server, 'shell-script': FileTerminal, process: Terminal, archive: Archive }
+const stepShortcuts = computed(() => Object.entries(shortcutIcons).flatMap(([id, icon]) => {
+  const component = components.value.find(item => item.id === id)
+  return component ? [{ component, icon }] : []
+}))
+const shortcutStageIndex = computed(() => {
+  const index = draft.value?.stages.findIndex(stage =>
+    stage === activeSection.value || stage.steps.some(step => step === activeSection.value)) ?? -1
+  return Math.max(0, index)
+})
+const shortcutStageName = computed(() =>
+  draft.value?.stages[shortcutStageIndex.value]?.name.trim() || `阶段 ${shortcutStageIndex.value + 1}`)
 const toolsByName = computed(() => new Map(tools.value.map(tool => [tool.name, tool])))
 const visiblePipelines = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -60,8 +74,17 @@ function stageSummary(stages: Pipeline['stages']) {
   return (stages ?? []).map(stage => [stage.name, ...(stage.steps ?? []).map(step => '  ' + step.name)].join('\n')).join('\n')
 }
 
-function emptyStep(): StepDraft {
-  return { name: '', component: 'process', command: '', selectedTool: '', argsText: '', pattern: '', timeout: 0, always: false }
+function nextOutlineName(label: string, siblings: OutlineEntry[] = []) {
+  const names = new Set(siblings.map(entry => entry.name.trim()))
+  let number = 1
+  while (names.has(`${label} ${number}`)) number++
+  return `${label} ${number}`
+}
+
+const firstStepName = nextOutlineName('步骤')
+
+function emptyStep(name = firstStepName): StepDraft {
+  return { name, component: 'process', command: '', selectedTool: '', argsText: '', pattern: '', timeout: 0, always: false }
 }
 
 function chooseComponent(step: StepDraft, component: string) {
@@ -88,7 +111,7 @@ function stageDraft({ steps, ...stage }: Stage): StageDraft {
 
 function addNotification() {
   if (!draft.value) return
-  const step = { ...emptyStep(), name: '桌面通知', component: 'notify', settings: {
+  const step = { ...emptyStep('桌面通知'), component: 'notify', settings: {
     channel: 'desktop',
     title: '构建成功',
     message: '${project.name} -${project.tag} 构建成功',
@@ -112,7 +135,8 @@ function addDeployment(template?: Pipeline) {
   }
   const stages = draft.value.stages
   const original = stages[0]?.steps[0]
-  if (stages.length === 1 && stages[0].steps.length === 1 && original?.component === 'process' && !original.name && !original.command && !original.argsText) {
+  if (stages.length === 1 && stages[0].steps.length === 1 && original?.component === 'process' &&
+      (!original.name || original.name === firstStepName) && !original.command && !original.argsText) {
     stages.pop()
   }
   const start = stages.length
@@ -124,14 +148,15 @@ async function load() {
   try {
     tags.value = await api.PipelineTags() ?? []
     items.value = await api.Pipelines() ?? []
+    pageProblem.value = ''
   } catch (reason) {
-    problem.value = errorText(reason)
+    pageProblem.value = errorText(reason)
   }
 }
 onMounted(async () => {
   await load()
   const { project, template } = route.query
-  if (problem.value || typeof project !== 'string' || typeof template !== 'string') return
+  if (pageProblem.value || typeof project !== 'string' || typeof template !== 'string') return
   try {
     const source = (await api.Projects())?.find(item => item.id === project)
     const base = items.value.find(item => item.builtin && item.id === template)
@@ -145,7 +170,7 @@ onMounted(async () => {
       draft.value.name = source.name.slice(0, read).trimEnd() + suffix
     }
   } catch (reason) {
-    problem.value = errorText(reason)
+    pageProblem.value = errorText(reason)
   }
 })
 
@@ -182,7 +207,7 @@ function updateScriptSetting(step: StepDraft, key: 'source' | 'file' | 'script',
 }
 
 function edit(p?: Pipeline, copy = false) {
-  problem.value = ''
+  editorProblem.value = ''
   activeSection.value = undefined
   endOutlineDrag()
   draft.value = p ? {
@@ -202,6 +227,7 @@ function edit(p?: Pipeline, copy = false) {
 }
 
 function closeEditor() {
+  editorProblem.value = ''
   draft.value = undefined
   if (projectSource.value) {
     projectSource.value = undefined
@@ -226,13 +252,23 @@ async function showSection(section?: StageDraft | StepDraft, stageIndex?: number
 function addStage(index = draft.value?.stages.length ?? 0) {
   if (!draft.value) return
   const { stages } = draft.value
-  stages.splice(index, 0, { name: '', steps: [emptyStep()] })
+  stages.splice(index, 0, { name: nextOutlineName('阶段', stages), steps: [emptyStep()] })
   void showSection(stages[index], index)
 }
 
-function addStep(stage: StageDraft, stageIndex: number, index = stage.steps.length) {
-  stage.steps.splice(index, 0, emptyStep())
+function addStep(stage: StageDraft, stageIndex: number, index = stage.steps.length, component?: Component) {
+  const step = emptyStep(nextOutlineName(component?.name ?? '步骤', stage.steps))
+  if (component) chooseComponent(step, component.id)
+  stage.steps.splice(index, 0, step)
   void showSection(stage.steps[index], stageIndex, index)
+}
+
+function addQuickStep(component: Component) {
+  if (!draft.value || busy.value) return
+  const { stages } = draft.value
+  const index = shortcutStageIndex.value
+  if (!stages.length) stages.push({ name: nextOutlineName('阶段'), steps: [] })
+  addStep(stages[index], index, undefined, component)
 }
 
 function removeStage(stageIndex: number) {
@@ -321,7 +357,7 @@ function outlineDropClass(entry: OutlineEntry) {
 
 async function save() {
   if (!draft.value || busy.value) return
-  problem.value = ''
+  editorProblem.value = ''
   busy.value = true
   try {
     if (!await form.value?.validate().catch(() => false)) return
@@ -341,26 +377,31 @@ async function save() {
       return
     }
     await api.SavePipeline(pipeline)
-    draft.value = undefined
+    closeEditor()
     await load()
     store.tell('已保存流水线版本')
   } catch (reason) {
-    problem.value = errorText(reason)
+    editorProblem.value = errorText(reason)
   } finally {
     busy.value = false
   }
 }
 
+function closeRemoval() {
+  removalProblem.value = ''
+  removal.value = undefined
+}
+
 async function remove() {
   if (!removal.value) return
-  problem.value = ''
+  removalProblem.value = ''
   busy.value = true
   try {
     await api.DeletePipeline(removal.value.id)
-    removal.value = undefined
+    closeRemoval()
     await load()
   } catch (reason) {
-    problem.value = errorText(reason)
+    removalProblem.value = errorText(reason)
   } finally {
     busy.value = false
   }
@@ -382,7 +423,7 @@ async function remove() {
         <el-button type="primary" @click="edit()"><Plus :size="18" />新建流水线</el-button>
       </div>
     </header>
-    <div v-if="problem && !draft && !removal" class="inline-error" role="alert">{{ problem }}</div>
+    <div v-if="pageProblem && !draft && !removal" class="inline-error" role="alert">{{ pageProblem }}</div>
     <section class="collection"><h2>自定义流水线</h2>
       <div v-if="!custom.length" class="card empty-state compact">{{ tagFilter || search.trim() ? '没有匹配的自定义流水线' : '暂无自定义流水线' }}</div>
       <div v-else class="library-grid"><article v-for="p in custom" :key="p.id" class="card library-card">
@@ -390,7 +431,7 @@ async function remove() {
         <div class="row-actions"><PipelineTagBadge :tag="tagsByID.get(p.tagId ?? defaultTagID)" /><el-tag size="small">v{{ p.version }}</el-tag></div>
         <p :title="p.description">{{ p.description }}</p>
         <div class="stage-chips" :title="stageSummary(p.stages)"><el-tag v-for="(stage, i) in p.stages" :key="i" size="small">{{ stage.name }}</el-tag></div>
-        <div class="row-actions"><el-button @click="edit(p)">编辑</el-button><el-button class="icon-button" text title="复制流水线" aria-label="复制流水线" @click="edit(p, true)"><Copy :size="16" /></el-button><el-button class="icon-button destructive" type="danger" text title="删除流水线" aria-label="删除流水线" @click="removal = p; problem = ''"><Trash2 :size="16" /></el-button></div>
+        <div class="row-actions"><el-button @click="edit(p)">编辑</el-button><el-button class="icon-button" text title="复制流水线" aria-label="复制流水线" @click="edit(p, true)"><Copy :size="16" /></el-button><el-button class="icon-button destructive" type="danger" text title="删除流水线" aria-label="删除流水线" @click="removal = p"><Trash2 :size="16" /></el-button></div>
       </article></div>
     </section>
     <section class="collection"><h2>内置模板</h2>
@@ -545,7 +586,14 @@ async function remove() {
       <el-button @click="addStage()"><Plus :size="16" />添加阶段</el-button>
     </el-form>
     <template #footer>
-      <div v-if="problem" class="inline-error pipeline-error" role="alert">{{ problem }}</div>
+      <div v-if="editorProblem" class="inline-error pipeline-error" role="alert">{{ editorProblem }}</div>
+      <div v-if="stepShortcuts.length" class="row-actions pipeline-step-shortcuts" role="group" aria-label="快捷添加步骤">
+        <span class="muted truncate" :title="shortcutStageName">添加到「{{ shortcutStageName }}」</span>
+        <el-button v-for="{ component, icon } in stepShortcuts" :key="component.id" :disabled="busy"
+          :title="component.description" @click="addQuickStep(component)">
+          <component :is="icon" :size="16" />{{ component.name }}
+        </el-button>
+      </div>
       <div class="pipeline-footer">
         <div class="row-actions">
           <el-button :disabled="busy || !fileDeployment" :title="fileDeployment?.description" @click="addDeployment(fileDeployment)"><Upload :size="16" />文件部署</el-button>
@@ -556,10 +604,12 @@ async function remove() {
       </div>
     </template>
   </Modal>
-  <Modal v-if="removal" title="删除流水线" :busy="busy" @close="removal = undefined"><p class="muted">删除「{{ removal.name }}」及其版本。历史执行快照会继续保留。</p><div v-if="problem" class="inline-error">{{ problem }}</div><div class="dialog-actions"><el-button @click="removal = undefined" :disabled="busy">取消</el-button><el-button type="danger" plain :disabled="busy" @click="remove">删除</el-button></div></Modal>
+  <Modal v-if="removal" title="删除流水线" :busy="busy" @close="closeRemoval"><p class="muted">删除「{{ removal.name }}」及其版本。历史执行快照会继续保留。</p><div v-if="removalProblem" class="inline-error" role="alert">{{ removalProblem }}</div><div class="dialog-actions"><el-button @click="closeRemoval" :disabled="busy">取消</el-button><el-button type="danger" plain :disabled="busy" @click="remove">删除</el-button></div></Modal>
 </template>
 
 <style scoped>
+.pipeline-step-shortcuts { flex-wrap: wrap; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+.pipeline-step-shortcuts > span { max-width: 220px; font-size: 12px; }
 .pipelines-page { padding-top: 20px; gap: 14px; }
 .pipelines-page .page-heading { flex-wrap: wrap; }
 .pipelines-page .page-heading .row-actions { flex-wrap: wrap; }

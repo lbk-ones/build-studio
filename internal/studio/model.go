@@ -143,6 +143,14 @@ type PipelineTag struct {
 	Code string `json:"code"`
 }
 
+// GlobalVariable 是可在任意流水线中以 ${vars.<name>} 引用的变量。
+type GlobalVariable struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	ValueType string `json:"valueType"`
+}
+
 // Tool 汇总一种工具的目录信息、当前解析结果及版本配置。
 type Tool struct {
 	// Name 是解析命令及保存工具配置时使用的标识，例如 go 或 java。

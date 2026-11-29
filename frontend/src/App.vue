@@ -21,7 +21,7 @@ const groups = [
     { path: '/', name: '工作台', icon: LayoutDashboard },
     { path: '/projects', name: '项目管理', icon: FolderGit2 },
     { path: '/pipelines', name: '流水线', icon: GitFork },
-    { path: '/parameters', name: '全局参数', icon: Braces },
+    { path: '/parameters', name: '参数和变量', icon: Braces },
     { path: '/components', name: '组件库', icon: Box },
     { path: '/tools', name: '工具链', icon: Cpu },
     { path: '/credentials', name: '凭证管理', icon: KeyRound },

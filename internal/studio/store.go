@@ -75,6 +75,12 @@ CREATE TABLE IF NOT EXISTS pipeline_tag (
 	name TEXT NOT NULL,
 	code TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS global_variable (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL UNIQUE,
+	value TEXT NOT NULL,
+	value_type TEXT NOT NULL DEFAULT 'text'
+);
 `
 
 func openStore(root string) (gdb.DB, error) {
@@ -106,7 +112,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 5 {
+	if version.Int() > 6 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -141,12 +147,23 @@ func openStore(root string) (gdb.DB, error) {
 				return err
 			}
 		}
+		if version.Int() < 6 {
+			column, err := tx.GetValue("SELECT name FROM pragma_table_info('global_variable') WHERE name = 'value_type'")
+			if err != nil {
+				return err
+			}
+			if column.IsNil() {
+				if _, err := tx.Exec("ALTER TABLE global_variable ADD COLUMN value_type TEXT NOT NULL DEFAULT 'text'"); err != nil {
+					return err
+				}
+			}
+		}
 		_, err := tx.Exec(`
 			CREATE TABLE IF NOT EXISTS project_pipeline (
 				pipeline_id TEXT PRIMARY KEY REFERENCES pipeline(id) ON DELETE CASCADE,
 				project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE
 			);
-			PRAGMA user_version = 5;
+			PRAGMA user_version = 6;
 		`)
 		return err
 	})

@@ -287,6 +287,13 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	for key, value := range plan.Params {
 		values["params."+key] = value
 	}
+	variables, err := s.GlobalVariables(ctx)
+	if err != nil {
+		return plan, fmt.Errorf("读取全局变量 · %w", err)
+	}
+	for _, variable := range variables {
+		values["vars."+variable.Name] = variable.Value
+	}
 	globalTools, versions, err := s.toolConfiguration()
 	if err != nil {
 		return plan, err

@@ -250,6 +250,16 @@ export interface Execution {
 }
 
 /**
+ * GlobalVariable 是可在任意流水线中以 ${vars.<name>} 引用的变量。
+ */
+export interface GlobalVariable {
+    "id": string;
+    "name": string;
+    "value": string;
+    "valueType": string;
+}
+
+/**
  * ImportRequest 提供添加本地项目或克隆远程 Git 仓库所需的输入。
  */
 export interface ImportRequest {
