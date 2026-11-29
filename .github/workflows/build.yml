@@ -1,0 +1,140 @@
+name: Build and release
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version for manual builds (X.Y.Z)
+        default: '0.1.0'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-amd64
+            runner: windows-2025
+            asset: buildstudio-windows-amd64.exe
+          - platform: linux-amd64
+            runner: ubuntu-24.04
+            asset: buildstudio-linux-amd64.tar.gz
+          - platform: darwin-universal
+            runner: macos-15
+            asset: buildstudio-darwin-universal.zip
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Resolve build version
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${MANUAL_VERSION:-0.1.0}"
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a version in X.Y.Z format or a tag in vX.Y.Z format" >&2
+            exit 1
+          fi
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+      - name: Prepare frontend embed directory
+        run: |
+          mkdir -p frontend/dist
+          touch frontend/dist/.keep
+      - name: Set Windows executable metadata
+        if: runner.os == 'Windows'
+        run: |
+          node <<'JS'
+          const fs = require('node:fs')
+          const file = 'build/windows/info.json'
+          const info = JSON.parse(fs.readFileSync(file, 'utf8'))
+          const version = process.env.APP_VERSION
+          info.fixed.file_version = info.fixed.product_version = version
+          for (const locale of Object.values(info.info)) {
+            locale.FileVersion = locale.ProductVersion = version
+          }
+          fs.writeFileSync(file, JSON.stringify(info, null, 2))
+          JS
+      - name: Build and package
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          mkdir -p dist-release
+          case "$PLATFORM" in
+            windows-amd64)
+              wails3 task build ARCH=amd64 VERSION="$APP_VERSION"
+              cp bin/buildstudio.exe "dist-release/$ASSET"
+              ;;
+            linux-amd64)
+              wails3 task build ARCH=amd64 VERSION="$APP_VERSION"
+              tar -czf "dist-release/$ASSET" -C bin buildstudio
+              ;;
+            darwin-universal)
+              wails3 task darwin:package:universal VERSION="$APP_VERSION"
+              ditto -c -k --norsrc --keepParent bin/buildstudio.app "dist-release/$ASSET"
+              ;;
+          esac
+      - name: Run Go tests
+        if: runner.os == 'Linux'
+        run: go test ./...
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buildstudio-${{ matrix.platform }}
+          path: dist-release/${{ matrix.asset }}
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: buildstudio-*
+          merge-multiple: true
+          path: dist-release
+      - name: Generate checksums and publish GitHub Release
+        working-directory: dist-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum buildstudio-windows-amd64.exe buildstudio-linux-amd64.tar.gz buildstudio-darwin-universal.zip > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Build Studio $GITHUB_REF_NAME" --generate-notes \
+            buildstudio-windows-amd64.exe buildstudio-linux-amd64.tar.gz buildstudio-darwin-universal.zip SHA256SUMS

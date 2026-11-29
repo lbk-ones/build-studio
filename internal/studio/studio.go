@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"path/filepath"
 	"sync"
@@ -23,6 +24,7 @@ type Studio struct {
 	active          map[string]bool
 	toolInstalls    map[string]context.CancelFunc
 	closed          bool
+	restarting      bool
 	wg              sync.WaitGroup
 }
 
@@ -77,6 +79,24 @@ func (s *Studio) Busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.jobs) > 0 || len(s.toolInstalls) > 0
+}
+
+// RestartWhenIdle reserves the idle engine until the updater hands off to the new process.
+func (s *Studio) RestartWhenIdle(restart func() error) error {
+	s.mu.Lock()
+	if s.closed || s.restarting || len(s.jobs) != 0 || len(s.toolInstalls) != 0 {
+		s.mu.Unlock()
+		return fmt.Errorf("请等待构建和工具安装完成后再重启更新")
+	}
+	s.restarting = true
+	s.mu.Unlock()
+	if err := restart(); err != nil {
+		s.mu.Lock()
+		s.restarting = false
+		s.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func (s *Studio) Root() string { return s.root }

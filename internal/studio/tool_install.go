@@ -49,7 +49,7 @@ func (s *Studio) InstallToolVersions(ctx context.Context, name string, requested
 		}
 	}
 	s.mu.Lock()
-	if s.closed || s.toolInstalls[name] != nil {
+	if s.closed || s.restarting || s.toolInstalls[name] != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("%s 无法开始安装，应用正在退出或该工具正在安装", item.Label)
 	}

@@ -9,10 +9,16 @@ Build Studio 是基于 Wails 3 的本地桌面构建工作台。当前版本提�
 ```sh
 go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
 wails3 dev
-wails3 build
+wails3 build VERSION=0.1.0
 ```
 
 Windows 构建产物位于 `bin/buildstudio.exe`。在各自的系统上构建运行，可验证 macOS 原生窗口按钮和 Windows/Linux 自绘窗口按钮。
+
+### 发布与更新
+
+GitHub Actions 构建 Windows x64、Linux x64 和 macOS Universal。推送 `vX.Y.Z` 标签后，三端构建全部成功才会创建 GitHub Release，并附上三个便携包和 `SHA256SUMS`。手动运行工作流时可以填写版本号，从 Actions 下载构建产物。
+
+「设置 → 应用版本」显示构建时写入的版本号。点击「检查更新」，可从本项目的 GitHub Releases 下载对应平台的版本。下载通过 SHA-256 校验后可选择重启安装，安装目录需要当前用户可写。新版沿用现有工作区数据。macOS 发布包使用 ad-hoc 签名。
 
 ## 构建项目
 

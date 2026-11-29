@@ -69,6 +69,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer core.Close()
+	if err := desktop.ConfigureUpdater(app); err != nil {
+		log.Printf("初始化更新器: %v", err)
+	}
 	core.SetDesktopNotifier(func(title, message string) {
 		go app.Dialog.Info().SetTitle(title).SetMessage(message).Show()
 	})

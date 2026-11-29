@@ -62,6 +62,10 @@ export function CancelToolInstall(name: string): $CancellablePromise<void> {
     return $Call.ByID(3308461395, name);
 }
 
+export function CheckForUpdate(): $CancellablePromise<$models.UpdateInfo | null> {
+    return $Call.ByID(2381466274);
+}
+
 /**
  * CheckTool 解析工具当前使用的可执行文件并运行版本检测命令，返回路径和检测到的版本信息。
  */
@@ -138,6 +142,10 @@ export function DeletePipelineTag(id: string): $CancellablePromise<void> {
  */
 export function DeleteProject(id: string): $CancellablePromise<void> {
     return $Call.ByID(2357370252, id);
+}
+
+export function DownloadUpdate(): $CancellablePromise<void> {
+    return $Call.ByID(2444527565);
 }
 
 /**
@@ -267,6 +275,10 @@ export function Quit(action: string): $CancellablePromise<void> {
  */
 export function ReadLog(id: string, offset: number): $CancellablePromise<studio$0.LogPage> {
     return $Call.ByID(3769100010, id, offset);
+}
+
+export function RestartForUpdate(): $CancellablePromise<void> {
+    return $Call.ByID(3704155811);
 }
 
 export function RestorePipelineVersion(pipelineID: string, version: number, currentVersion: number): $CancellablePromise<studio$0.Pipeline> {

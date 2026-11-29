@@ -11,3 +11,8 @@ export interface DesktopInfo {
     "tray": boolean;
     "version": string;
 }
+
+export interface UpdateInfo {
+    "version": string;
+    "notes": string;
+}

@@ -7,5 +7,6 @@ export {
 };
 
 export type {
-    DesktopInfo
+    DesktopInfo,
+    UpdateInfo
 } from "./models.js";

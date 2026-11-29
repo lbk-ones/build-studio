@@ -119,7 +119,7 @@ async function quit(action: string) {
 
       <footer class="statusbar">
         <div><span class="online-dot" :class="{ unavailable: !store.overview }"></span>{{ store.overview ? '本地引擎就绪' : '连接本地引擎' }}</div>
-        <div><Activity :size="13" />运行中 {{ store.overview?.running ?? 0 }}<span class="status-divider"></span>排队 {{ store.overview?.queued ?? 0 }}<span class="status-divider"></span>v{{ store.info?.version ?? '0.1.0' }}</div>
+        <div><Activity :size="13" />运行中 {{ store.overview?.running ?? 0 }}<span class="status-divider"></span>排队 {{ store.overview?.queued ?? 0 }}<span class="status-divider"></span>{{ store.info?.version ? 'v' + store.info.version : '—' }}</div>
       </footer>
     </div>
 

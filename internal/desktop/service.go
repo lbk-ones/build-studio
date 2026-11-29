@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -22,11 +23,12 @@ type DesktopInfo struct {
 // Service 是注册到 Wails 的桌面服务。项目、流水线和执行请求交由 Studio 处理，
 // 窗口、原生对话框和系统文件管理器由 Wails 提供。
 type Service struct {
-	core   *studio.Studio
-	app    *application.App
-	window *application.WebviewWindow
-	tray   bool
-	quit   func()
+	core     *studio.Studio
+	app      *application.App
+	window   *application.WebviewWindow
+	tray     bool
+	quit     func()
+	updateMu sync.Mutex
 }
 
 // New 创建待注册的桌面服务，绑定构建引擎、Wails 应用和主窗口。
@@ -47,7 +49,7 @@ func (s *Service) Info() DesktopInfo {
 		Platform: runtime.GOOS,
 		DataDir:  s.core.Root(),
 		Tray:     s.tray,
-		Version:  "0.1.0",
+		Version:  Version,
 	}
 }
 

@@ -50,7 +50,7 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 	// 在同一把锁内检查引擎状态、写入初始记录并注册任务，防止关闭流程与入队交错。
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || s.restarting {
 		return Execution{}, fmt.Errorf("执行引擎正在退出")
 	}
 	run := Execution{
