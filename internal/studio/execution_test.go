@@ -228,13 +228,21 @@ func TestExecutionPageSortsAndFiltersBeforePaging(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: t.TempDir(), Name: "Project"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Insert newest first to exercise sorting by time independently of insert order.
 	for day := 23; day >= 1; day-- {
 		status := Failed
 		if day%2 == 1 {
 			status = Succeeded
 		}
-		run := Execution{ID: id(), ProjectID: "test", Status: status, CreatedAt: fmt.Sprintf("2026-01-%02dT00:00:00.000000000Z", day)}
+		projectID := project.ID
+		if day%3 == 0 {
+			projectID = "removed-project"
+		}
+		run := Execution{ID: id(), ProjectID: projectID, Status: status, CreatedAt: fmt.Sprintf("2026-01-%02dT00:00:00.000000000Z", day)}
 		if err := s.insertExecution(&run, Plan{}); err != nil {
 			t.Fatal(err)
 		}
@@ -242,17 +250,22 @@ func TestExecutionPageSortsAndFiltersBeforePaging(t *testing.T) {
 
 	for _, check := range []struct {
 		requested, page, total, count int
-		status, first, last           string
+		status, project, first, last  string
 	}{
-		{1, 1, 23, 10, "", "23", "14"},
-		{2, 2, 23, 10, "", "13", "04"},
-		{7, 3, 23, 3, "", "03", "01"},
-		{2, 2, 12, 2, Succeeded, "03", "01"},
-		{2, 1, 0, 0, Cancelled, "", ""},
+		{1, 1, 23, 10, "", "", "23", "14"},
+		{2, 2, 23, 10, "", "", "13", "04"},
+		{7, 3, 23, 3, "", "", "03", "01"},
+		{2, 2, 12, 2, Succeeded, "", "03", "01"},
+		{2, 1, 0, 0, Cancelled, "", "", ""},
+		{2, 2, 16, 6, "", project.ID, "08", "01"},
+		{1, 1, 4, 4, Succeeded, "other", "21", "03"},
 	} {
-		got, err := s.ExecutionPage(t.Context(), check.requested, check.status)
+		got, err := s.ExecutionPage(t.Context(), check.requested, check.status, check.project)
 		if err != nil || got.Page != check.page || got.Total != check.total || len(got.Items) != check.count {
 			t.Fatalf("page %d (%s): got %+v, %v", check.requested, check.status, got, err)
+		}
+		if got.ProjectCounts[project.ID] != 16 || got.ProjectCounts["removed-project"] != 7 {
+			t.Fatalf("execution totals should cover all statuses and pages: %+v", got.ProjectCounts)
 		}
 		if check.count > 0 && (got.Items[0].CreatedAt[8:10] != check.first || got.Items[check.count-1].CreatedAt[8:10] != check.last) {
 			t.Fatalf("page %d (%s) is out of order: %+v", check.requested, check.status, got.Items)

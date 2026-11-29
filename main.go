@@ -118,7 +118,7 @@ func main() {
 		if quitting.Load() {
 			return
 		}
-		if traySupported {
+		if traySupported && !core.QuitOnClose() {
 			event.Cancel()
 			window.Hide()
 		} else if core.Busy() {

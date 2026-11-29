@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,9 +27,61 @@ import (
 
 var scpGit = regexp.MustCompile(`^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+:[^\s]+$`)
 
-// Projects 按项目名称读取已登记项目，排序时忽略 ASCII 字母的大小写。
+func orderedProjects(db modeler) *gdb.Model {
+	return db.Model("project").
+		LeftJoin("project_order", "project_order.project_id = project.id").
+		Order("project_order.position IS NOT NULL, project_order.position, project.rowid DESC")
+}
+
+// Projects 先列出新导入的项目，再按用户保存的顺序列出其余项目。
 func (s *Studio) Projects() ([]Project, error) {
-	return listJSON[Project](s.db.Model("project").Order("json_extract(definition, '$.name') COLLATE NOCASE"), "definition")
+	return listJSON[Project](orderedProjects(s.db), "definition")
+}
+
+// MoveProject 将项目移到另一个项目前面或后面，保留其余项目的相对顺序。
+func (s *Studio) MoveProject(ctx context.Context, projectID, anchorID string, after bool) error {
+	moved := false
+	err := s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+		rows, err := orderedProjects(tx).Fields("project.id AS id").All()
+		if err != nil {
+			return err
+		}
+		ids := make([]string, len(rows))
+		for i, row := range rows {
+			ids[i] = row["id"].String()
+		}
+		from, to := slices.Index(ids, projectID), slices.Index(ids, anchorID)
+		if from < 0 || to < 0 {
+			return fmt.Errorf("项目列表已变化，请刷新后重试")
+		}
+		if from == to {
+			return nil
+		}
+		if from < to {
+			to--
+		}
+		if after {
+			to++
+		}
+		if from == to {
+			return nil
+		}
+		ids = slices.Insert(slices.Delete(ids, from, from+1), to, projectID)
+		for position, id := range ids {
+			if _, err := tx.Exec(`
+				INSERT INTO project_order (project_id, position) VALUES (?, ?)
+				ON CONFLICT(project_id) DO UPDATE SET position = excluded.position
+			`, id, position); err != nil {
+				return err
+			}
+		}
+		moved = true
+		return nil
+	})
+	if err == nil && moved {
+		s.changed()
+	}
+	return err
 }
 
 // project 按项目 ID 从数据库读取项目定义，供执行预览确定工作目录和关联流水线。

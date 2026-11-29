@@ -63,7 +63,8 @@ func (s *Studio) ArtifactGroups(ctx context.Context, executionID string) ([]Arti
 		if err := json.Unmarshal(row["artifact_record"].Bytes(), &item); err != nil {
 			return nil, err
 		}
-		if projectID := row["project_id"].String(); projectID != "" {
+		projectID := row["project_id"].String()
+		if projectID != "" {
 			relative, err := filepath.Rel(s.artifactDir(projectID, item.ExecutionID), item.Path)
 			if err == nil && relative != "." && filepath.IsLocal(relative) {
 				item.RelativePath = filepath.ToSlash(relative)
@@ -75,6 +76,7 @@ func (s *Studio) ArtifactGroups(ctx context.Context, executionID string) ([]Arti
 			positions[item.ExecutionID] = i
 			groups = append(groups, ArtifactGroup{
 				ExecutionID: item.ExecutionID,
+				ProjectID:   projectID,
 				ProjectName: item.ProjectName,
 				Number:      row["execution_number"].Int(),
 				Pipeline:    row["pipeline"].String(),

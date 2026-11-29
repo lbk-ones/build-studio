@@ -136,6 +136,8 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 }
 .row-actions, .list-toolbar { display: flex; align-items: center; gap: 9px; }
 .list-toolbar { justify-content: space-between; }
+.project-split { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 12px; }
+.project-split.with-projects { grid-template-columns: clamp(125px, 13vw, 185px) minmax(0, 1fr); }
 
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 15px; }
 .stat-card { display: grid; gap: 7px; padding: 16px 17px 15px; transition: border-color .16s, box-shadow .16s; }

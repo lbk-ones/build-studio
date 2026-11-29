@@ -20,6 +20,7 @@ type DesktopInfo struct {
 	Version            string `json:"version"`
 	UpdatesEnabled     bool   `json:"updatesEnabled"`
 	AutostartSupported bool   `json:"autostartSupported"`
+	QuitOnClose        bool   `json:"quitOnClose"`
 }
 
 // Service 是注册到 Wails 的桌面服务。项目、流水线和执行请求交由 Studio 处理，
@@ -55,7 +56,13 @@ func (s *Service) Info() DesktopInfo {
 		Version:            Version,
 		UpdatesEnabled:     isReleaseBuild(),
 		AutostartSupported: runtime.GOOS == "windows" && isReleaseBuild(),
+		QuitOnClose:        s.core.QuitOnClose(),
 	}
+}
+
+// SetQuitOnClose 保存当前工作区的窗口关闭行为。
+func (s *Service) SetQuitOnClose(ctx context.Context, enabled bool) error {
+	return s.core.SetQuitOnClose(ctx, enabled)
 }
 
 // PickFolder 在主窗口上打开原生目录选择框，供导入本地项目时选择一个目录。
@@ -66,7 +73,7 @@ func (s *Service) PickFolder() (string, error) {
 }
 
 // Quit 根据前端提交的 action 处理关窗操作。tray 在启用托盘时隐藏窗口，后台任务继续运行。
-// exit 在可用时隐藏到托盘，否则调用启动入口传入的退出函数。
+// exit 根据窗口关闭设置隐藏到托盘或退出程序。
 func (s *Service) Quit(action string) error {
 	switch action {
 	case "tray":
@@ -75,7 +82,7 @@ func (s *Service) Quit(action string) error {
 		}
 		s.window.Hide()
 	case "exit":
-		if s.tray {
+		if s.tray && !s.core.QuitOnClose() {
 			s.window.Hide()
 		} else {
 			s.quit()
@@ -89,8 +96,13 @@ func (s *Service) Quit(action string) error {
 // Overview 返回首页所需的项目、最近执行、运行和排队数量、制品统计及近七天趋势。
 func (s *Service) Overview() (studio.Overview, error) { return s.core.Overview() }
 
-// Projects 读取已登记的项目及其配置，按项目名称排序。
+// Projects 按项目管理中的顺序读取已登记项目。
 func (s *Service) Projects() ([]studio.Project, error) { return s.core.Projects() }
+
+// MoveProject 保存项目相对于目标项目的位置。
+func (s *Service) MoveProject(ctx context.Context, projectID, anchorID string, after bool) error {
+	return s.core.MoveProject(ctx, projectID, anchorID, after)
+}
 
 // Import 根据请求登记本地目录，或先克隆 Git 仓库再登记项目。
 // ctx 随调用传入构建引擎，可用于取消克隆和导入期间的 Git 状态查询。
@@ -228,8 +240,8 @@ func (s *Service) Cancel(id string) error { return s.core.Cancel(id) }
 func (s *Service) Executions() ([]studio.Execution, error) { return s.core.Executions() }
 
 // ExecutionPage 返回执行中心当前页的记录及匹配总数。
-func (s *Service) ExecutionPage(ctx context.Context, page int, status string) (studio.ExecutionPage, error) {
-	return s.core.ExecutionPage(ctx, page, status)
+func (s *Service) ExecutionPage(ctx context.Context, page int, status, projectID string) (studio.ExecutionPage, error) {
+	return s.core.ExecutionPage(ctx, page, status, projectID)
 }
 
 // Execution 按 ID 返回一条执行记录，包括当前任务状态和各步骤的结果。

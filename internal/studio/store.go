@@ -17,6 +17,10 @@ import (
 )
 
 const schema = `
+CREATE TABLE IF NOT EXISTS app_setting (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS project (
 	id TEXT PRIMARY KEY,
 	path_key TEXT NOT NULL,
@@ -180,6 +184,10 @@ func openStore(root string) (gdb.DB, error) {
 			CREATE TABLE IF NOT EXISTS project_pipeline (
 				pipeline_id TEXT PRIMARY KEY REFERENCES pipeline(id) ON DELETE CASCADE,
 				project_id TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE
+			);
+			CREATE TABLE IF NOT EXISTS project_order (
+				project_id TEXT PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE,
+				position INTEGER NOT NULL
 			);
 			PRAGMA user_version = 9;
 		`)

@@ -165,8 +165,8 @@ export function Execution(id: string): $CancellablePromise<studio$0.Execution> {
 /**
  * ExecutionPage 返回执行中心当前页的记录及匹配总数。
  */
-export function ExecutionPage(page: number, status: string): $CancellablePromise<studio$0.ExecutionPage> {
-    return $Call.ByID(2199586729, page, status);
+export function ExecutionPage(page: number, status: string, projectID: string): $CancellablePromise<studio$0.ExecutionPage> {
+    return $Call.ByID(2199586729, page, status, projectID);
 }
 
 /**
@@ -212,6 +212,13 @@ export function Info(): $CancellablePromise<$models.DesktopInfo> {
  */
 export function InstallToolVersions(name: string, versions: string[] | null): $CancellablePromise<void> {
     return $Call.ByID(353304368, name, versions);
+}
+
+/**
+ * MoveProject 保存项目相对于目标项目的位置。
+ */
+export function MoveProject(projectID: string, anchorID: string, after: boolean): $CancellablePromise<void> {
+    return $Call.ByID(804792218, projectID, anchorID, after);
 }
 
 /**
@@ -277,7 +284,7 @@ export function ProjectImportHistory(): $CancellablePromise<studio$0.ProjectImpo
 }
 
 /**
- * Projects 读取已登记的项目及其配置，按项目名称排序。
+ * Projects 按项目管理中的顺序读取已登记项目。
  */
 export function Projects(): $CancellablePromise<studio$0.Project[] | null> {
     return $Call.ByID(3202816430);
@@ -285,7 +292,7 @@ export function Projects(): $CancellablePromise<studio$0.Project[] | null> {
 
 /**
  * Quit 根据前端提交的 action 处理关窗操作。tray 在启用托盘时隐藏窗口，后台任务继续运行。
- * exit 在可用时隐藏到托盘，否则调用启动入口传入的退出函数。
+ * exit 根据窗口关闭设置隐藏到托盘或退出程序。
  */
 export function Quit(action: string): $CancellablePromise<void> {
     return $Call.ByID(3076610595, action);
@@ -349,6 +356,13 @@ export function SaveProject(p: studio$0.Project): $CancellablePromise<studio$0.P
  */
 export function SetAutostart(enabled: boolean): $CancellablePromise<void> {
     return $Call.ByID(933838745, enabled);
+}
+
+/**
+ * SetQuitOnClose 保存当前工作区的窗口关闭行为。
+ */
+export function SetQuitOnClose(enabled: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3860753618, enabled);
 }
 
 /**

@@ -62,7 +62,7 @@ func TestArtifactGroupsByExecution(t *testing.T) {
 	}
 	for i, group := range groups {
 		run := runs[len(runs)-1-i]
-		if group.ExecutionID != run.ID || group.Number != run.Number || group.Pipeline != pipeline.Name ||
+		if group.ExecutionID != run.ID || group.ProjectID != project.ID || group.Number != run.Number || group.Pipeline != pipeline.Name ||
 			group.ProjectName != project.Name || group.Tag == nil || group.Tag.Code != "qa" {
 			t.Fatalf("unexpected group metadata: %+v", group)
 		}

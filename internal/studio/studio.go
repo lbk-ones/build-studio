@@ -15,6 +15,8 @@ import (
 type Studio struct {
 	db              gdb.DB
 	artifactMu      sync.Mutex
+	settingsMu      sync.RWMutex
+	quitOnClose     bool
 	desktopNotifier func(string, string)
 	root            string
 	notify          func()
@@ -37,8 +39,14 @@ func Open(root string, notify func()) (*Studio, error) {
 	if err != nil {
 		return nil, err
 	}
+	quitOnClose, err := db.GetValue(context.Background(), "SELECT value FROM app_setting WHERE key = 'quit_on_close'")
+	if err != nil {
+		db.Close(context.Background())
+		return nil, fmt.Errorf("读取窗口关闭设置: %w", err)
+	}
 	s := &Studio{
 		db:           db,
+		quitOnClose:  quitOnClose.Bool(),
 		root:         root,
 		notify:       notify,
 		jobs:         make(map[string]*job),

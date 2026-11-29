@@ -12,6 +12,8 @@ const update = useUpdate()
 const autostart = ref<boolean>()
 const autostartBusy = ref(false)
 const autostartProblem = ref('')
+const closeSettingBusy = ref(false)
+const closeSettingProblem = ref('')
 const scriptCommands: Partial<Record<string, { inline: string; file: string }>> = {
   'js-script': { inline: 'node - [参数…]', file: 'node "<脚本绝对路径>" [参数…]' },
   'python-script': { inline: 'python -u - [参数…]', file: 'python -u "<脚本绝对路径>" [参数…]' },
@@ -55,6 +57,20 @@ async function setAutostart(enabled: boolean) {
     autostartProblem.value = errorText(reason)
   } finally {
     autostartBusy.value = false
+  }
+}
+
+async function setQuitOnClose(enabled: boolean) {
+  if (closeSettingBusy.value) return
+  closeSettingBusy.value = true
+  closeSettingProblem.value = ''
+  try {
+    await api.SetQuitOnClose(enabled)
+    if (store.info) store.info.quitOnClose = enabled
+  } catch (reason) {
+    closeSettingProblem.value = errorText(reason)
+  } finally {
+    closeSettingBusy.value = false
   }
 }
 
@@ -103,6 +119,14 @@ async function openDataFolder() {
           </div>
         </div>
         <div v-if="update.problem && !update.dialogOpen" class="settings-row"><div class="inline-error" role="alert">{{ update.problem }}</div></div>
+        <template v-if="store.info?.tray">
+          <div class="settings-row">
+            <div><strong>关闭窗口时退出程序</strong><small>关闭此选项时，窗口会隐藏到托盘。</small></div>
+            <el-switch aria-label="关闭窗口时退出程序" :model-value="store.info.quitOnClose" :loading="closeSettingBusy"
+              :disabled="closeSettingBusy" @update:model-value="value => setQuitOnClose(value === true)" />
+          </div>
+          <div v-if="closeSettingProblem" class="settings-row"><div class="inline-error" role="alert">{{ closeSettingProblem }}</div></div>
+        </template>
         <template v-if="store.info?.autostartSupported">
           <div class="settings-row">
             <div><strong>开机自启</strong><small>登录 Windows 后在托盘启动。</small></div>

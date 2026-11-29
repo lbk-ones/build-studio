@@ -1,15 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { storeToRefs } from 'pinia'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowDownToLine, Copy, History, Package, Pause, Play, RotateCcw, Search, Square, TerminalSquare } from 'lucide-vue-next'
 import Status from '../components/Status.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
+import ProjectSidebar from '../components/ProjectSidebar.vue'
+import { useProjectGroups } from '../projectGroups'
+import { returnToPath } from '../router'
 import { activeStatus, api, copyText, duration, errorText, formatTime, statuses, useStudio, type Execution } from '../studio'
 
 const route = useRoute()
+const router = useRouter()
 const store = useStudio()
+const {
+  executionPage: page, executionStatus: filter, executionProject, groupExecutions, executionCounts,
+} = storeToRefs(store)
 const records = ref<Execution[]>([])
-const page = ref(1)
 const pageSize = 10
 const total = ref(0)
 const loadingRuns = ref(false)
@@ -20,7 +27,6 @@ const truncated = ref(false)
 const paused = ref(false)
 const search = ref('')
 const consoleBox = ref<HTMLElement>()
-const filter = ref('')
 const limit = 400_000
 let offset = 0
 let reading = false
@@ -28,6 +34,10 @@ let revision = 0
 let loadRequest = 0
 let timer: ReturnType<typeof setInterval>
 const id = computed(() => typeof route.params.id === 'string' ? route.params.id : '')
+const { projects: executionProjects, selected: selectedProject, showProjects } = useProjectGroups(
+  groupExecutions, executionProject, executionCounts, '其他执行',
+)
+const detailFromArtifacts = computed(() => route.query.from === 'artifacts')
 const active = computed(() => !!run.value && activeStatus.includes(run.value.status))
 const workflowProjects = computed(() => new Set(
   (store.overview?.projects ?? []).filter(project => project.workflowPipelineId).map(project => project.id),
@@ -51,7 +61,7 @@ const visibleLog = computed(() => {
 })
 
 function artifactsLink(executionId: string) {
-  return { path: '/artifacts', query: { execution: executionId } }
+  return { path: '/artifacts', query: { execution: executionId, from: id.value ? 'detail' : 'executions' } }
 }
 
 async function load() {
@@ -60,8 +70,10 @@ async function load() {
   if (!selected) loadingRuns.value = true
   try {
     if (!selected) {
-      const result = await api.ExecutionPage(page.value, filter.value)
+      if (store.groupExecutions && !store.overview) return
+      const result = await api.ExecutionPage(page.value, filter.value, selectedProject.value)
       if (current === loadRequest && !id.value) {
+        executionCounts.value = result.projectCounts ?? {}
         records.value = result.items ?? []
         page.value = result.page
         total.value = result.total
@@ -115,6 +127,14 @@ async function tail() {
   }
 }
 
+watch(() => route.query.project, project => {
+  if (id.value || typeof project !== 'string' || !project) return
+  groupExecutions.value = true
+  executionProject.value = project
+  filter.value = ''
+  page.value = 1
+  void router.replace({ path: route.path, query: { ...route.query, project: undefined } })
+}, { immediate: true })
 watch(id, () => {
   revision++
   offset = 0
@@ -127,9 +147,11 @@ watch(id, () => {
   void load()
   void tail()
 }, { immediate: true })
-watch(filter, () => {
+watch([filter, selectedProject], () => {
   page.value = 1
-  void load()
+  records.value = []
+  total.value = 0
+  if (!id.value) void load()
 })
 watch(() => store.revision, () => { void load(); void tail() })
 onMounted(() => { timer = setInterval(() => { if (id.value) void tail() }, 550) })
@@ -151,7 +173,10 @@ async function action(task: () => Promise<unknown>, success = '') {
   <div class="page">
     <template v-if="id">
       <div class="row-actions">
-        <RouterLink to="/executions" class="text-link back-link"><ArrowLeft :size="16" />执行中心</RouterLink>
+        <el-button link type="primary" class="back-link"
+          @click="returnToPath(router, detailFromArtifacts ? '/artifacts' : '/executions')">
+          <ArrowLeft :size="16" />{{ detailFromArtifacts ? '返回制品管理' : '返回执行中心' }}
+        </el-button>
         <RouterLink v-if="run?.workflowSourceId" :to="'/executions/' + run.workflowSourceId" class="text-link back-link">查看来源执行</RouterLink>
       </div>
       <header class="page-heading"><div><h1>{{ run ? run.projectName + ' #' + run.number : '执行详情' }}</h1><p v-if="run"><template v-if="!run.standaloneDir">{{ run.pipeline }} · </template>v{{ run.version }} · {{ formatTime(run.startedAt || run.createdAt) }}</p></div>
@@ -184,47 +209,56 @@ async function action(task: () => Promise<unknown>, success = '') {
       </section>
     </template>
     <template v-else>
+      <el-button v-if="route.query.from === 'projects'" link type="primary" class="back-link"
+        @click="returnToPath(router, '/projects')"><ArrowLeft :size="16" />返回项目管理</el-button>
       <header class="page-heading"><div><h1>执行中心</h1><p>跟踪构建队列，查看步骤状态与历史日志。</p></div></header>
       <div class="list-toolbar">
-        <el-select v-model="filter" class="status-filter" aria-label="筛选执行状态">
-          <el-option value="" label="所有状态" />
-          <el-option v-for="(label, value) in statuses" :key="value" :value="value" :label="label" />
-        </el-select>
+        <div class="row-actions">
+          <el-select v-model="filter" class="status-filter" aria-label="筛选执行状态">
+            <el-option value="" label="所有状态" />
+            <el-option v-for="(label, value) in statuses" :key="value" :value="value" :label="label" />
+          </el-select>
+          <el-checkbox v-model="store.groupExecutions">按项目分组</el-checkbox>
+        </div>
         <span class="muted">{{ total }} 条记录</span>
       </div>
       <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
-      <section class="card" :aria-busy="loadingRuns">
-        <div v-if="!records.length && loadingRuns" class="empty-state compact" role="status">正在加载执行记录…</div>
-        <div v-else-if="!records.length && !problem" class="empty-state">
-          <span class="empty-icon"><History :size="24" /></span><strong>{{ filter ? '暂无符合该状态的执行记录' : '暂无执行记录' }}</strong>
-          <div v-if="!filter" class="row-actions"><RouterLink class="button" to="/projects">查看项目</RouterLink><RouterLink class="button" to="/pipelines">查看流水线</RouterLink></div>
-        </div>
-        <el-table v-else :data="records" row-key="id" class="studio-table">
-          <el-table-column label="执行来源" min-width="155">
-            <template #default="{ row: item }"><RouterLink :to="'/executions/' + item.id" class="table-link"><TerminalSquare :size="16" />{{ item.projectName }} #{{ item.number }}</RouterLink></template>
-          </el-table-column>
-          <el-table-column label="流水线" min-width="150" show-overflow-tooltip><template #default="{ row: item }">{{ item.pipeline }} · v{{ item.version }}</template></el-table-column>
-          <el-table-column label="环境标签" min-width="115"><template #default="{ row: item }"><PipelineTagBadge :tag="item.tag" /></template></el-table-column>
-          <el-table-column label="状态" width="90"><template #default="{ row: item }"><Status :status="item.status" /></template></el-table-column>
-          <el-table-column label="耗时" width="100"><template #default="{ row: item }">{{ duration(item.startedAt, item.finishedAt) }}</template></el-table-column>
-          <el-table-column label="创建时间" width="132"><template #default="{ row: item }">{{ formatTime(item.createdAt) }}</template></el-table-column>
-          <el-table-column label="操作" width="218" fixed="right">
-            <template #default="{ row: item }">
-              <div class="row-actions">
-                <RouterLink :to="'/executions/' + item.id" class="text-link">详情</RouterLink>
-                <RouterLink :to="artifactsLink(item.id)" class="text-link" :aria-label="'查看制品 · ' + item.projectName + ' #' + item.number">制品</RouterLink>
-                <el-button v-if="activeStatus.includes(item.status)" link type="danger" @click="action(() => api.Cancel(item.id))">取消</el-button>
-                <el-button v-else link type="primary" @click="store.run(item.projectId, item.id)">重跑</el-button>
-                <el-button v-if="canRunWorkflow(item.status, item.projectId, item.workflowSourceId)" link type="primary" @click="store.runWorkflow(item.id)">执行工作流</el-button>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
-        <div v-if="total > pageSize" class="execution-pagination">
-          <el-pagination :current-page="page" :page-size="pageSize" :total="total"
-            layout="prev, pager, next" aria-label="执行记录分页" @update:current-page="changePage" />
-        </div>
-      </section>
+      <div class="project-split" :class="{ 'with-projects': showProjects }">
+        <ProjectSidebar v-if="showProjects" label="执行项目" count-label="执行数"
+          :projects="executionProjects" :selected="selectedProject" @select="executionProject = $event" />
+        <section class="card" :aria-busy="loadingRuns">
+          <div v-if="!records.length && loadingRuns" class="empty-state compact" role="status">正在加载执行记录…</div>
+          <div v-else-if="!records.length && !problem" class="empty-state">
+            <span class="empty-icon"><History :size="24" /></span><strong>{{ filter ? '暂无符合该状态的执行记录' : '暂无执行记录' }}</strong>
+            <div v-if="!filter" class="row-actions"><RouterLink class="button" to="/projects">查看项目</RouterLink><RouterLink class="button" to="/pipelines">查看流水线</RouterLink></div>
+          </div>
+          <el-table v-else :data="records" row-key="id" class="studio-table">
+            <el-table-column label="执行来源" min-width="155">
+              <template #default="{ row: item }"><RouterLink :to="'/executions/' + item.id" class="table-link"><TerminalSquare :size="16" />{{ item.projectName }} #{{ item.number }}</RouterLink></template>
+            </el-table-column>
+            <el-table-column label="流水线" min-width="150" show-overflow-tooltip><template #default="{ row: item }">{{ item.pipeline }} · v{{ item.version }}</template></el-table-column>
+            <el-table-column label="环境标签" min-width="115"><template #default="{ row: item }"><PipelineTagBadge :tag="item.tag" /></template></el-table-column>
+            <el-table-column label="状态" width="90"><template #default="{ row: item }"><Status :status="item.status" /></template></el-table-column>
+            <el-table-column label="耗时" width="100"><template #default="{ row: item }">{{ duration(item.startedAt, item.finishedAt) }}</template></el-table-column>
+            <el-table-column label="创建时间" width="132"><template #default="{ row: item }">{{ formatTime(item.createdAt) }}</template></el-table-column>
+            <el-table-column label="操作" width="218" fixed="right">
+              <template #default="{ row: item }">
+                <div class="row-actions">
+                  <RouterLink :to="'/executions/' + item.id" class="text-link">详情</RouterLink>
+                  <RouterLink :to="artifactsLink(item.id)" class="text-link" :aria-label="'查看制品 · ' + item.projectName + ' #' + item.number">制品</RouterLink>
+                  <el-button v-if="activeStatus.includes(item.status)" link type="danger" @click="action(() => api.Cancel(item.id))">取消</el-button>
+                  <el-button v-else link type="primary" @click="store.run(item.projectId, item.id)">重跑</el-button>
+                  <el-button v-if="canRunWorkflow(item.status, item.projectId, item.workflowSourceId)" link type="primary" @click="store.runWorkflow(item.id)">执行工作流</el-button>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+          <div v-if="total > pageSize" class="execution-pagination">
+            <el-pagination :current-page="page" :page-size="pageSize" :total="total"
+              layout="prev, pager, next" aria-label="执行记录分页" @update:current-page="changePage" />
+          </div>
+        </section>
+      </div>
     </template>
   </div>
 </template>

@@ -97,6 +97,15 @@ export const useStudio = defineStore('studio', () => {
   const revision = ref(0)
   const importOpen = ref(false)
   const runRequest = ref<RunRequest>()
+  const groupExecutions = ref(true)
+  const executionProject = ref('')
+  const executionPage = ref(1)
+  const executionStatus = ref('')
+  const executionCounts = ref<Record<string, number | undefined>>({})
+  const groupArtifacts = ref(false)
+  const artifactProject = ref('')
+  const projectSearch = ref('')
+  const projectTagFilter = ref('')
   let timer: ReturnType<typeof setTimeout>
 
   function tell(message: string) {
@@ -127,5 +136,10 @@ export const useStudio = defineStore('studio', () => {
     runRequest.value = { projectId: '', pipelineId: '', rerunId: '', workflowSourceId: executionId, params: {}, approval: '' }
   }
 
-  return { info, overview, notice, error, revision, importOpen, runRequest, tell, refresh, run, runPipeline, runWorkflow }
+  return {
+    info, overview, notice, error, revision, importOpen, runRequest,
+    groupExecutions, executionProject, executionPage, executionStatus, executionCounts,
+    groupArtifacts, artifactProject, projectSearch, projectTagFilter,
+    tell, refresh, run, runPipeline, runWorkflow,
+  }
 })

@@ -350,32 +350,39 @@ func (s *Studio) Executions() ([]Execution, error) {
 	return listJSON[Execution](s.db.Model("execution").Order("created_at DESC, rowid DESC"), "record")
 }
 
-// ExecutionPage 按创建时间倒序读取十条执行记录，可按状态筛选。
-func (s *Studio) ExecutionPage(ctx context.Context, page int, status string) (ExecutionPage, error) {
+// ExecutionPage 按创建时间倒序分页，可按状态和项目筛选。
+// projectID 为 other 时包含独立执行和已移除项目的记录。
+func (s *Studio) ExecutionPage(ctx context.Context, page int, status, projectID string) (ExecutionPage, error) {
 	const pageSize = 10
-	result := ExecutionPage{Items: []Execution{}}
+	const noProject = "NOT EXISTS (SELECT 1 FROM project WHERE project.id = execution.project_id)"
+	result := ExecutionPage{Items: []Execution{}, ProjectCounts: make(map[string]int)}
 	err := s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
-		total, err := tx.GetValue("SELECT COUNT(*) FROM execution WHERE (? = '' OR status = ?)", status, status)
+		counts, err := tx.GetAll("SELECT project_id, COUNT(*) AS total FROM execution GROUP BY project_id")
 		if err != nil {
 			return err
 		}
-		result.Total = total.Int()
+		for _, row := range counts {
+			result.ProjectCounts[row["project_id"].String()] = row["total"].Int()
+		}
+
+		query := tx.Model("execution")
+		if status != "" {
+			query = query.Where("status", status)
+		}
+		switch projectID {
+		case "":
+		case "other":
+			query = query.Where(noProject)
+		default:
+			query = query.Where("project_id", projectID)
+		}
+		result.Total, err = query.Count()
+		if err != nil {
+			return err
+		}
 		result.Page = min(max(1, page), max(1, (result.Total+pageSize-1)/pageSize))
-		rows, err := tx.GetAll(`
-			SELECT record FROM execution WHERE (? = '' OR status = ?)
-			ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?
-		`, status, status, pageSize, (result.Page-1)*pageSize)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			var run Execution
-			if err := json.Unmarshal(row["record"].Bytes(), &run); err != nil {
-				return err
-			}
-			result.Items = append(result.Items, run)
-		}
-		return nil
+		result.Items, err = listJSON[Execution](query.Order("created_at DESC, rowid DESC").Page(result.Page, pageSize), "record")
+		return err
 	})
 	return result, err
 }

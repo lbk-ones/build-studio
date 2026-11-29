@@ -12,6 +12,7 @@ export interface DesktopInfo {
     "version": string;
     "updatesEnabled": boolean;
     "autostartSupported": boolean;
+    "quitOnClose": boolean;
 }
 
 export interface UpdateInfo {

@@ -334,9 +334,10 @@ type Execution struct {
 
 // ExecutionPage 保存当前页、匹配记录总数和按创建时间倒序排列的执行记录。
 type ExecutionPage struct {
-	Page  int         `json:"page"`
-	Total int         `json:"total"`
-	Items []Execution `json:"items"`
+	Page          int            `json:"page"`
+	Total         int            `json:"total"`
+	Items         []Execution    `json:"items"`
+	ProjectCounts map[string]int `json:"projectCounts"`
 }
 
 // Artifact 是一个已归档文件的记录，保存其来源、位置及用于校验的摘要。
@@ -369,6 +370,8 @@ type Artifact struct {
 type ArtifactGroup struct {
 	// ExecutionID 是此组制品共同关联的执行标识。
 	ExecutionID string `json:"executionId"`
+	// ProjectID 是执行记录所属项目的标识。
+	ProjectID string `json:"projectId"`
 	// ProjectName 是来源项目的显示名称快照。
 	ProjectName string `json:"projectName"`
 	// Number 是来源执行在所属项目中的执行序号。

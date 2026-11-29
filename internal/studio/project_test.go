@@ -12,6 +12,59 @@ import (
 	"testing"
 )
 
+func TestProjectOrderPersistsAndNewImportsGoFirst(t *testing.T) {
+	root, source := t.TempDir(), t.TempDir()
+	s, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if s != nil {
+			s.Close()
+		}
+	})
+	add := func(name string) Project {
+		p, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: source, Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	checkOrder := func(want ...string) {
+		t.Helper()
+		list, err := s.Projects()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, project := range list {
+			got = append(got, project.Name)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("project order = %v, want %v", got, want)
+		}
+	}
+	a := add("Alpha")
+	b := add("Beta")
+	add("Gamma")
+	checkOrder("Gamma", "Beta", "Alpha")
+	if err := s.MoveProject(t.Context(), a.ID, b.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	checkOrder("Gamma", "Alpha", "Beta")
+	a.Name = "Renamed"
+	if _, err := s.SaveProject(a); err != nil {
+		t.Fatal(err)
+	}
+	add("New")
+	s.Close()
+	s, err = Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkOrder("New", "Gamma", "Renamed", "Beta")
+}
+
 func TestImportHTTPGitRepository(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, toRaw } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import type { FormInstance } from 'element-plus'
-import { FolderGit2, GitBranch, GitFork, Play, Plus, Search, Settings2, Star, Trash2 } from 'lucide-vue-next'
+import { FolderGit2, GitBranch, GitFork, GripVertical, Play, Plus, Search, Settings2, Star, Trash2 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
 import { api, defaultTagID, errorText, kinds, pairText, parsePairs, requiredField, scriptTools, useStudio, type Pipeline, type PipelineTag, type Project, type Tool } from '../studio'
@@ -10,7 +11,7 @@ import { api, defaultTagID, errorText, kinds, pairText, parsePairs, requiredFiel
 const store = useStudio()
 const route = useRoute()
 const router = useRouter()
-const filter = ref('')
+const { projectSearch: filter, projectTagFilter: tagFilter } = storeToRefs(store)
 const form = ref<FormInstance>()
 const draft = ref<Project>()
 const removal = ref<Project>()
@@ -33,7 +34,6 @@ const pickerPipelines = computed(() => {
     (!query || pipeline.name.toLowerCase().includes(query) || pipeline.description.toLowerCase().includes(query)))
 })
 const tags = ref<PipelineTag[]>([])
-const tagFilter = ref('')
 const tagsByID = computed(() => new Map(tags.value.map(tag => [tag.id, tag])))
 const tagIDsByPipeline = computed(() => new Map(pipelines.value.map(p => [p.id, p.tagId ?? defaultTagID])))
 const toolDependencies: Partial<Record<string, string[]>> = {
@@ -68,15 +68,64 @@ const projects = computed(() => {
     (!tagFilter.value || tagIDsByPipeline.value.get(p.pipelineId) === tagFilter.value) &&
     [p.name, p.group, p.path, kinds[p.kind] ?? p.kind].some(value => value.toLowerCase().includes(query)))
 })
-const projectGroups = computed(() => {
-  const groups = new Map<string, Project[]>(tags.value.map(tag => [tag.id, []]))
-  for (const project of projects.value) {
-    const id = tagIDsByPipeline.value.get(project.pipelineId) ?? ''
-    if (!groups.has(id)) groups.set(id, [])
-    groups.get(id)!.push(project)
+const draggedProject = ref('')
+const dropTarget = ref<{ id: string; after: boolean }>()
+const savingOrder = ref(false)
+
+function startProjectDrag(event: DragEvent, id: string) {
+  if (savingOrder.value || !event.dataTransfer) {
+    event.preventDefault()
+    return
   }
-  return [...groups].filter(([, items]) => items.length).map(([id, items]) => ({ id, items, tag: tagsByID.value.get(id) }))
-})
+  draggedProject.value = id
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('application/x-buildstudio-project', id)
+}
+
+function positionProjectDrag(event: DragEvent, id: string) {
+  if (!draggedProject.value) return
+  if (draggedProject.value === id) {
+    dropTarget.value = undefined
+    return
+  }
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  dropTarget.value = { id, after: event.clientY >= bounds.top + bounds.height / 2 }
+}
+
+function endProjectDrag() {
+  draggedProject.value = ''
+  dropTarget.value = undefined
+}
+
+function dropProject(event: DragEvent, id: string) {
+  positionProjectDrag(event, id)
+  const source = draggedProject.value
+  const target = dropTarget.value
+  endProjectDrag()
+  if (source && target?.id === id && source !== id) void moveProject(source, id, target.after)
+}
+
+function nudgeProject(id: string, offset: -1 | 1) {
+  const index = projects.value.findIndex(project => project.id === id)
+  const target = projects.value[index + offset]
+  if (target) void moveProject(id, target.id, offset === 1)
+}
+
+async function moveProject(id: string, anchor: string, after: boolean) {
+  if (savingOrder.value) return
+  savingOrder.value = true
+  problem.value = ''
+  try {
+    await api.MoveProject(id, anchor, after)
+    await store.refresh()
+  } catch (reason) {
+    problem.value = errorText(reason)
+  } finally {
+    savingOrder.value = false
+  }
+}
 
 onMounted(async () => {
   await loadPipelines()
@@ -179,18 +228,25 @@ async function remove() {
       <span class="muted">{{ projects.length }} 个项目</span>
     </div>
     <div v-if="(problem || catalogProblem) && !draft && !removal && !pipelinePicker" class="inline-error" role="alert">{{ problem || catalogProblem }}</div>
-    <section v-for="group in projectGroups" :key="group.id" class="project-list collection">
-      <h2 v-if="!tagFilter">{{ group.tag?.name ?? '未标记' }}</h2>
-      <article v-for="p in group.items" :key="p.id" class="card project-row">
+    <section v-if="projects.length" class="project-list">
+      <article v-for="p in projects" :key="p.id" class="card project-row"
+        :class="{ 'drop-before': dropTarget?.id === p.id && !dropTarget.after, 'drop-after': dropTarget?.id === p.id && dropTarget.after }"
+        @dragover="positionProjectDrag($event, p.id)" @drop="dropProject($event, p.id)">
+        <button v-if="projects.length > 1" type="button" class="project-grip" :disabled="savingOrder" :draggable="!savingOrder"
+          :aria-label="'调整项目顺序 · ' + p.name" title="拖动排序，或按上下方向键"
+          @dragstart="startProjectDrag($event, p.id)" @dragend="endProjectDrag"
+          @keydown.up.prevent="nudgeProject(p.id, -1)" @keydown.down.prevent="nudgeProject(p.id, 1)"><GripVertical :size="17" /></button>
         <span class="icon-tile purple"><FolderGit2 :size="21" /></span>
         <div class="project-identity">
           <el-button class="name-button" type="primary" link @click="open(p)">{{ p.name }}</el-button>
-          <div class="project-meta"><PipelineTagBadge :tag="group.tag" /><span>{{ kinds[p.kind] ?? p.kind }}</span><span v-if="p.group">{{ p.group }}</span><span v-if="p.branch"><GitBranch :size="13" />{{ p.branch }}</span><span v-if="p.dirty" class="warning-text">有未提交修改</span></div>
+          <div class="project-meta"><PipelineTagBadge :tag="tagsByID.get(tagIDsByPipeline.get(p.pipelineId) ?? '')" /><span>{{ kinds[p.kind] ?? p.kind }}</span><span v-if="p.group">{{ p.group }}</span><span v-if="p.branch"><GitBranch :size="13" />{{ p.branch }}</span><span v-if="p.dirty" class="warning-text">有未提交修改</span></div>
           <div class="truncate muted path-label" :title="p.path">{{ p.path }}</div>
         </div>
         <div class="row-actions project-row-actions">
           <el-button @click="store.run(p.id)"><Play :size="15" />构建</el-button>
           <el-button @click="pipelinePicker = { project: p, mode: 'run', query: '' }">执行</el-button>
+          <RouterLink :to="{ path: '/executions', query: { project: p.id, from: 'projects' } }"
+            class="button" :aria-label="'执行明细 · ' + p.name">执行明细</RouterLink>
           <el-button @click="pipelinePicker = { project: p, mode: 'create', query: '' }"><GitFork :size="15" />新建流水线</el-button>
           <el-button class="icon-button" text :class="{ starred: p.favorite }" :aria-pressed="p.favorite" title="收藏项目" aria-label="收藏项目" @click="favorite(p)"><Star :size="18" /></el-button>
           <el-button class="icon-button" text title="项目配置" aria-label="项目配置" @click="open(p)"><Settings2 :size="18" /></el-button>
@@ -282,3 +338,12 @@ async function remove() {
     <div class="dialog-actions"><el-button :disabled="busy" @click="removal = undefined">取消</el-button><el-button type="danger" plain :disabled="busy" @click="remove">移除</el-button></div>
   </Modal>
 </template>
+
+<style scoped>
+.project-grip { display: inline-grid; place-items: center; padding: 5px 2px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: grab; }
+.project-grip:active { cursor: grabbing; }
+.project-grip:hover, .project-grip:focus-visible { color: var(--accent); }
+.project-grip svg { pointer-events: none; }
+.drop-before { box-shadow: 0 -3px 0 var(--accent); }
+.drop-after { box-shadow: 0 3px 0 var(--accent); }
+</style>

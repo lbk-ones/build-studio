@@ -1,15 +1,36 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { storeToRefs } from 'pinia'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, Copy, FolderOpen, Package, TerminalSquare, Trash2 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
+import ProjectSidebar from '../components/ProjectSidebar.vue'
+import { useProjectGroups } from '../projectGroups'
+import { returnToPath } from '../router'
 import { api, copyText, errorText, formatBytes, formatTime, useStudio, type Artifact, type ArtifactGroup } from '../studio'
 
 const route = useRoute()
+const router = useRouter()
 const store = useStudio()
+const { groupArtifacts, artifactProject } = storeToRefs(store)
 const executionId = computed(() => typeof route.query.execution === 'string' ? route.query.execution : '')
 const groups = ref<ArtifactGroup[]>([])
+const grouped = computed(() => !executionId.value && groupArtifacts.value)
+const artifactCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const group of groups.value) {
+    counts[group.projectId] = (counts[group.projectId] ?? 0) + (group.items?.length ?? 0)
+  }
+  return counts
+})
+const { projects: artifactProjects, selected: selectedProject, showProjects, groupId } = useProjectGroups(
+  grouped, artifactProject, artifactCounts, '其他制品',
+)
+const visibleGroups = computed(() => selectedProject.value
+  ? groups.value.filter(group => groupId(group.projectId) === selectedProject.value)
+  : groups.value)
+const fromDetail = computed(() => route.query.from === 'detail')
 const loading = ref(false)
 const problem = ref('')
 const removal = ref<Artifact | 'all'>()
@@ -77,79 +98,88 @@ async function removeArtifacts() {
 
 <template>
   <div class="page">
-    <RouterLink v-if="executionId" :to="'/executions/' + executionId" class="text-link back-link">
-      <ArrowLeft :size="16" />返回执行详情
-    </RouterLink>
+    <el-button v-if="executionId" type="primary" link class="back-link"
+      @click="returnToPath(router, fromDetail ? '/executions/' + executionId : '/executions')">
+      <ArrowLeft :size="16" />{{ fromDetail ? '返回执行详情' : '返回执行中心' }}
+    </el-button>
     <header class="page-heading">
       <div>
         <h1>制品管理</h1>
         <p>{{ executionId ? '当前执行的归档制品' : '按执行查看归档制品' }}</p>
       </div>
-      <RouterLink v-if="executionId" to="/artifacts" class="button">查看全部制品</RouterLink>
+      <RouterLink v-if="executionId" to="/artifacts" class="button" @click="groupArtifacts = false">查看全部制品</RouterLink>
       <el-button v-else type="danger" plain :disabled="!groups.length || loading" @click="askRemoval('all')"><Trash2 :size="16" />删除全部</el-button>
     </header>
+    <div v-if="!executionId" class="list-toolbar">
+      <el-checkbox v-model="groupArtifacts">按项目分组</el-checkbox>
+    </div>
     <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
-    <section class="card">
-      <div v-if="loading && !groups.length" class="empty-state compact" role="status">正在加载制品…</div>
-      <div v-else-if="!groups.length && !problem" class="empty-state">
-        <span class="empty-icon"><Package :size="24" /></span>
-        <strong>{{ executionId ? '本次执行暂无制品' : '暂无制品' }}</strong>
-        <p v-if="!executionId">运行包含归档步骤的流水线以收集构建输出。</p>
-        <RouterLink v-if="!executionId" to="/pipelines" class="button">查看流水线</RouterLink>
-      </div>
-      <el-table v-if="groups.length" :key="executionId" :data="groups" row-key="executionId" :default-expand-all="!!executionId" class="studio-table">
-        <el-table-column type="expand">
-          <template #default="{ row: group }">
-            <div class="artifact-files">
-              <el-table :data="group.items" row-key="id" size="small" aria-label="本次执行的归档文件">
-                <el-table-column label="制品名称" min-width="185" show-overflow-tooltip>
-                  <template #default="{ row: item }"><strong :title="item.path">{{ item.name }}</strong></template>
-                </el-table-column>
-                <el-table-column label="相对路径" min-width="210" show-overflow-tooltip>
-                  <template #header><span title="相对于 ${runtime.artifactDir}">相对路径</span></template>
-                  <template #default="{ row: item }"><code v-if="item.relativePath">{{ item.relativePath }}</code><span v-else>—</span></template>
-                </el-table-column>
-                <el-table-column label="大小" width="95">
-                  <template #default="{ row: item }">{{ formatBytes(item.size) }}</template>
-                </el-table-column>
-                <el-table-column label="归档时间" width="130">
-                  <template #default="{ row: item }">{{ formatTime(item.createdAt) }}</template>
-                </el-table-column>
-                <el-table-column label="操作" width="140">
-                  <template #default="{ row: item }">
-                    <div class="row-actions">
-                      <el-button class="icon-button" text title="复制 SHA-256" aria-label="复制 SHA-256" @click="action(() => copyText(item.sha256), '已复制 SHA-256')"><Copy :size="16" /></el-button>
-                      <el-button class="icon-button" text title="打开制品目录" aria-label="打开制品目录" @click="action(() => api.OpenArtifactFolder(item.id))"><FolderOpen :size="17" /></el-button>
-                      <el-button class="icon-button" text type="danger" title="删除制品" aria-label="删除制品" @click="askRemoval(item.id)"><Trash2 :size="16" /></el-button>
-                    </div>
-                  </template>
-                </el-table-column>
-              </el-table>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="执行记录" min-width="165" show-overflow-tooltip>
-          <template #default="{ row: group }">
-            <strong>{{ group.projectName }}<template v-if="group.number"> #{{ group.number }}</template></strong>
-            <div v-if="group.pipeline" class="muted">{{ group.pipeline }}</div>
-          </template>
-        </el-table-column>
-        <el-table-column label="环境标签" min-width="110">
-          <template #default="{ row: group }"><PipelineTagBadge :tag="group.tag" /></template>
-        </el-table-column>
-        <el-table-column label="制品" width="105">
-          <template #default="{ row: group }"><strong>{{ group.items.length }} 项</strong><div class="muted">{{ formatBytes(group.size) }}</div></template>
-        </el-table-column>
-        <el-table-column label="最近归档" width="125">
-          <template #default="{ row: group }">{{ formatTime(group.createdAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="114">
-          <template #default="{ row: group }">
-            <RouterLink :to="'/executions/' + group.executionId" class="table-link"><TerminalSquare :size="16" />查看执行</RouterLink>
-          </template>
-        </el-table-column>
-      </el-table>
-    </section>
+    <div class="project-split" :class="{ 'with-projects': showProjects }">
+      <ProjectSidebar v-if="showProjects" label="制品项目" count-label="制品数"
+        :projects="artifactProjects" :selected="selectedProject" @select="artifactProject = $event" />
+      <section class="card">
+        <div v-if="loading && !visibleGroups.length" class="empty-state compact" role="status">正在加载制品…</div>
+        <div v-else-if="!visibleGroups.length && !problem" class="empty-state">
+          <span class="empty-icon"><Package :size="24" /></span>
+          <strong>{{ executionId ? '本次执行暂无制品' : selectedProject ? '当前项目暂无制品' : '暂无制品' }}</strong>
+          <p v-if="!executionId">运行包含归档步骤的流水线以收集构建输出。</p>
+          <RouterLink v-if="!executionId" to="/pipelines" class="button">查看流水线</RouterLink>
+        </div>
+        <el-table v-if="visibleGroups.length" :key="executionId" :data="visibleGroups" row-key="executionId" :default-expand-all="!!executionId" class="studio-table">
+          <el-table-column type="expand">
+            <template #default="{ row: group }">
+              <div class="artifact-files">
+                <el-table :data="group.items" row-key="id" size="small" aria-label="本次执行的归档文件">
+                  <el-table-column label="制品名称" min-width="185" show-overflow-tooltip>
+                    <template #default="{ row: item }"><strong :title="item.path">{{ item.name }}</strong></template>
+                  </el-table-column>
+                  <el-table-column label="相对路径" min-width="210" show-overflow-tooltip>
+                    <template #header><span title="相对于 ${runtime.artifactDir}">相对路径</span></template>
+                    <template #default="{ row: item }"><code v-if="item.relativePath">{{ item.relativePath }}</code><span v-else>—</span></template>
+                  </el-table-column>
+                  <el-table-column label="大小" width="95">
+                    <template #default="{ row: item }">{{ formatBytes(item.size) }}</template>
+                  </el-table-column>
+                  <el-table-column label="归档时间" width="130">
+                    <template #default="{ row: item }">{{ formatTime(item.createdAt) }}</template>
+                  </el-table-column>
+                  <el-table-column label="操作" width="140">
+                    <template #default="{ row: item }">
+                      <div class="row-actions">
+                        <el-button class="icon-button" text title="复制 SHA-256" aria-label="复制 SHA-256" @click="action(() => copyText(item.sha256), '已复制 SHA-256')"><Copy :size="16" /></el-button>
+                        <el-button class="icon-button" text title="打开制品目录" aria-label="打开制品目录" @click="action(() => api.OpenArtifactFolder(item.id))"><FolderOpen :size="17" /></el-button>
+                        <el-button class="icon-button" text type="danger" title="删除制品" aria-label="删除制品" @click="askRemoval(item.id)"><Trash2 :size="16" /></el-button>
+                      </div>
+                    </template>
+                  </el-table-column>
+                </el-table>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="执行记录" min-width="165" show-overflow-tooltip>
+            <template #default="{ row: group }">
+              <strong>{{ group.projectName }}<template v-if="group.number"> #{{ group.number }}</template></strong>
+              <div v-if="group.pipeline" class="muted">{{ group.pipeline }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="环境标签" min-width="110">
+            <template #default="{ row: group }"><PipelineTagBadge :tag="group.tag" /></template>
+          </el-table-column>
+          <el-table-column label="制品" width="105">
+            <template #default="{ row: group }"><strong>{{ group.items.length }} 项</strong><div class="muted">{{ formatBytes(group.size) }}</div></template>
+          </el-table-column>
+          <el-table-column label="最近归档" width="125">
+            <template #default="{ row: group }">{{ formatTime(group.createdAt) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="114">
+            <template #default="{ row: group }">
+              <RouterLink :to="{ path: '/executions/' + group.executionId, query: { from: 'artifacts' } }"
+                class="table-link"><TerminalSquare :size="16" />查看执行</RouterLink>
+            </template>
+          </el-table-column>
+        </el-table>
+      </section>
+    </div>
   </div>
   <Modal v-if="removal" :title="removal === 'all' ? '删除全部制品' : '删除制品'" :busy="deleting" @close="removal = undefined">
     <p>{{ removal === 'all' ? '将永久删除全部本地归档文件及对应的制品记录。' : `将永久删除归档文件「${removal.name}」及其制品记录。` }}仍可在执行中心查看构建历史。</p>

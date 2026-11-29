@@ -1,4 +1,4 @@
-import { createRouter, createWebHashHistory } from 'vue-router'
+import { createRouter, createWebHashHistory, type Router } from 'vue-router'
 import Dashboard from './views/Dashboard.vue'
 
 const Projects = () => import('./views/Projects.vue')
@@ -9,6 +9,15 @@ const Artifacts = () => import('./views/Artifacts.vue')
 const Library = () => import('./views/Library.vue')
 const Toolchain = () => import('./views/Toolchain.vue')
 const Credentials = () => import('./views/Credentials.vue')
+
+export function returnToPath(router: Router, path: string) {
+  const previous = router.options.history.state.back
+  if (typeof previous === 'string' && router.resolve(previous).path === path) {
+    router.back()
+  } else {
+    void router.push(path)
+  }
+}
 
 export default createRouter({
   history: createWebHashHistory(),

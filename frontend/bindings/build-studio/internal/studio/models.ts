@@ -71,6 +71,11 @@ export interface ArtifactGroup {
     "executionId": string;
 
     /**
+     * ProjectID 是执行记录所属项目的标识。
+     */
+    "projectId": string;
+
+    /**
      * ProjectName 是来源项目的显示名称快照。
      */
     "projectName": string;
@@ -261,6 +266,7 @@ export interface ExecutionPage {
     "page": number;
     "total": number;
     "items": Execution[] | null;
+    "projectCounts": { [_ in string]?: number } | null;
 }
 
 /**

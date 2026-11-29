@@ -19,6 +19,8 @@ const closeRequest = ref(false)
 const maximised = ref(false)
 const emptyValues = [undefined, null]
 const mac = computed(() => store.info ? store.info.platform === 'darwin' : /Mac/.test(navigator.userAgent))
+const closeToTray = computed(() => store.info?.tray && !store.info.quitOnClose)
+const closeLabel = computed(() => closeToTray.value ? '隐藏到托盘' : '关闭窗口')
 const groups = [
   { name: '工作空间', items: [
     { path: '/', name: '工作台', icon: LayoutDashboard },
@@ -96,7 +98,7 @@ async function quit(action: string) {
           <el-button text :title="maximised ? '还原' : '最大化'" :aria-label="maximised ? '还原' : '最大化'" @click="toggleMaximise">
             <Copy v-if="maximised" :size="13" /><Square v-else :size="12" />
           </el-button>
-          <el-button text class="window-close" :title="store.info?.tray ? '隐藏到托盘' : '关闭窗口'" :aria-label="store.info?.tray ? '隐藏到托盘' : '关闭窗口'" @click="Window.Close()"><X :size="16" /></el-button>
+          <el-button text class="window-close" :title="closeLabel" :aria-label="closeLabel" @click="Window.Close()"><X :size="16" /></el-button>
         </div>
       </header>
 
@@ -134,12 +136,12 @@ async function quit(action: string) {
     <RunDialog v-if="store.runRequest" />
     <UpdateDialog />
     <Modal v-if="closeRequest" title="仍有任务在运行" @close="closeRequest = false">
-      <p v-if="store.info?.tray" class="muted">隐藏到托盘后，构建和工具安装会继续运行。</p>
+      <p v-if="closeToTray" class="muted">隐藏到托盘后，构建和工具安装会继续运行。</p>
       <p v-else class="muted">退出 Build Studio 会取消未完成的构建和工具安装。已有日志和已安装的版本会保留。</p>
       <div class="dialog-actions">
         <el-button @click="closeRequest = false">返回</el-button>
-        <el-button v-if="store.info?.tray" type="primary" @click="quit('tray')">隐藏到托盘</el-button>
-        <el-button v-else type="danger" plain @click="quit('exit')">取消任务并退出</el-button>
+        <el-button v-if="store.info?.tray" :type="closeToTray ? 'primary' : 'default'" @click="quit('tray')">隐藏到托盘</el-button>
+        <el-button v-if="!closeToTray" type="danger" plain @click="quit('exit')">取消任务并退出</el-button>
       </div>
     </Modal>
   </el-config-provider>
