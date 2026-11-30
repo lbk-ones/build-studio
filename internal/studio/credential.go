@@ -179,7 +179,7 @@ func (s *Studio) SaveCredential(request CredentialRequest) (Credential, error) {
 func (s *Studio) DeleteCredential(id string) error {
 	return s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
 		count, err := pipelineVersions(tx).
-			Where("EXISTS (SELECT 1 FROM json_each(pv.definition, '$.stages') AS stage, json_each(stage.value, '$.steps') AS step WHERE json_extract(step.value, '$.credentialId')=?)", id).Count()
+			Where("EXISTS (SELECT 1 FROM json_each(pv.definition, '$.stages') AS stage, json_each(stage.value, '$.steps') AS step WHERE json_extract(step.value, '$.credentialId')=? OR json_extract(step.value, '$.post.credentialId')=?)", id, id).Count()
 		if err != nil {
 			return err
 		}

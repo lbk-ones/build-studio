@@ -182,8 +182,14 @@ func (s *Studio) execute(j *job) {
 		run.Status = Running
 		s.update(*run)
 		for i, step := range j.plan.Steps {
-			// 父任务取消或超时后停止启动步骤。步骤失败后仅继续执行标记为 Always 的步骤。
-			if ctx.Err() != nil || (failure != nil && !step.Always) {
+			if ctx.Err() != nil {
+				break
+			}
+			if step.PostFor > 0 {
+				if run.Steps[step.PostFor-1].StartedAt == "" {
+					continue
+				}
+			} else if failure != nil && !step.Always {
 				continue
 			}
 			record := &run.Steps[i]
@@ -264,6 +270,13 @@ func (s *Studio) createPipelineWorkDir(executionID string) error {
 func executeStep(ctx context.Context, input stepExecution) (*int, error) {
 	if err := input.output.Err(); err != nil {
 		return nil, err
+	}
+	if input.step.WorkDir != "" {
+		dir, err := workspaceSubdir(input.plan.Dir, input.step.WorkDir)
+		if err != nil {
+			return nil, fmt.Errorf("切换工作目录 %q · %w", input.step.WorkDir, err)
+		}
+		input.plan.Dir = dir
 	}
 	component, err := stepComponents.lookup(input.step.Component)
 	if err != nil {

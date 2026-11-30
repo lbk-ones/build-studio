@@ -65,6 +65,60 @@ func TestProjectOrderPersistsAndNewImportsGoFirst(t *testing.T) {
 	checkOrder("New", "Gamma", "Renamed", "Beta")
 }
 
+func TestProjectCopyAndTagScopedOrdering(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	dir := t.TempDir()
+	dev, err := s.Import(ctx, ImportRequest{Source: "local", Value: dir, Name: "Original"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qaPipeline, err := s.SavePipeline(Pipeline{
+		Name: "Test pipeline", TagID: "qa", Stages: []Stage{{Name: "Stage", Steps: []Step{commandStep("Step", "git")}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := dev
+	draft.Name, draft.Group, draft.PipelineID, draft.WorkflowPipelineID = "Test copy", "Testing", "", ""
+	if _, err := s.CopyProject(dev.ID, draft); err == nil {
+		t.Fatal("copied project requires a default pipeline")
+	}
+	draft.PipelineID = qaPipeline.ID
+	qa, err := s.CopyProject(dev.ID, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if qa.ID == dev.ID || qa.Path != dev.Path || qa.Source != dev.Source || qa.WorkflowPipelineID != "" {
+		t.Fatalf("unexpected copy: %+v", qa)
+	}
+	draft.Name, draft.PipelineID = "Another development project", dev.PipelineID
+	otherDev, err := s.CopyProject(dev.ID, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MoveProject(ctx, qa.ID, dev.ID, false); err == nil {
+		t.Fatal("move accepted a different environment label")
+	}
+	if err := s.MoveProjectInGroup(ctx, dev.ID, otherDev.ID, false); err == nil {
+		t.Fatal("move accepted a different project group")
+	}
+	if err := s.MoveProject(ctx, dev.ID, otherDev.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	overview, err := s.Overview()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := []string{overview.Projects[0].ID, overview.Projects[1].ID, overview.Projects[2].ID}; !slices.Equal(got, []string{dev.ID, qa.ID, otherDev.ID}) {
+		t.Fatalf("shared project order = %v", got)
+	}
+}
+
 func TestImportHTTPGitRepository(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -169,7 +223,102 @@ func TestImportHTTPGitRepository(t *testing.T) {
 			if err != nil || len(history) != wantCount || history[0] != want {
 				t.Fatalf("want one history entry for %s at the top, got %+v (%v)", address, history, err)
 			}
+			if name == "authenticated" {
+				for _, destination := range []string{"", "repo"} {
+					clone := Step{Name: "Clone", Component: gitComponent, CredentialID: request.CredentialID,
+						Settings: map[string]string{"operation": "clone", "url": address, "destination": destination}}
+					branch := Step{Name: "New branch", Component: gitComponent, WorkDir: destination,
+						Settings: map[string]string{"operation": "new-branch", "branch": "test-copy"}}
+					tag := Step{Name: "Tag", Component: gitComponent, Settings: map[string]string{"operation": "tag", "tag": "build-test"}}
+					pipeline, err := s.SavePipeline(Pipeline{Name: "Git operations", Stages: []Stage{{Name: "Git", Steps: []Step{clone, branch, tag}}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					runRequest := RunRequest{PipelineID: pipeline.ID}
+					plan, err := s.Preview(t.Context(), runRequest)
+					if err != nil || len(plan.Problems) != 0 {
+						t.Fatalf("Git preview: %v, %v", plan.Problems, err)
+					}
+					runRequest.Approval = plan.Approval
+					run, err := s.Start(t.Context(), runRequest)
+					if err != nil {
+						t.Fatal(err)
+					}
+					waitForSuccess(t, s, run.ID)
+					out, err := exec.Command(git, "-C", filepath.Join(plan.Dir, destination), "tag", "--list").CombinedOutput()
+					if err != nil || strings.TrimSpace(string(out)) != "build-test" {
+						t.Fatalf("Git tag = %q, %v", out, err)
+					}
+				}
+			}
 		})
+	}
+}
+
+func TestImportPipelineProjectsWithAndWithoutNewPipeline(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	definition := Pipeline{Stages: []Stage{{Name: "Files", Steps: []Step{{
+		Name: "List workspace", Component: fileComponent, Settings: map[string]string{"operation": "list", "source": "."},
+		Post: &Step{Name: "Clean", Component: fileComponent, Settings: map[string]string{
+			"operation": "delete", "source": "${runtime.workspacePath}",
+		}},
+	}}}}}
+
+	linked, err := s.Import(ctx, ImportRequest{Source: standalonePipelineSource, Name: "Existing pipeline project", Value: "custom"})
+	if err != nil || linked.Path != "" || linked.PipelineID != "custom" {
+		t.Fatalf("link to existing pipeline: %+v, %v", linked, err)
+	}
+	pipelines, err := s.Pipelines()
+	if err != nil || len(pipelines) != len(templates) {
+		t.Fatalf("linking should not create a pipeline: %d, %v", len(pipelines), err)
+	}
+
+	invalid := definition
+	invalid.TagID = "missing-tag"
+	if _, err := s.Import(ctx, ImportRequest{Source: standalonePipelineSource, Name: "Invalid", Pipeline: &invalid}); err == nil {
+		t.Fatal("created project with invalid pipeline tag")
+	}
+	created, err := s.Import(ctx, ImportRequest{Source: standalonePipelineSource, Name: "New pipeline project", Pipeline: &definition})
+	if err != nil || created.Path != "" || created.PipelineID == "" {
+		t.Fatalf("create project with pipeline: %+v, %v", created, err)
+	}
+	projects, err := s.Projects()
+	if err != nil || len(projects) != 2 {
+		t.Fatalf("expected only the two successful imports: %+v, %v", projects, err)
+	}
+	pipelines, err = s.Pipelines()
+	if err != nil || len(pipelines) != len(templates)+1 || pipelines[0].Name != created.Name || pipelines[0].ProjectID != created.ID {
+		t.Fatalf("missing project pipeline or default name: %+v, %v", pipelines, err)
+	}
+	history, err := s.ProjectImportHistory(ctx)
+	want := ProjectImportSource{Source: standalonePipelineSource, Value: created.PipelineID, Name: created.Name}
+	if err != nil || len(history) != 2 || history[0] != want || history[1].Value != linked.PipelineID {
+		t.Fatalf("missing pipeline import history: %+v, %v", history, err)
+	}
+
+	request := RunRequest{ProjectID: created.ID}
+	var previousDir string
+	for range 2 {
+		plan, err := s.Preview(ctx, request)
+		if err != nil || len(plan.Problems) != 0 || plan.Pipeline.ID != created.PipelineID ||
+			plan.Dir == previousDir || filepath.Base(filepath.Dir(plan.Dir)) != pipelineRunsDir {
+			t.Fatalf("expected fresh workspace and selected pipeline: %+v, %v", plan, err)
+		}
+		request.Approval = plan.Approval
+		run, err := s.Start(ctx, request)
+		if err != nil || run.ProjectID != created.ID || run.StandaloneDir != plan.Dir {
+			t.Fatalf("execution did not keep project identity: %+v, %v", run, err)
+		}
+		waitForSuccess(t, s, run.ID)
+		if _, err := os.Stat(plan.Dir); !os.IsNotExist(err) {
+			t.Fatalf("expected Post to remove the execution workspace: %v", err)
+		}
+		previousDir = plan.Dir
 	}
 }
 

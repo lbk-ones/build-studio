@@ -56,14 +56,18 @@ func (operationHandler fileOperation) plan(p componentPlan, step Step, result *P
 	}
 	operation := step.Settings["operation"]
 	listing := operation == "list" || operation == "tree"
-	source, err := plannedFilePath(p, step.Settings["source"], listing)
+	cleanupDir := ""
+	if operation == "delete" {
+		cleanupDir = p.cleanupDir
+	}
+	source, err := plannedFilePath(p, step.Settings["source"], listing, cleanupDir)
 	if err != nil {
 		return fmt.Errorf("文件路径 · %w", err)
 	}
 	result.Settings = map[string]string{"operation": operation, "source": source}
 	result.Detail = fileOperationNames[operation] + " " + source
 	if operation == "copy" || operation == "move" {
-		dest, err := plannedFilePath(p, step.Settings["destination"], false)
+		dest, err := plannedFilePath(p, step.Settings["destination"], false, "")
 		if err != nil {
 			return fmt.Errorf("目标路径 · %w", err)
 		}
@@ -77,7 +81,7 @@ func (operationHandler fileOperation) plan(p componentPlan, step Step, result *P
 	return nil
 }
 
-func plannedFilePath(p componentPlan, input string, allowRoot bool) (string, error) {
+func plannedFilePath(p componentPlan, input string, allowRoot bool, cleanupDir string) (string, error) {
 	value, err := p.resolve(input)
 	if err != nil {
 		return "", err
@@ -97,10 +101,16 @@ func plannedFilePath(p componentPlan, input string, allowRoot bool) (string, err
 		return "", fmt.Errorf("路径无效：%s", value)
 	}
 	projectRelative, _ := filepath.Rel(value, p.dir)
-	if !allowRoot && (relative == "." || filepath.IsLocal(projectRelative)) {
+	cleanup := sameWorkspacePath(cleanupDir, value)
+	if !allowRoot && (relative == "." || filepath.IsLocal(projectRelative) && !cleanup) {
 		return "", fmt.Errorf("请选择具体文件或文件夹，卷根目录、项目工作目录及其上级目录仅支持查询")
 	}
 	return value, nil
+}
+
+func sameWorkspacePath(workspace, target string) bool {
+	relative, err := filepath.Rel(workspace, target)
+	return workspace != "" && err == nil && relative == "."
 }
 
 func fileVolumeRoot(name string) string {

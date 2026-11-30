@@ -16,6 +16,16 @@ func Run(ctx context.Context, path, dir string, args, env []string, stdout, stde
 
 // RunWithInput 在指定目录启动程序，继承系统环境并叠加调用方提供的环境变量。
 // 正常结束时返回进程等待结果。上下文取消或超时时停止进程树，等待子进程退出并回收后返回上下文错误。
+//
+// 各参数的含义如下。
+//   - ctx 控制本次执行的取消和截止时间。若上下文在启动前已结束，函数直接返回上下文错误。
+//   - path 指定要启动的程序。可以传入可执行文件路径，或可通过系统 PATH 查找的程序名。
+//   - dir 指定子进程的工作目录。留空时继承当前进程的工作目录。
+//   - args 按顺序传给子进程，每个元素对应一个独立参数，无须为分隔参数额外添加引号。
+//   - env 指定额外的环境变量，每个元素采用 KEY=VALUE 格式。同名变量会覆盖继承的值，留空时仅继承系统环境。
+//   - stdin 提供子进程的标准输入。传入 nil 时，子进程从空设备读取输入。
+//   - stdout 接收子进程的标准输出。传入 nil 时丢弃标准输出。
+//   - stderr 接收子进程的标准错误。传入 nil 时丢弃标准错误。
 func RunWithInput(ctx context.Context, path, dir string, args, env []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err

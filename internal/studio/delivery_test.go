@@ -19,7 +19,7 @@ import (
 
 func TestSSHDeliveryUsesVault(t *testing.T) {
 	const password = "local-test-vault-secret"
-	addr, fingerprint := testSSHServer(t, password)
+	addr, fingerprint := testSSHServer(t, password, nil)
 	s, err := Open(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +146,7 @@ func TestSSHDeliveryUsesVault(t *testing.T) {
 	}
 }
 
-func testSSHServer(t *testing.T, password string) (string, string) {
+func testSSHServer(t *testing.T, password string, execute func(string) error) (string, string) {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -171,6 +171,7 @@ func testSSHServer(t *testing.T, password string) (string, string) {
 	}
 	t.Cleanup(func() { listener.Close() })
 	files := sftp.InMemHandler()
+	files.FileCmd = testSFTPPermissions{FileCmder: files.FileCmd}
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -210,11 +211,19 @@ func testSSHServer(t *testing.T, password string) (string, string) {
 								defer remote.Close()
 								_ = remote.Serve()
 								return
-							case req.Type == "exec" && value.Text == "health-check":
+							case req.Type == "exec" && (value.Text == "health-check" || execute != nil):
 								_ = req.Reply(true, nil)
-								_, _ = io.WriteString(ch, "remote command passed\n")
+								var status uint32
+								if execute != nil {
+									if err := execute(value.Text); err != nil {
+										status = 1
+										_, _ = io.WriteString(ch.Stderr(), err.Error())
+									}
+								} else {
+									_, _ = io.WriteString(ch, "remote command passed\n")
+								}
 								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{
-									0,
+									status,
 								}))
 								return
 							default:
@@ -227,4 +236,13 @@ func testSSHServer(t *testing.T, password string) (string, string) {
 		}
 	}()
 	return listener.Addr().String(), ssh.FingerprintSHA256(signer.PublicKey())
+}
+
+type testSFTPPermissions struct{ sftp.FileCmder }
+
+func (f testSFTPPermissions) Filecmd(request *sftp.Request) error {
+	if request.Method == "Setstat" && request.AttrFlags().Permissions {
+		return nil
+	}
+	return f.FileCmder.Filecmd(request)
 }

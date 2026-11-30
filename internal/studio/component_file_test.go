@@ -9,6 +9,57 @@ import (
 	"testing"
 )
 
+func TestStandalonePostCanDeleteOwnWorkspace(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	pipeline, err := s.SavePipeline(Pipeline{
+		Name: "Clean standalone workspace",
+		Stages: []Stage{{Name: "Files", Steps: []Step{{
+			Name: "List", Component: fileComponent, Settings: map[string]string{"operation": "list", "source": "."},
+			Post: &Step{Name: "Clean", Component: fileComponent, Settings: map[string]string{
+				"operation": "delete", "source": "${runtime.workspacePath}",
+			}},
+		}, {
+			Name: "Second step", Component: fileComponent, Settings: map[string]string{"operation": "list", "source": "."},
+			Post: &Step{Name: "Read workspace", Component: fileComponent, Settings: map[string]string{
+				"operation": "list", "source": "${runtime.workspacePath}",
+			}},
+		}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := RunRequest{PipelineID: pipeline.ID}
+	project, err := s.Import(ctx, ImportRequest{Source: "local", Value: t.TempDir(), Name: "Protected workspace"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectPlan, err := s.Preview(ctx, RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID})
+	if err != nil || len(projectPlan.Problems) == 0 {
+		t.Fatalf("project workspace must be protected: %v, %v", projectPlan.Problems, err)
+	}
+	plan, err := s.Preview(ctx, request)
+	if err != nil || len(plan.Problems) != 0 {
+		t.Fatalf("standalone preview: %v, %v", plan.Problems, err)
+	}
+	if plan.Steps[2].PostFor != 2 || plan.Steps[3].PostFor != 1 {
+		t.Fatalf("cleanup must follow the other Post: %+v", plan.Steps)
+	}
+	request.Approval = plan.Approval
+	run, err := s.Start(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForSuccess(t, s, run.ID)
+	if _, err := os.Stat(plan.Dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected workspace cleanup: %v", err)
+	}
+}
+
 func TestFileOperationsResolvePreviewAndExecute(t *testing.T) {
 	ctx := t.Context()
 	s, err := Open(t.TempDir(), nil)

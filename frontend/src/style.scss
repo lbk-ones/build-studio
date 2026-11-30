@@ -427,6 +427,11 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 .editor-row { display: flex; gap: 6px; align-items: flex-start; }
 .editor-name { flex: 1; }
 .editor-component { width: 115px; }
+.editor-workdir { width: 164px; flex-shrink: 0; }
+.step-post > summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.step-post > .editor-step, .post-empty { margin-top: 8px; }
+.post-empty { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.pipeline-collections { display: grid; gap: 18px; min-width: 0; }
 .editor-options { gap: 12px; align-items: flex-end; }
 .toast { display: flex; align-items: center; gap: 9px; position: fixed; right: 23px; bottom: 45px; z-index: 5; max-width: min(460px, 90vw); border-radius: 8px; background: #272043; color: #fff; box-shadow: 0 6px 18px #29224b35; padding: 12px 15px; font-size: 12px; }
 .toast svg { flex: 0 0 auto; color: #a9e4c9; }

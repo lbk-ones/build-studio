@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { Box, ExternalLink, TerminalSquare } from 'lucide-vue-next'
+import { Box, Download, ExternalLink, TerminalSquare, Upload } from 'lucide-vue-next'
+import Modal from '../components/Modal.vue'
 import { api, errorText, useStudio, type Component } from '../studio'
 import { useUpdate } from '../update'
 
@@ -14,6 +15,10 @@ const autostartBusy = ref(false)
 const autostartProblem = ref('')
 const closeSettingBusy = ref(false)
 const closeSettingProblem = ref('')
+const environmentAction = ref<'import' | 'export'>()
+const environmentPassword = ref('')
+const environmentBusy = ref(false)
+const environmentProblem = ref('')
 const scriptCommands: Partial<Record<string, { inline: string; file: string }>> = {
   'js-script': { inline: 'node - [参数…]', file: 'node "<脚本绝对路径>" [参数…]' },
   'python-script': { inline: 'python -u - [参数…]', file: 'python -u "<脚本绝对路径>" [参数…]' },
@@ -87,6 +92,34 @@ async function openDataFolder() {
   }
 }
 
+function openEnvironment(action: 'import' | 'export') {
+  environmentPassword.value = ''
+  environmentProblem.value = ''
+  environmentAction.value = action
+}
+
+async function transferEnvironment() {
+  const action = environmentAction.value
+  if (!action || environmentBusy.value) return
+  environmentBusy.value = true
+  environmentProblem.value = ''
+  try {
+    const complete = await (action === 'export' ? api.ExportEnvironment : api.ImportEnvironment)(environmentPassword.value)
+    if (!complete) return
+    environmentAction.value = undefined
+    environmentPassword.value = ''
+    store.tell(action === 'export' ? '已导出环境配置' : '已导入环境配置')
+    if (action === 'import') {
+      store.info = await api.Info()
+      await store.refresh()
+    }
+  } catch (reason) {
+    environmentProblem.value = errorText(reason)
+  } finally {
+    environmentBusy.value = false
+  }
+}
+
 </script>
 
 <template>
@@ -111,6 +144,13 @@ async function openDataFolder() {
       <section class="card settings-card">
         <div class="card-heading"><div><h2>本地数据</h2><p>保存项目配置、执行记录、日志和制品。</p></div></div>
         <div class="settings-row"><div><strong>数据目录</strong><code>{{ store.info?.dataDir ?? '—' }}</code></div><el-button @click="openDataFolder"><ExternalLink :size="15" />打开目录</el-button></div>
+        <div class="settings-row">
+          <div><strong>环境配置备份</strong><small>使用加密 ZIP 在其他机器恢复流水线、标签、变量、凭证和自定义工具定义。</small></div>
+          <div class="row-actions">
+            <el-button @click="openEnvironment('export')"><Download :size="15" />导出</el-button>
+            <el-button @click="openEnvironment('import')"><Upload :size="15" />导入</el-button>
+          </div>
+        </div>
         <div class="settings-row">
           <div>
             <strong>应用版本</strong>
@@ -147,6 +187,24 @@ async function openDataFolder() {
       </section>
     </template>
   </div>
+  <Modal v-if="environmentAction" :title="environmentAction === 'export' ? '导出环境配置' : '导入环境配置'"
+    :busy="environmentBusy" @close="environmentAction = undefined; environmentPassword = ''">
+    <el-form label-position="top" class="form-stack" @submit.prevent="transferEnvironment">
+      <p v-if="environmentAction === 'export'" class="muted">备份仅包含可迁移配置。项目、执行历史、日志、制品和本机工具路径不包含在备份中。</p>
+      <p v-else class="muted">导入会合并配置并更新匹配的标签、变量和凭证。遇到不同内容的同编号流水线版本时会取消本次导入。</p>
+      <el-form-item label="备份密码">
+        <el-input v-model="environmentPassword" type="password" show-password autocomplete="off"
+          :placeholder="environmentAction === 'export' ? '至少 8 个字符，导入时需要相同密码' : '输入导出时设置的密码'" />
+      </el-form-item>
+      <div v-if="environmentProblem" class="inline-error" role="alert">{{ environmentProblem }}</div>
+      <div class="dialog-actions">
+        <el-button :disabled="environmentBusy" @click="environmentAction = undefined; environmentPassword = ''">取消</el-button>
+        <el-button type="primary" native-type="submit" :disabled="!environmentPassword" :loading="environmentBusy">
+          {{ environmentAction === 'export' ? '选择保存位置' : '选择备份文件并导入' }}
+        </el-button>
+      </div>
+    </el-form>
+  </Modal>
 </template>
 
 <style scoped>

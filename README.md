@@ -38,6 +38,10 @@ Windows 版由独立的 PowerShell 脚本等待应用退出，再替换当前正
 
 应用自身的日志保存在数据目录下的 `logs/app.log`，包括数据库打开失败、更新器初始化失败和桌面框架日志。可以从「设置 → 本地数据 → 打开目录」找到它。
 
+项目管理和流水线默认按环境标签分组。项目标签来自默认流水线。关闭项目的标签分组后，列表按项目的「分组」字段展示。项目管理保存的顺序也供执行中心和制品管理使用。复制项目会复用源码目录和构建配置，保存前需要重选默认流水线，执行工作流可按需重新关联。
+
+「设置 → 环境配置备份」可导出密码加密的 ZIP，并用同一密码在另一台机器导入。备份包含应用设置、流水线及历史版本、标签、全局变量、凭证和自定义工具定义。凭证在导入机器上以本机密钥重新加密。本机工具路径需要在目标机器配置。导入按配置标识合并，遇到内容不同的同编号流水线版本会回滚本次导入。
+
 ## 工具链版本
 
 在「工具链 → 管理版本」中，可以为 Go、Node.js、Python、JDK、Groovy、Maven、Gradle、Task、Wails 3 和 Wails v2 批量安装当前平台的常用版本，也可以登记本机已有的工具版本。每个自动安装的版本都有独立目录。首次配置时会选用一个可用版本作为默认值，之后可以随时切换或恢复自动检测。
@@ -59,6 +63,29 @@ Flutter 可在 Windows x64、Linux x64 和 macOS 的「管理版本」中安装�
 预览时会展开内联正文中的 `${params.name}`、`${vars.name}`、`${global.uuid}` 等引用。引用值按原文插入，写在字符串或 YAML 值里时按对应语言规则处理引号和转义。选择项目文件时，可以在文件路径和参数中引用变量。每行填写一个参数。脚本输出写入构建日志。
 
 Taskfile 组件接收 Taskfile YAML，在项目工作目录运行。参数里可以填写任务名，留空时运行 `default`。
+
+`${runtime.workspacePath}` 在项目构建和独立流水线中都表示本次运行的工作目录。步骤可指定相对于该目录的子目录，留空沿用上一步，选择「当前项目的工作目录」可返回根目录。流水线会在启动步骤前检查目录，目录可以由前一步创建。每个步骤可配置一个 Post 组件。主流程结束后，按主步骤顺序执行已经开始过的步骤的 Post，包括失败步骤，整次执行取消或超时后停止启动新步骤。
+
+## Git 与 Act
+
+「Git · VCS」步骤支持 Clone、Checkout、New Branch、Pull、Fetch、Tag、Push、Commit 和 Status。Clone 的目标留空时直接使用当前步骤工作目录，该目录须为空。也可以指定相对的克隆目录，并用后续步骤的工作目录进入仓库。HTTP/HTTPS 可选已登记的 Git 凭证，SSH 沿用本机 SSH 认证与主机校验。Pull 使用快进模式。Commit 留空暂存路径时提交已暂存的内容。
+
+「工具链 → Act · GitHub Actions → 管理版本」可直接安装官方发行包。Act 组件支持 Host 本机、Docker Linux 容器和 SSH Remote。Remote 模式把项目传到目标机器的独立临时目录，目标机器需要 Act、SFTP 和工作流用到的工具。启用制品上传后，Act 收到的文件会进入本次执行的制品记录，Remote 会先将文件下载到本机。
+
+组件优先读取项目根目录的 `Act.yml`。它可以是包含 `jobs` 的标准 GitHub Actions 工作流，也可以是运行配置，例如下方的 YAML。编辑器中的设置优先于文件中的同名项。未指定工作流时使用 `.github/workflows`。本机 Act 的缓存位于数据目录的 `cache/act`，远程缓存位于远程数据目录的 `cache/act`。
+
+```yaml
+workflow: .github/workflows/build.yml
+event: workflow_dispatch
+job: build
+inputs:
+  profile: test
+matrix:
+  os: ubuntu-latest
+artifacts: true
+```
+
+Act 无法覆盖 GitHub Actions 的全部行为，OIDC、托管服务、专用 runner 镜像和部分制品流程可能需要单独定制。Docker 模式需要可用的 Linux Docker 引擎。默认镜像的预装工具有限，可按 runner 标签映射所需镜像。容器上传制品时必须能访问制品服务。darwin-universal 构建需使用 macOS 本机或 macOS SSH 主机。
 
 ## 制品归档
 

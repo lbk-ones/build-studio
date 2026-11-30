@@ -35,6 +35,7 @@ function update(key: string, value: string) {
     <el-form-item label="文件路径">
       <ReferenceInput :model-value="settings.source" placeholder="绝对路径，或相对于项目工作目录的路径" @update:model-value="update('source', $event ?? '')" />
       <small>查询可使用 <code>.</code> 表示项目工作目录，结果写入执行日志。</small>
+      <small v-if="settings.operation === 'delete'">独立流水线删除整个 <code>${runtime.workspacePath}</code> 的 Post 会在其他 Post 之后执行。已登记项目的工作目录受保护。</small>
     </el-form-item>
     <el-form-item v-if="settings.operation === 'move' || settings.operation === 'copy'" label="目标路径">
       <ReferenceInput :model-value="settings.destination" placeholder="目标文件或文件夹的完整路径" @update:model-value="update('destination', $event ?? '')" />

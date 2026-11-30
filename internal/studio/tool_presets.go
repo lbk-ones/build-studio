@@ -18,6 +18,7 @@ var flutterStable = []struct{ version, revision string }{
 }
 
 var commonToolVersions = map[string][]string{
+	"act":    {"0.2.99", "0.2.89"},
 	"go":     {"1.26.11", "1.25.13", "1.24.13"},
 	"node":   {"26.13.1", "24.22.3", "22.23.5"},
 	"python": {"3.14.10", "3.13.18", "3.12.16"},
@@ -70,6 +71,13 @@ func presetRelease(name, version string) toolRelease {
 		ext, exe = ".zip", ".exe"
 	}
 	switch name {
+	case "act":
+		if arch == "amd64" {
+			arch = "x86_64"
+		}
+		releaseOS := map[string]string{"windows": "Windows", "darwin": "Darwin", "linux": "Linux"}
+		base := "https://github.com/nektos/act/releases/download/v" + version + "/"
+		return toolRelease{url: base + "act_" + releaseOS[osName] + "_" + arch + ext, checksum: base + "checksums.txt", executable: "act" + exe}
 	case "flutter":
 		executable := "flutter/bin/flutter"
 		if osName == "windows" {

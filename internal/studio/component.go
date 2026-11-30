@@ -32,6 +32,8 @@ type componentPlan struct {
 	studio *Studio
 	// dir 是已解析的项目工作目录，用来定位可执行程序或解析相对路径。
 	dir string
+	// cleanupDir 是独立流水线 Post 可删除的本次执行专用目录。
+	cleanupDir string
 	// projectID 是本次预览所属的项目，用于限制对其他执行记录的访问。
 	projectID string
 	// pipeline 是本次预览采用的流水线定义，供组件识别特定的内置模板行为。

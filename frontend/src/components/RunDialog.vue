@@ -100,7 +100,8 @@ async function start() {
             <el-tag v-if="step.tool" size="small" type="info">{{ step.tool }}{{ step.toolVersion ? ' · ' + step.toolVersion : '' }}</el-tag>
           </div>
           <code v-if="step.path">{{ [step.path, ...(step.args ?? [])].map(value => JSON.stringify(value)).join(' ') }}</code>
-          <code v-else class="delivery-detail">{{ step.detail || step.pattern }}</code>
+          <code v-if="!step.path || step.component === 'act'" class="delivery-detail">{{ step.detail || step.pattern }}</code>
+          <small v-if="step.workDir">工作目录 · {{ step.workDir === '.' ? '项目工作目录' : step.workDir }}</small>
           <details v-if="step.settings?.source === 'inline' && step.settings?.script" class="script-preview">
             <summary>查看内联脚本</summary>
             <code class="delivery-detail">{{ step.settings.script }}</code>

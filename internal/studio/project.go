@@ -4,7 +4,6 @@ import (
 	"build-studio/internal/process"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"go/parser"
@@ -40,19 +39,47 @@ func (s *Studio) Projects() ([]Project, error) {
 
 // MoveProject 将项目移到另一个项目前面或后面，保留其余项目的相对顺序。
 func (s *Studio) MoveProject(ctx context.Context, projectID, anchorID string, after bool) error {
+	return s.moveProject(ctx, projectID, anchorID, after, false)
+}
+
+func (s *Studio) MoveProjectInGroup(ctx context.Context, projectID, anchorID string, after bool) error {
+	return s.moveProject(ctx, projectID, anchorID, after, true)
+}
+
+func (s *Studio) moveProject(ctx context.Context, projectID, anchorID string, after, byGroup bool) error {
 	moved := false
 	err := s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
-		rows, err := orderedProjects(tx).Fields("project.id AS id").All()
+		projects, err := listJSON[Project](orderedProjects(tx), "definition")
 		if err != nil {
 			return err
 		}
-		ids := make([]string, len(rows))
-		for i, row := range rows {
-			ids[i] = row["id"].String()
+		source := slices.IndexFunc(projects, func(p Project) bool { return p.ID == projectID })
+		if source < 0 {
+			return fmt.Errorf("项目列表已变化，请刷新后重试")
+		}
+		tags := make(map[string]string)
+		for _, template := range templates {
+			tags[template.ID] = pipelineTagID(template.TagID)
+		}
+		rows, err := tx.GetAll("SELECT p.id, json_extract(pv.definition, '$.tagId') AS tag FROM pipeline p JOIN pipeline_version pv ON pv.id=p.id AND pv.version=p.version")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			tags[row["id"].String()] = pipelineTagID(row["tag"].String())
+		}
+		project := projects[source]
+		var ids []string
+		var positions []int
+		for i, candidate := range projects {
+			if pipelineTagID(tags[candidate.PipelineID]) == pipelineTagID(tags[project.PipelineID]) &&
+				(!byGroup || candidate.Group == project.Group) {
+				ids, positions = append(ids, candidate.ID), append(positions, i)
+			}
 		}
 		from, to := slices.Index(ids, projectID), slices.Index(ids, anchorID)
-		if from < 0 || to < 0 {
-			return fmt.Errorf("项目列表已变化，请刷新后重试")
+		if to < 0 {
+			return fmt.Errorf("项目只能在同一标签内排序，分组列表中还须属于同一项目分组")
 		}
 		if from == to {
 			return nil
@@ -67,11 +94,14 @@ func (s *Studio) MoveProject(ctx context.Context, projectID, anchorID string, af
 			return nil
 		}
 		ids = slices.Insert(slices.Delete(ids, from, from+1), to, projectID)
-		for position, id := range ids {
+		for i, position := range positions {
+			projects[position].ID = ids[i]
+		}
+		for position, project := range projects {
 			if _, err := tx.Exec(`
 				INSERT INTO project_order (project_id, position) VALUES (?, ?)
 				ON CONFLICT(project_id) DO UPDATE SET position = excluded.position
-			`, id, position); err != nil {
+			`, project.ID, position); err != nil {
 				return err
 			}
 		}
@@ -96,6 +126,9 @@ func (s *Studio) Import(ctx context.Context, request ImportRequest) (Project, er
 		Source: request.Source,
 	}
 	value := strings.TrimSpace(request.Value)
+	if p.Source == standalonePipelineSource {
+		return s.addPipelineProject(ctx, p, value, request.Pipeline)
+	}
 	if value == "" {
 		return p, fmt.Errorf("请选择项目目录或输入 Git 仓库地址")
 	}
@@ -131,33 +164,13 @@ func (s *Studio) Import(ctx context.Context, request ImportRequest) (Project, er
 		}()
 		cloneCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
-		var args []string
-		env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"}
-		if request.CredentialID != "" {
-			repo, err := url.Parse(value)
-			if err != nil || (repo.Scheme != "http" && repo.Scheme != "https") {
-				return p, fmt.Errorf("Git 仓库凭证用于 HTTP 或 HTTPS 克隆")
-			}
-			credential, secret, err := s.credentialSecret(request.CredentialID, "")
-			if err != nil {
-				return p, err
-			}
-			defaultPort := "443"
-			if repo.Scheme == "http" {
-				defaultPort = "80"
-			}
-			_, repoEndpoint, repoErr := endpoint(repo.Host, defaultPort)
-			_, credentialEndpoint, credentialErr := endpoint(credential.Host, defaultPort)
-			if repoErr != nil || credentialErr != nil || credential.Kind != "git" || repoEndpoint != credentialEndpoint {
-				return p, fmt.Errorf("Git 仓库地址与所选凭证的类型或主机不匹配")
-			}
-			args = []string{"-c", "credential.helper=", "-c", "http.followRedirects=false"}
-			env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http."+repo.Scheme+"://"+repo.Host+"/.extraHeader",
-				"GIT_CONFIG_VALUE_0=Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte(credential.Username+":"+secret.Secret)),
-				"GIT_TRACE=0", "GIT_TRACE_CURL=0", "GIT_CURL_VERBOSE=0", "GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0")
-		}
 		var output bytes.Buffer
-		err = process.Run(cloneCtx, git, workspaces, append(args, "clone", "--", value, dir), env, &output, &output)
+		args, env, err := s.gitAuthentication(value, request.CredentialID, "", nil)
+		if err != nil {
+			return p, err
+		}
+		args = append(args, gitCloneArgs()...)
+		err = process.Run(cloneCtx, git, workspaces, append(args, "--", value, dir), env, &output, &output)
 		if err != nil {
 			if request.CredentialID != "" {
 				return p, fmt.Errorf("克隆失败，请检查仓库地址、凭证权限和网络连接: %w", err)
@@ -220,20 +233,79 @@ func (s *Studio) addProject(ctx context.Context, p Project, dir, sourceValue str
 			return err
 		}
 		p.Name = name
-		data, err := json.Marshal(p)
-		if err != nil {
+		if err := insertProject(tx, p); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT INTO project (id, path_key, definition) VALUES (?, ?, ?)", p.ID, pathKey(root), string(data)); err != nil {
-			return projectWriteError(err)
-		}
-		return recordProjectImport(tx, p.Source, sourceValue)
+		return recordProjectImport(tx, ProjectImportSource{Source: p.Source, Value: sourceValue})
 	})
 	if err != nil {
 		return p, err
 	}
 	s.changed()
 	return p, nil
+}
+
+func (s *Studio) addPipelineProject(ctx context.Context, p Project, pipelineID string, draft *Pipeline) (Project, error) {
+	if err := validateName(p.Name); err != nil {
+		return p, fmt.Errorf("项目名称 · %w", err)
+	}
+	if (draft == nil) == (pipelineID == "") || (draft != nil && draft.ID != "") {
+		return p, fmt.Errorf("请选择已有流水线或自定义新建流水线")
+	}
+	p.Kind, p.WorkDir, p.PipelineID = standalonePipelineSource, ".", pipelineID
+	var pipeline Pipeline
+	if draft != nil {
+		pipeline = *draft
+		if strings.TrimSpace(pipeline.Name) == "" {
+			pipeline.Name = p.Name
+		}
+		if err := s.normalizePipeline(&pipeline); err != nil {
+			return p, err
+		}
+	}
+	err := s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+		name, err := availableProjectName(tx, p.Name)
+		if err != nil {
+			return err
+		}
+		if draft != nil {
+			if pipeline.Name == p.Name {
+				pipeline.Name = name
+			}
+			if err := writePipeline(tx, &pipeline); err != nil {
+				return err
+			}
+			p.PipelineID = pipeline.ID
+		} else if _, err := pipelineDefinition(tx, pipelineID); err != nil {
+			return err
+		}
+		p.Name = name
+		if err := insertProject(tx, p); err != nil {
+			return err
+		}
+		if draft != nil {
+			if err := linkProjectPipeline(tx, p.ID, p.PipelineID); err != nil {
+				return err
+			}
+		}
+		return recordProjectImport(tx, ProjectImportSource{Source: p.Source, Value: p.PipelineID, Name: p.Name})
+	})
+	if err != nil {
+		return p, err
+	}
+	s.changed()
+	return p, nil
+}
+
+func insertProject(tx gdb.TX, p Project) error {
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO project (id, path_key, definition) VALUES (?, ?, ?)", p.ID, pathKey(p.Path), string(data)); err != nil {
+		return projectWriteError(err)
+	}
+	return nil
 }
 
 // availableProjectName 在导入事务内查找可用的项目名称。
@@ -273,12 +345,20 @@ func projectWriteError(err error) error {
 }
 
 func (s *Studio) SaveProject(p Project) (Project, error) {
+	return s.saveProject(p, p.ID, false)
+}
+
+func (s *Studio) CopyProject(sourceID string, p Project) (Project, error) {
+	return s.saveProject(p, sourceID, true)
+}
+
+func (s *Studio) saveProject(p Project, sourceID string, copyProject bool) (Project, error) {
 	tx, err := s.db.Begin(context.Background())
 	if err != nil {
 		return p, err
 	}
 	defer tx.Rollback()
-	existing, err := readJSON[Project](tx.Model("project").Where("id", p.ID), "definition")
+	existing, err := readJSON[Project](tx.Model("project").Where("id", sourceID), "definition")
 	if err != nil {
 		return p, err
 	}
@@ -287,13 +367,24 @@ func (s *Studio) SaveProject(p Project) (Project, error) {
 		return p, err
 	}
 	p.Path, p.Source = existing.Path, existing.Source
-	p.Remote, p.Branch, p.Commit, p.Dirty = existing.Remote, existing.Branch, existing.Commit, existing.Dirty
-	dir, err := workDir(p)
-	if err != nil {
-		return p, err
+	p.ID = existing.ID
+	if copyProject {
+		p.ID, p.Favorite = id(), false
 	}
-	if p.Kind == "" {
-		p.Kind = detectKind(dir)
+	p.Remote, p.Branch, p.Commit, p.Dirty = existing.Remote, existing.Branch, existing.Commit, existing.Dirty
+	if p.Source == standalonePipelineSource {
+		p.Kind, p.WorkDir = standalonePipelineSource, "."
+	} else {
+		dir, err := workDir(p)
+		if err != nil {
+			return p, err
+		}
+		if p.Kind == "" {
+			p.Kind = detectKind(dir)
+		}
+	}
+	if p.PipelineID == "" {
+		return p, fmt.Errorf("请选择默认流水线")
 	}
 	if _, err := pipelineDefinition(tx, p.PipelineID); err != nil {
 		return p, err
@@ -307,7 +398,12 @@ func (s *Studio) SaveProject(p Project) (Project, error) {
 	if err != nil {
 		return p, err
 	}
-	if _, err := tx.Model("project").Where("id", p.ID).Update(gdb.Map{"definition": string(data)}); err != nil {
+	if copyProject {
+		_, err = tx.Exec("INSERT INTO project (id, path_key, definition) VALUES (?, ?, ?)", p.ID, pathKey(p.Path), string(data))
+	} else {
+		_, err = tx.Model("project").Where("id", p.ID).Update(gdb.Map{"definition": string(data)})
+	}
+	if err != nil {
 		return p, projectWriteError(err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -517,14 +613,18 @@ func workDir(p Project) (string, error) {
 	if p.WorkDir == "" {
 		p.WorkDir = "."
 	}
-	if !filepath.IsLocal(p.WorkDir) {
+	return workspaceSubdir(p.Path, p.WorkDir)
+}
+
+func workspaceSubdir(root, workDir string) (string, error) {
+	if !filepath.IsLocal(workDir) {
 		return "", fmt.Errorf("工作目录必须位于项目内")
 	}
-	dir, err := canonicalDir(filepath.Join(p.Path, p.WorkDir))
+	dir, err := canonicalDir(filepath.Join(root, workDir))
 	if err != nil {
 		return "", err
 	}
-	relative, err := filepath.Rel(p.Path, dir)
+	relative, err := filepath.Rel(root, dir)
 	if err != nil || !filepath.IsLocal(relative) {
 		return "", fmt.Errorf("工作目录必须位于项目内")
 	}

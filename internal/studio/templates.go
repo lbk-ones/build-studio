@@ -3,6 +3,7 @@ package studio
 import "runtime"
 
 var tools = []Tool{
+	{Name: "act", Label: "Act · GitHub Actions", VersionArg: []string{"--version"}},
 	{
 		Name:       "git",
 		Label:      "Git",

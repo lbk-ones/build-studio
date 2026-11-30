@@ -4,8 +4,11 @@ import (
 	"build-studio/internal/studio"
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -104,6 +107,10 @@ func (s *Service) MoveProject(ctx context.Context, projectID, anchorID string, a
 	return s.core.MoveProject(ctx, projectID, anchorID, after)
 }
 
+func (s *Service) MoveProjectInGroup(ctx context.Context, projectID, anchorID string, after bool) error {
+	return s.core.MoveProjectInGroup(ctx, projectID, anchorID, after)
+}
+
 // Import 根据请求登记本地目录，或先克隆 Git 仓库再登记项目。
 // ctx 随调用传入构建引擎，可用于取消克隆和导入期间的 Git 状态查询。
 func (s *Service) Import(ctx context.Context, r studio.ImportRequest) (studio.Project, error) {
@@ -118,6 +125,10 @@ func (s *Service) ProjectImportHistory(ctx context.Context) ([]studio.ProjectImp
 // SaveProject 更新项目名称、工作目录、关联流水线等可编辑设置，并返回保存后的项目。
 // 核心服务会保留原有的项目来源和根目录，校验工作目录及关联流水线。
 func (s *Service) SaveProject(p studio.Project) (studio.Project, error) { return s.core.SaveProject(p) }
+
+func (s *Service) CopyProject(sourceID string, p studio.Project) (studio.Project, error) {
+	return s.core.CopyProject(sourceID, p)
+}
 
 // DeleteProject 按 ID 删除项目登记。
 func (s *Service) DeleteProject(id string) error { return s.core.DeleteProject(id) }
@@ -293,8 +304,50 @@ func (s *Service) OpenArtifactFolder(id string) error {
 	if err != nil {
 		return err
 	}
-	return s.app.Browser.OpenFile(filepath.Dir(item.Path))
+	return s.openFolder(filepath.Dir(item.Path))
 }
 
 // OpenDataFolder 通过系统文件管理器打开当前构建引擎的数据根目录。
-func (s *Service) OpenDataFolder() error { return s.app.Browser.OpenFile(s.core.Root()) }
+func (s *Service) OpenDataFolder() error { return s.openFolder(s.core.Root()) }
+
+func (s *Service) openFolder(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("路径不是目录：%s", path)
+	}
+	if runtime.GOOS == "windows" {
+		// An explicit directory separator prevents Windows resolving a sibling .exe.
+		cmd := exec.Command("explorer.exe", filepath.Clean(path)+string(filepath.Separator))
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Process.Release()
+	}
+	return s.app.Browser.OpenFile(path)
+}
+
+func (s *Service) ExportEnvironment(ctx context.Context, password string) (bool, error) {
+	path, err := s.app.Dialog.SaveFile().SetFilename("BuildStudio-environment.zip").
+		AddFilter("Build Studio 环境备份", "*.zip").AttachToWindow(s.window).PromptForSingleSelection()
+	if err != nil || path == "" {
+		return false, err
+	}
+	if !strings.EqualFold(filepath.Ext(path), ".zip") {
+		path += ".zip"
+	}
+	err = s.core.ExportEnvironment(ctx, path, password)
+	return err == nil, err
+}
+
+func (s *Service) ImportEnvironment(ctx context.Context, password string) (bool, error) {
+	path, err := s.app.Dialog.OpenFile().SetTitle("导入环境配置").
+		AddFilter("Build Studio 环境备份", "*.zip").AttachToWindow(s.window).PromptForSingleSelection()
+	if err != nil || path == "" {
+		return false, err
+	}
+	err = s.core.ImportEnvironment(ctx, path, password)
+	return err == nil, err
+}

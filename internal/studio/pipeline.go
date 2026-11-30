@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -77,100 +79,133 @@ func (s *Studio) CreateProjectPipeline(projectID string, p Pipeline) (Pipeline, 
 }
 
 func (s *Studio) savePipeline(p Pipeline, projectID string) (Pipeline, error) {
-	p.Name = strings.TrimSpace(p.Name)
-	if err := validateName(p.Name); err != nil {
+	if err := s.normalizePipeline(&p); err != nil {
 		return p, err
 	}
-	if len(p.Stages) == 0 {
-		return p, fmt.Errorf("请添加至少一个阶段")
-	}
-	p.RequiredParams = slices.Compact(slices.Sorted(slices.Values(p.RequiredParams)))
-	for _, key := range p.RequiredParams {
-		if _, ok := p.Params[key]; !ok || !globalVariableName.MatchString(key) {
-			return p, fmt.Errorf("必填参数 %q 必须先在默认参数中定义", key)
+	err := s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
+		if err := writePipeline(tx, &p); err != nil {
+			return err
 		}
-	}
-	for stageIndex := range p.Stages {
-		stage := &p.Stages[stageIndex]
-		if strings.TrimSpace(stage.Name) == "" || len(stage.Steps) == 0 {
-			return p, fmt.Errorf("每个阶段都需要名称和至少一个步骤")
+		if projectID == "" {
+			return nil
 		}
-		for stepIndex := range stage.Steps {
-			step := &stage.Steps[stepIndex]
-			if step.Timeout < 0 || step.Timeout > 3600 || strings.TrimSpace(step.Name) == "" {
-				return p, fmt.Errorf("请填写步骤名称，超时范围为 0–3600 秒")
-			}
-			component, err := stepComponents.lookup(step.Component)
-			if err != nil {
-				return p, fmt.Errorf("步骤 %s · %w", step.Name, err)
-			}
-			if err := component.handler.normalize(s, step); err != nil {
-				return p, err
-			}
+		if err := linkProjectPipeline(tx, projectID, p.ID); err != nil {
+			return err
 		}
-	}
-	tx, err := s.db.Begin(context.Background())
+		_, err := tx.Exec("UPDATE project SET definition = json_set(definition, '$.pipelineId', ?) WHERE id = ?", p.ID, projectID)
+		return err
+	})
 	if err != nil {
-		return p, err
-	}
-	defer tx.Rollback()
-	p.TagID = pipelineTagID(p.TagID)
-	if _, err := pipelineTag(tx, p.TagID); err != nil {
-		return p, err
-	}
-	p.Builtin = false
-	p.ProjectID = ""
-	if p.ID == "" {
-		p.ID, p.Version = id(), 1
-		_, err = tx.Model("pipeline").Insert(gdb.Map{"id": p.ID, "version": p.Version})
-	} else {
-		version, err := tx.Model("pipeline").Where("id", p.ID).Value("version")
-		if err != nil {
-			return p, err
-		}
-		if version.IsNil() {
-			return p, fmt.Errorf("请先复制内置模板")
-		}
-		if p.Version != version.Int() {
-			return p, fmt.Errorf("流水线版本已更新，请重新打开编辑器")
-		}
-		p.Version++
-		if _, err := tx.Model("pipeline").Where("id", p.ID).Update(gdb.Map{"version": p.Version}); err != nil {
-			return p, err
-		}
-	}
-	if err != nil {
-		return p, err
-	}
-	data, err := json.Marshal(p)
-	if err != nil {
-		return p, err
-	}
-	if _, err = tx.Model("pipeline_version").Insert(gdb.Map{"id": p.ID, "version": p.Version, "definition": string(data)}); err != nil {
-		return p, err
-	}
-	if projectID != "" {
-		result, err := tx.Exec("INSERT INTO project_pipeline (pipeline_id, project_id) SELECT ?, id FROM project WHERE id = ?", p.ID, projectID)
-		if err != nil {
-			return p, err
-		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return p, err
-		}
-		if count == 0 {
-			return p, fmt.Errorf("项目不存在")
-		}
-		if _, err := tx.Exec("UPDATE project SET definition = json_set(definition, '$.pipelineId', ?) WHERE id = ?", p.ID, projectID); err != nil {
-			return p, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
 		return p, err
 	}
 	p.ProjectID = projectID
 	s.changed()
 	return p, nil
+}
+
+func (s *Studio) normalizePipeline(p *Pipeline) error {
+	p.Name = strings.TrimSpace(p.Name)
+	if err := validateName(p.Name); err != nil {
+		return err
+	}
+	if len(p.Stages) == 0 {
+		return fmt.Errorf("请添加至少一个阶段")
+	}
+	p.RequiredParams = slices.Compact(slices.Sorted(slices.Values(p.RequiredParams)))
+	for _, key := range p.RequiredParams {
+		if _, ok := p.Params[key]; !ok || !globalVariableName.MatchString(key) {
+			return fmt.Errorf("必填参数 %q 必须先在默认参数中定义", key)
+		}
+	}
+	for stageIndex := range p.Stages {
+		stage := &p.Stages[stageIndex]
+		if strings.TrimSpace(stage.Name) == "" || len(stage.Steps) == 0 {
+			return fmt.Errorf("每个阶段都需要名称和至少一个步骤")
+		}
+		for stepIndex := range stage.Steps {
+			step := &stage.Steps[stepIndex]
+			if err := s.normalizePipelineStep(step); err != nil {
+				return err
+			}
+			if step.Post != nil {
+				if step.Post.Post != nil {
+					return fmt.Errorf("步骤 %s 的 Post 只能配置一个组件", step.Name)
+				}
+				step.Post.Always = false
+				if err := s.normalizePipelineStep(step.Post); err != nil {
+					return fmt.Errorf("步骤 %s 的 Post · %w", step.Name, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func writePipeline(tx gdb.TX, p *Pipeline) error {
+	p.TagID = pipelineTagID(p.TagID)
+	if _, err := pipelineTag(tx, p.TagID); err != nil {
+		return err
+	}
+	p.Builtin = false
+	p.ProjectID = ""
+	if p.ID == "" {
+		p.ID, p.Version = id(), 1
+		if _, err := tx.Model("pipeline").Insert(gdb.Map{"id": p.ID, "version": p.Version}); err != nil {
+			return err
+		}
+	} else {
+		version, err := tx.Model("pipeline").Where("id", p.ID).Value("version")
+		if err != nil {
+			return err
+		}
+		if version.IsNil() {
+			return fmt.Errorf("请先复制内置模板")
+		}
+		if p.Version != version.Int() {
+			return fmt.Errorf("流水线版本已更新，请重新打开编辑器")
+		}
+		p.Version++
+		if _, err := tx.Model("pipeline").Where("id", p.ID).Update(gdb.Map{"version": p.Version}); err != nil {
+			return err
+		}
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Model("pipeline_version").Insert(gdb.Map{"id": p.ID, "version": p.Version, "definition": string(data)})
+	return err
+}
+
+func linkProjectPipeline(tx gdb.TX, projectID, pipelineID string) error {
+	result, err := tx.Exec("INSERT INTO project_pipeline (pipeline_id, project_id) SELECT ?, id FROM project WHERE id = ?", pipelineID, projectID)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return fmt.Errorf("项目不存在")
+	}
+	return nil
+}
+
+func (s *Studio) normalizePipelineStep(step *Step) error {
+	step.Name = strings.TrimSpace(step.Name)
+	step.WorkDir = strings.TrimSpace(step.WorkDir)
+	if step.Timeout < 0 || step.Timeout > 3600 || step.Name == "" {
+		return fmt.Errorf("请填写步骤名称，超时范围为 0–3600 秒")
+	}
+	if step.WorkDir != "" && !variable.MatchString(step.WorkDir) && !filepath.IsLocal(step.WorkDir) {
+		return fmt.Errorf("步骤 %s 的工作目录必须是项目内的相对路径", step.Name)
+	}
+	component, err := stepComponents.lookup(step.Component)
+	if err != nil {
+		return fmt.Errorf("步骤 %s · %w", step.Name, err)
+	}
+	return component.handler.normalize(s, step)
 }
 
 func (s *Studio) DeletePipeline(pipelineID string) error {
@@ -233,7 +268,7 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 			if source.Status != Succeeded || source.WorkflowSourceID != "" {
 				return plan, fmt.Errorf("仅成功的构建可以执行关联工作流")
 			}
-			if source.StandaloneDir != "" {
+			if strings.HasPrefix(source.ProjectID, "pipeline-") {
 				return plan, fmt.Errorf("独立流水线没有项目关联的工作流")
 			}
 			request.ProjectID = source.ProjectID
@@ -314,8 +349,9 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		"global.uuid":  build.uuid, "global.snowKey": build.snowKey,
 		"git.tag": git.tag, "git.log": git.log,
 		"git.branch": plan.Project.Branch, "git.commit": plan.Project.Commit, "git.shortCommit": short,
-		"runtime.artifactDir": s.artifactDir(plan.Project.ID, artifactExecutionID),
-		"runtime.artifactId":  artifactExecutionID,
+		"runtime.artifactDir":   s.artifactDir(plan.Project.ID, artifactExecutionID),
+		"runtime.artifactId":    artifactExecutionID,
+		"runtime.workspacePath": plan.Dir,
 	}
 	if plan.Tag != nil {
 		values["project.tag"] = plan.Tag.Name + "(" + plan.Tag.Code + ")"
@@ -388,21 +424,67 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	// 按流水线定义顺序展开阶段和步骤。单步解析错误加入 Problems，供界面在预览中集中展示。
 	var toolSteps int
 	pinnedSteps := make(map[string]int)
-	for _, stage := range plan.Pipeline.Stages {
-		for _, step := range stage.Steps {
-			if tool, ok := stepComponents[step.Component].handler.(pinnableTool); ok {
-				toolSteps++
-				if step.ToolVersion != "" {
-					pinnedSteps[tool.toolName(step)]++
-				}
+	var posts []PlannedStep
+	var workspaceCleanups []PlannedStep
+	var relativeDir string
+	planOne := func(stage Stage, step Step, inherited string, post bool) (PlannedStep, string) {
+		if tool, ok := stepComponents[step.Component].handler.(pinnableTool); ok {
+			toolSteps++
+			if step.ToolVersion != "" {
+				pinnedSteps[tool.toolName(step)]++
 			}
-			planned, err := planning.planStep(stage, step)
-			if err != nil {
+		}
+		if step.WorkDir != "" {
+			dir, err := planning.resolve(step.WorkDir)
+			if err != nil || !filepath.IsLocal(dir) {
+				if err == nil {
+					err = fmt.Errorf("工作目录必须是项目内的相对路径")
+				}
+				plan.Problems = append(plan.Problems, step.Name+" · "+err.Error())
+			} else {
+				inherited = filepath.Clean(dir)
+			}
+		}
+		stepPlanning := planning
+		if post && plan.Project.Source == standalonePipelineSource {
+			stepPlanning.cleanupDir = plan.Dir
+		}
+		if inherited != "" {
+			stepPlanning.dir = filepath.Join(plan.Dir, inherited)
+			if dir, err := workspaceSubdir(plan.Dir, inherited); err == nil {
+				stepPlanning.dir = dir
+			} else if !errors.Is(err, os.ErrNotExist) {
 				plan.Problems = append(plan.Problems, step.Name+" · "+err.Error())
 			}
+		}
+		planned, err := stepPlanning.planStep(stage, step)
+		if err != nil {
+			plan.Problems = append(plan.Problems, step.Name+" · "+err.Error())
+		}
+		planned.WorkDir = inherited
+		return planned, inherited
+	}
+	for _, stage := range plan.Pipeline.Stages {
+		for _, step := range stage.Steps {
+			planned, nextDir := planOne(stage, step, relativeDir, false)
+			relativeDir = nextDir
 			plan.Steps = append(plan.Steps, planned)
+			if step.Post != nil {
+				post := *step.Post
+				post.Name = step.Name + " / Post / " + post.Name
+				postPlan, _ := planOne(stage, post, relativeDir, true)
+				postPlan.PostFor = len(plan.Steps)
+				if plan.Project.Source == standalonePipelineSource && postPlan.Component == fileComponent &&
+					postPlan.Settings["operation"] == "delete" && sameWorkspacePath(plan.Dir, postPlan.Settings["source"]) {
+					workspaceCleanups = append(workspaceCleanups, postPlan)
+				} else {
+					posts = append(posts, postPlan)
+				}
+			}
 		}
 	}
+	plan.Steps = append(plan.Steps, posts...)
+	plan.Steps = append(plan.Steps, workspaceCleanups...)
 	for _, name := range slices.Sorted(maps.Keys(missingProjectVersions)) {
 		if pinnedSteps[name] == 0 || pinnedSteps[name] != toolSteps {
 			plan.Problems = append(plan.Problems, "项目指定的工具 · "+missingProjectVersions[name].Error())
@@ -463,7 +545,7 @@ func expandReferences(input string, values map[string]string, stack map[string]b
 			failure = fmt.Errorf("缺少变量 %s", token)
 		case stack[key]:
 			failure = fmt.Errorf("变量循环引用 %s", token)
-		case key == "git.log" || key == "git.tag" || key == "runtime.artifactDir":
+		case key == "git.log" || key == "git.tag" || key == "runtime.artifactDir" || key == "runtime.workspacePath":
 			return value
 		default:
 			stack[key] = true

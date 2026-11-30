@@ -94,6 +94,10 @@ export function Components(): $CancellablePromise<studio$0.Component[] | null> {
     return $Call.ByID(1145043312);
 }
 
+export function CopyProject(sourceID: string, p: studio$0.Project): $CancellablePromise<studio$0.Project> {
+    return $Call.ByID(3095747298, sourceID, p);
+}
+
 /**
  * CreateProjectPipeline 新建一条流水线，并将它登记为 projectID 所指项目的专属流水线。
  * 传入的流水线必须是新定义，创建和项目关联由核心服务在同一事务完成。
@@ -183,6 +187,10 @@ export function Executions(): $CancellablePromise<studio$0.Execution[] | null> {
     return $Call.ByID(3273088099);
 }
 
+export function ExportEnvironment(password: string): $CancellablePromise<boolean> {
+    return $Call.ByID(1555341871, password);
+}
+
 /**
  * ExportLog 打开绑定主窗口的保存对话框，取执行 ID 的前八个字符生成默认 TXT 文件名。
  * 对话框返回空路径时结束操作。选定路径后，由核心服务将日志导出到新文件。
@@ -206,6 +214,10 @@ export function Import(r: studio$0.ImportRequest): $CancellablePromise<studio$0.
     return $Call.ByID(620572585, r);
 }
 
+export function ImportEnvironment(password: string): $CancellablePromise<boolean> {
+    return $Call.ByID(1131970430, password);
+}
+
 /**
  * Info 返回当前平台、构建引擎使用的数据目录、系统托盘开关和应用版本。
  */
@@ -226,6 +238,10 @@ export function InstallToolVersions(name: string, versions: string[] | null): $C
  */
 export function MoveProject(projectID: string, anchorID: string, after: boolean): $CancellablePromise<void> {
     return $Call.ByID(804792218, projectID, anchorID, after);
+}
+
+export function MoveProjectInGroup(projectID: string, anchorID: string, after: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3508842284, projectID, anchorID, after);
 }
 
 /**

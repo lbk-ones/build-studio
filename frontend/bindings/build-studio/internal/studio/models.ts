@@ -281,16 +281,16 @@ export interface GlobalVariable {
 }
 
 /**
- * ImportRequest 提供添加本地项目或克隆远程 Git 仓库所需的输入。
+ * ImportRequest 提供添加本地、Git 或流水线项目所需的输入。
  */
 export interface ImportRequest {
     /**
-     * Source 指定导入方式，可取 local 或 git。
+     * Source 指定导入方式，可取 local、git 或 pipeline。
      */
     "source": string;
 
     /**
-     * Value 在本地导入时为目录路径，在 Git 导入时为远程仓库地址。
+     * Value 是目录路径、Git 仓库地址或已有流水线 ID。
      */
     "value": string;
 
@@ -303,6 +303,11 @@ export interface ImportRequest {
      * CredentialID 是 HTTP 或 HTTPS 克隆时可选的已保存 Git 凭证标识，留空时交由 Git 默认认证机制处理。
      */
     "credentialId"?: string;
+
+    /**
+     * Pipeline 是随流水线项目一起创建的新流水线，与 Value 二选一。
+     */
+    "pipeline"?: Pipeline | null;
 }
 
 /**
@@ -583,6 +588,12 @@ export interface PlannedStep {
      * Env 保存启动本地进程时需要额外设置的环境变量，例如工具链路径。
      */
     "env": { [_ in string]?: string } | null;
+    "workDir"?: string;
+
+    /**
+     * PostFor 是所属主步骤在计划中的位置（从 1 开始）。普通步骤为 0。
+     */
+    "postFor"?: number;
 }
 
 /**
@@ -605,12 +616,12 @@ export interface Project {
     "kind": string;
 
     /**
-     * Source 是项目导入方式，local 表示本地目录，git 表示克隆远程仓库。
+     * Source 是项目导入方式，local 表示本地目录，git 表示克隆远程仓库，pipeline 表示流水线项目。
      */
     "source": string;
 
     /**
-     * Path 是项目根目录的绝对路径，Git 项目位于应用的托管工作区内。
+     * Path 是项目根目录的绝对路径。流水线项目登记时留空，执行时分配目录。
      */
     "path": string;
 
@@ -676,11 +687,12 @@ export interface Project {
 }
 
 /**
- * ProjectImportSource 是添加项目时可再次使用的本地目录或 Git 地址。
+ * ProjectImportSource 是添加项目时可再次使用的本地目录、Git 地址或流水线。
  */
 export interface ProjectImportSource {
     "source": string;
     "value": string;
+    "name"?: string;
 }
 
 /**
@@ -786,6 +798,16 @@ export interface Step {
      * Always 表示前序步骤失败后仍可执行此步骤，整次执行取消或超时后会跳过。
      */
     "always": boolean;
+
+    /**
+     * WorkDir 为空时沿用前一步的目录，否则是相对于当前项目工作目录的路径。
+     */
+    "workDir"?: string;
+
+    /**
+     * Post 是在主流程结束后执行的单个组件。
+     */
+    "post"?: Step | null;
 }
 
 /**

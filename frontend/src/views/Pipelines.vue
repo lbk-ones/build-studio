@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, toRaw } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import type { FormInstance } from 'element-plus'
-import { Archive, ArrowDown, ArrowUp, Bell, Container, Copy, FileTerminal, GripVertical, Plus, Search, Server, Tags, Terminal, Trash2, Upload } from 'lucide-vue-next'
+import { Archive, ArrowDown, ArrowUp, Bell, Container, Copy, FileTerminal, GitBranch, GripVertical, Plus, Search, Server, Tags, Terminal, Trash2, Upload } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
-import DeliveryFields from '../components/DeliveryFields.vue'
+import PipelineStepFields from '../components/PipelineStepFields.vue'
+import StepWorkDir from '../components/StepWorkDir.vue'
+import ProjectSidebar from '../components/ProjectSidebar.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
 import PipelineTagsDialog from '../components/PipelineTagsDialog.vue'
 import PipelineHistoryDialog from '../components/PipelineHistoryDialog.vue'
 import ReferenceInput from '../components/ReferenceInput.vue'
 import { globalParameterReferences } from '../parameterReferences'
-import { api, defaultTagID, errorText, pairText, parameterLines, parsePairs, requiredField, scriptTools, useStudio, type Component, type Credential, type GlobalVariable, type Pipeline, type PipelineTag, type Project, type Stage, type Step, type Tool } from '../studio'
+import { savedStep, stepDraft, type StepDraft } from '../pipelineSteps'
+import { useTagGroups } from '../tagGroups'
+import { api, defaultTagID, errorText, pairText, parameterLines, parsePairs, requiredField, scriptTools, useStudio, type Component, type Credential, type GlobalVariable, type Pipeline, type PipelineTag, type Project, type Stage, type Tool } from '../studio'
 
 const store = useStudio()
 const route = useRoute()
@@ -18,16 +23,16 @@ const router = useRouter()
 const items = ref<Pipeline[]>([])
 const tags = ref<PipelineTag[]>([])
 const tagsOpen = ref(false)
-const tagFilter = ref('')
+const { groupPipelinesByTag: grouped, pipelineTagFilter: tagFilter } = storeToRefs(store)
 const search = ref('')
 const tagsByID = computed(() => new Map(tags.value.map(tag => [tag.id, tag])))
-type StepDraft = Omit<Step, 'args'> & { argsText: string; selectedTool?: string }
 type StageDraft = Omit<Stage, 'steps'> & { steps: StepDraft[] }
 type PipelineDraft = Omit<Pipeline, 'stages'> & { stages: StageDraft[] }
 type OutlineEntry = StageDraft | StepDraft
 const form = ref<FormInstance>()
 const draft = ref<PipelineDraft>()
 const projectSource = ref<Project>()
+const newProjectName = ref('')
 const activeSection = ref<OutlineEntry>()
 const dragSource = shallowRef<{ siblings: OutlineEntry[]; entry: OutlineEntry }>()
 const dropTarget = shallowRef<{ entry: OutlineEntry; after: boolean }>()
@@ -61,10 +66,10 @@ const toolsLoading = ref(false)
 const toolsProblem = ref('')
 const credentials = ref<Credential[]>([])
 const components = ref<Component[]>([])
-const shortcutIcons = { ssh: Server, 'shell-script': FileTerminal, process: Terminal, archive: Archive }
+const shortcutIcons = { 'git-vcs': GitBranch, ssh: Server, 'shell-script': FileTerminal, process: Terminal, archive: Archive }
 const stepShortcuts = computed(() => Object.entries(shortcutIcons).flatMap(([id, icon]) => {
   const component = components.value.find(item => item.id === id)
-  return component ? [{ component, icon }] : []
+  return component ? [{ component, icon, label: id === 'git-vcs' ? 'Git 代码拉取' : component.name }] : []
 }))
 const shortcutStageIndex = computed(() => {
   const index = draft.value?.stages.findIndex(stage =>
@@ -73,11 +78,12 @@ const shortcutStageIndex = computed(() => {
 })
 const shortcutStageName = computed(() =>
   draft.value?.stages[shortcutStageIndex.value]?.name.trim() || `阶段 ${shortcutStageIndex.value + 1}`)
-const toolsByName = computed(() => new Map(tools.value.map(tool => [tool.name, tool])))
+const tagId = (pipeline: Pipeline) => pipeline.tagId ?? defaultTagID
+const { groups, selected, showGroups } = useTagGroups(items, tags, grouped, tagFilter, tagId)
 const visiblePipelines = computed(() => {
   const query = search.value.trim().toLowerCase()
   return items.value.filter(p =>
-    (!tagFilter.value || (p.tagId ?? defaultTagID) === tagFilter.value) &&
+    (!selected.value || tagId(p) === selected.value) &&
     (!query || p.name.toLowerCase().includes(query) || p.description.toLowerCase().includes(query)))
 })
 const custom = computed(() => visiblePipelines.value.filter(p => !p.builtin))
@@ -116,17 +122,15 @@ function chooseComponent(step: StepDraft, component: string) {
   else if (component === 'file-operation') step.settings = { operation: 'list' }
   else if (component === 'upload') step.settings = { protocol: 'sftp' }
   else if (component === 'notify') step.settings = { channel: 'desktop', smtpMode: 'starttls' }
+  else if (component === 'git-vcs') step.settings = { operation: 'clone' }
+  else if (component === 'act') step.settings = { mode: 'docker' }
   else step.settings = {}
 }
 
 function stageDraft({ steps, ...stage }: Stage): StageDraft {
   return {
     ...stage,
-    steps: (steps ?? []).map(({ args, settings, ...step }) => ({
-      ...step,
-      settings: settings && { ...settings },
-      argsText: (args ?? []).join('\n'),
-    })),
+    steps: (steps ?? []).map(stepDraft),
   }
 }
 
@@ -160,7 +164,7 @@ function addDeployment(template?: Pipeline) {
   const stages = draft.value.stages
   const original = stages[0]?.steps[0]
   if (stages.length === 1 && stages[0].steps.length === 1 && original?.component === 'process' &&
-      (!original.name || original.name === firstStepName) && !original.command && !original.argsText) {
+      (!original.name || original.name === firstStepName) && !original.command && !original.argsText && !original.workDir && !original.post) {
     stages.pop()
   }
   const start = stages.length
@@ -179,8 +183,20 @@ async function load() {
 }
 onMounted(async () => {
   await load()
-  const { project, template } = route.query
-  if (pageProblem.value || typeof project !== 'string' || typeof template !== 'string') return
+  const { createProject, derivePipeline, project, template } = route.query
+  if (pageProblem.value) return
+  if (typeof createProject === 'string' && createProject.trim()) {
+    const source = items.value.find(item => item.id === derivePipeline)
+    if (derivePipeline && !source) {
+      pageProblem.value = '来源流水线已不可用，请返回项目管理重新选择'
+      return
+    }
+    newProjectName.value = createProject.trim()
+    edit(source, !!source)
+    if (draft.value) draft.value.name = newProjectName.value
+    return
+  }
+  if (typeof project !== 'string' || typeof template !== 'string') return
   try {
     const source = (await api.Projects())?.find(item => item.id === project)
     const base = items.value.find(item => item.builtin && item.id === template)
@@ -248,24 +264,6 @@ async function afterRestore() {
   await load()
 }
 
-function selectedTool(step: StepDraft) {
-  return step.selectedTool ?? (step.toolVersion || toolsByName.value.has(step.command) ? step.command : '')
-}
-
-function selectTool(step: StepDraft, name: string) {
-  step.selectedTool = name
-  step.toolVersion = ''
-  if (name) step.command = name
-}
-
-function toolVersions(step: StepDraft) {
-  return toolsByName.value.get(scriptTools[step.component] ?? selectedTool(step))?.versions ?? []
-}
-
-function updateStepSetting(step: StepDraft, key: string, value: string) {
-  step.settings = { ...step.settings, [key]: value }
-}
-
 function edit(p?: Pipeline, copy = false) {
   editorProblem.value = ''
   referenceTarget.value = undefined
@@ -274,14 +272,17 @@ function edit(p?: Pipeline, copy = false) {
   endOutlineDrag()
   draft.value = p ? {
     ...structuredClone(toRaw(p)),
+    tagId: tagId(p),
     requiredParams: [...(p.requiredParams ?? [])],
     stages: (p.stages ?? []).map(stageDraft),
   } : {
-    id: '', name: '', description: '', version: 0, builtin: false, tagId: defaultTagID, params: {}, requiredParams: [],
+    id: '', name: '', description: '', version: 0, builtin: false, tagId: selected.value || defaultTagID, params: {}, requiredParams: [],
     stages: [{ name: '构建', steps: [emptyStep()] }],
   }
   if (copy && draft.value) {
     draft.value.id = ''
+    draft.value.version = 0
+    draft.value.projectId = undefined
     draft.value.name += ' 副本'
     draft.value.builtin = false
   }
@@ -293,8 +294,9 @@ function edit(p?: Pipeline, copy = false) {
 function closeEditor() {
   editorProblem.value = ''
   draft.value = undefined
-  if (projectSource.value) {
+  if (projectSource.value || newProjectName.value) {
     projectSource.value = undefined
+    newProjectName.value = ''
     void router.replace('/projects')
   }
 }
@@ -320,19 +322,35 @@ function addStage(index = draft.value?.stages.length ?? 0) {
   void showSection(stages[index], index)
 }
 
-function addStep(stage: StageDraft, stageIndex: number, index = stage.steps.length, component?: Component) {
-  const step = emptyStep(nextOutlineName(component?.name ?? '步骤', stage.steps))
-  if (component) chooseComponent(step, component.id)
-  stage.steps.splice(index, 0, step)
+function insertStep(stage: StageDraft, stageIndex: number, index: number, step: StepDraft, replace = false) {
+  stage.steps.splice(index, replace ? 1 : 0, step)
   void showSection(stage.steps[index], stageIndex, index)
 }
 
-function addQuickStep(component: Component) {
+function addStep(stage: StageDraft, stageIndex: number, index = stage.steps.length) {
+  insertStep(stage, stageIndex, index, emptyStep(nextOutlineName('步骤', stage.steps)))
+}
+
+function addQuickStep(component: Component, label: string) {
   if (!draft.value || busy.value) return
   const { stages } = draft.value
   const index = shortcutStageIndex.value
   if (!stages.length) stages.push({ name: nextOutlineName('阶段'), steps: [] })
-  addStep(stages[index], index, undefined, component)
+  const stage = stages[index]
+  const step = emptyStep(nextOutlineName(label, stage.steps))
+  chooseComponent(step, component.id)
+  if (component.id === 'git-vcs') {
+    step.post = { ...emptyStep('清理工作目录'), component: 'file-operation', settings: {
+      operation: 'delete', source: '${runtime.workspacePath}',
+    } }
+    const [first] = stage.steps
+    if (stage.steps.length === 1 && first.name === firstStepName && first.component === 'process' &&
+        !first.command && !first.argsText && !first.workDir && !first.post && !first.timeout && !first.always && !first.toolVersion) {
+      insertStep(stage, index, 0, step, true)
+      return
+    }
+  }
+  insertStep(stage, index, stage.steps.length, step)
 }
 
 function removeStage(stageIndex: number) {
@@ -427,13 +445,16 @@ async function save() {
     if (!await form.value?.validate().catch(() => false)) return
     const stages = draft.value.stages.map(stage => ({
       ...stage,
-      steps: stage.steps.map(({ argsText, selectedTool: _selectedTool, ...step }) => ({
-        ...step,
-        toolVersion: step.component === 'process' || scriptTools[step.component] ? step.toolVersion : undefined,
-        args: parameterLines(argsText),
-      })),
+      steps: stage.steps.map(savedStep),
     }))
     const pipeline = { ...draft.value, stages, params: parsePairs(params.value) }
+    if (newProjectName.value) {
+      const project = await api.Import({ source: 'pipeline', name: newProjectName.value, value: '', pipeline })
+      await store.refresh()
+      closeEditor()
+      store.tell('已添加 ' + project.name)
+      return
+    }
     if (projectSource.value) {
       await api.CreateProjectPipeline(projectSource.value.id, pipeline)
       await store.refresh()
@@ -480,45 +501,48 @@ async function remove() {
         <el-input v-model="search" class="pipeline-search" aria-label="搜索流水线" placeholder="搜索标题或简介" clearable>
           <template #prefix><Search :size="16" /></template>
         </el-input>
-        <el-select v-model="tagFilter" aria-label="筛选环境标签" class="pipeline-filter">
-          <el-option value="" label="全部标签" />
-          <el-option v-for="tag in tags" :key="tag.id" :value="tag.id" :label="`${tag.name} (${tag.code})`" />
-        </el-select>
+        <el-switch v-model="grouped" aria-label="按标签分组" active-text="按标签分组" />
         <el-button @click="tagsOpen = true"><Tags :size="16" />标签维护</el-button>
         <el-button type="primary" @click="edit()"><Plus :size="18" />新建流水线</el-button>
       </div>
     </header>
     <div v-if="pageProblem && !draft && !removal" class="inline-error" role="alert">{{ pageProblem }}</div>
-    <section class="collection"><h2>自定义流水线</h2>
-      <div v-if="!custom.length" class="card empty-state compact">{{ tagFilter || search.trim() ? '没有匹配的自定义流水线' : '暂无自定义流水线' }}</div>
-      <div v-else class="library-grid"><article v-for="p in custom" :key="p.id" class="card library-card">
-        <h3 :title="p.name">{{ p.name }}</h3>
-        <div class="row-actions"><PipelineTagBadge :tag="tagsByID.get(p.tagId ?? defaultTagID)" /><el-tag size="small">v{{ p.version }}</el-tag></div>
-        <p :title="p.description">{{ p.description }}</p>
-        <div class="stage-chips" :title="stageSummary(p.stages)"><el-tag v-for="(stage, i) in p.stages" :key="i" size="small">{{ stage.name }}</el-tag></div>
-        <div class="row-actions pipeline-card-actions">
-          <el-button @click="edit(p)">编辑</el-button><el-button text @click="historyPipeline = p">版本</el-button>
-          <el-button class="icon-button" text title="复制流水线" aria-label="复制流水线" @click="edit(p, true)"><Copy :size="16" /></el-button>
-          <el-button class="icon-button destructive" type="danger" text title="删除流水线" aria-label="删除流水线" @click="removal = p"><Trash2 :size="16" /></el-button>
-          <el-button class="pipeline-run-button" type="primary" link @click="store.runPipeline(p.id)">执行</el-button>
-        </div>
-      </article></div>
-    </section>
-    <section class="collection"><h2>内置模板</h2>
-      <div v-if="!templates.length" class="card empty-state compact">没有匹配的内置模板</div>
-      <div v-else class="library-grid">
-      <article v-for="p in templates" :key="p.id" class="card library-card">
-        <div class="template-heading">
-          <h3 :title="p.name">{{ p.name }}</h3>
-          <div class="row-actions pipeline-card-actions">
-            <el-button text type="primary" :aria-label="'从模板创建 · ' + p.name" @click="edit(p, true)"><Plus :size="14" />创建</el-button>
-            <el-button class="pipeline-run-button" link type="primary" :aria-label="'执行 · ' + p.name" @click="store.runPipeline(p.id)">执行</el-button>
-          </div>
-        </div>
-        <p :title="p.description">{{ p.description }}</p>
-        <div class="stage-chips" :title="stageSummary(p.stages)"><el-tag v-for="(stage, i) in p.stages" :key="i" size="small">{{ stage.name }}</el-tag></div>
-      </article>
-    </div></section>
+    <div class="project-split" :class="{ 'with-projects': showGroups }">
+      <ProjectSidebar v-if="showGroups" label="流水线标签" count-label="流水线数" :projects="groups" :selected="selected"
+        @select="tagFilter = $event" />
+      <div class="pipeline-collections">
+        <section class="collection"><h2>自定义流水线</h2>
+          <div v-if="!custom.length" class="card empty-state compact">{{ selected || search.trim() ? '没有匹配的自定义流水线' : '暂无自定义流水线' }}</div>
+          <div v-else class="library-grid"><article v-for="p in custom" :key="p.id" class="card library-card">
+            <h3 :title="p.name">{{ p.name }}</h3>
+            <div class="row-actions"><PipelineTagBadge :tag="tagsByID.get(p.tagId ?? defaultTagID)" /><el-tag size="small">v{{ p.version }}</el-tag></div>
+            <p :title="p.description">{{ p.description }}</p>
+            <div class="stage-chips" :title="stageSummary(p.stages)"><el-tag v-for="(stage, i) in p.stages" :key="i" size="small">{{ stage.name }}</el-tag></div>
+            <div class="row-actions pipeline-card-actions">
+              <el-button @click="edit(p)">编辑</el-button><el-button text @click="historyPipeline = p">版本</el-button>
+              <el-button class="icon-button" text title="复制流水线" aria-label="复制流水线" @click="edit(p, true)"><Copy :size="16" /></el-button>
+              <el-button class="icon-button destructive" type="danger" text title="删除流水线" aria-label="删除流水线" @click="removal = p"><Trash2 :size="16" /></el-button>
+              <el-button class="pipeline-run-button" type="primary" link @click="store.runPipeline(p.id)">执行</el-button>
+            </div>
+          </article></div>
+        </section>
+        <section class="collection"><h2>内置模板</h2>
+          <div v-if="!templates.length" class="card empty-state compact">没有匹配的内置模板</div>
+          <div v-else class="library-grid">
+          <article v-for="p in templates" :key="p.id" class="card library-card">
+            <div class="template-heading">
+              <h3 :title="p.name">{{ p.name }}</h3>
+              <div class="row-actions pipeline-card-actions">
+                <el-button text type="primary" :aria-label="'从模板创建 · ' + p.name" @click="edit(p, true)"><Plus :size="14" />创建</el-button>
+                <el-button class="pipeline-run-button" link type="primary" :aria-label="'执行 · ' + p.name" @click="store.runPipeline(p.id)">执行</el-button>
+              </div>
+            </div>
+            <p :title="p.description">{{ p.description }}</p>
+            <div class="stage-chips" :title="stageSummary(p.stages)"><el-tag v-for="(stage, i) in p.stages" :key="i" size="small">{{ stage.name }}</el-tag></div>
+          </article>
+        </div></section>
+      </div>
+    </div>
   </div>
   <PipelineTagsDialog v-if="tagsOpen" :tags="tags" @changed="updateTags" @close="tagsOpen = false" />
   <PipelineHistoryDialog v-if="historyPipeline" :pipeline="historyPipeline" @restored="afterRestore" @close="historyPipeline = undefined" />
@@ -564,7 +588,7 @@ async function remove() {
       :scroll-into-view-options="{ block: 'nearest' }" label-position="top" class="form-stack pipeline-content"
       @focusin="trackReferenceTarget" @submit.prevent="save">
       <div id="pipeline-details" class="form-stack">
-        <p v-if="projectSource" class="muted">保存后，此流水线将成为「{{ projectSource.name }}」的默认流水线。</p>
+        <p v-if="newProjectName || projectSource" class="muted">保存后，此流水线将成为「{{ newProjectName || projectSource?.name }}」的默认流水线。</p>
         <div class="form-grid">
           <el-form-item label="名称" prop="name" :rules="requiredField('名称')"><el-input v-model="draft.name" /></el-form-item>
           <el-form-item label="描述"><el-input v-model="draft.description" /></el-form-item>
@@ -602,6 +626,7 @@ async function remove() {
             <el-form-item class="editor-name" :prop="`stages.${si}.steps.${i}.name`" :rules="requiredField('步骤名称')">
               <el-input v-model="step.name" aria-label="步骤名称" placeholder="步骤名称" />
             </el-form-item>
+            <el-form-item class="editor-workdir"><StepWorkDir v-model="step.workDir" /></el-form-item>
             <el-form-item class="editor-component">
               <el-select :model-value="step.component" filterable placeholder="搜索组件" aria-label="组件" @update:model-value="chooseComponent(step, $event)">
                 <el-option v-for="component in components" :key="component.id" :value="component.id" :label="component.name" />
@@ -611,74 +636,34 @@ async function remove() {
             <el-button class="icon-button" text title="下移步骤" aria-label="下移步骤" :disabled="i === stage.steps.length - 1" @click="move(stage.steps, i, i + 1)"><ArrowDown :size="16" /></el-button>
             <el-button class="icon-button destructive" type="danger" text title="删除步骤" aria-label="删除步骤" @click="removeStep(stage, i)"><Trash2 :size="16" /></el-button>
           </div>
-          <template v-if="step.component === 'process' || scriptTools[step.component]">
-            <div :class="{ 'form-grid': scriptTools[step.component] || selectedTool(step) }">
-              <el-form-item v-if="scriptTools[step.component]" label="脚本来源">
-                  <el-select :model-value="step.settings?.source || 'inline'" aria-label="脚本来源" @update:model-value="updateStepSetting(step, 'source', $event)">
-                  <el-option value="inline" label="内联脚本" />
-                  <el-option value="file" label="项目文件" />
-                </el-select>
-              </el-form-item>
-              <el-form-item v-else label="工具链">
-                <el-select :model-value="selectedTool(step)" aria-label="工具链" filterable :loading="toolsLoading" @update:model-value="selectTool(step, $event)">
-                  <el-option value="" label="自定义命令" />
-                  <el-option v-if="selectedTool(step) && !toolsByName.has(selectedTool(step))" :value="selectedTool(step)" :label="selectedTool(step)" />
-                  <el-option v-for="tool in tools" :key="tool.name" :value="tool.name" :label="tool.label === tool.name ? tool.label : `${tool.label} · ${tool.name}`" />
-                </el-select>
-              </el-form-item>
-              <el-form-item v-if="scriptTools[step.component] || selectedTool(step)" :label="step.component === 'taskfile' || !scriptTools[step.component] ? '工具版本' : '解释器版本'">
-                <el-select :model-value="step.toolVersion || ''" aria-label="工具版本" @update:model-value="step.toolVersion = $event">
-                  <el-option value="" label="跟随项目或全局默认" />
-                  <el-option v-if="step.toolVersion && !toolVersions(step).some(entry => entry.version === step.toolVersion)" :value="step.toolVersion" :label="step.toolVersion + ' · 未配置'" disabled />
-                  <el-option v-for="entry in toolVersions(step)" :key="entry.version" :value="entry.version" :label="entry.available ? entry.version : entry.version + ' · 路径不可用'" :disabled="!entry.available" />
-                </el-select>
-                <small v-if="!toolsLoading && !toolsProblem && !step.toolVersion && !toolVersions(step).some(entry => entry.available)">可在工具链中安装或登记版本。</small>
-              </el-form-item>
+          <PipelineStepFields :step="step" :path="`stages.${si}.steps.${i}`" :tools="tools"
+            :credentials="credentials" :tools-loading="toolsLoading" :tools-problem="toolsProblem" />
+          <details class="step-post">
+            <summary>{{ step.post ? 'Post · ' + step.post.name : 'Post' }}</summary>
+            <div v-if="step.post" class="editor-step form-stack">
+              <div class="editor-row">
+                <el-form-item class="editor-name" :prop="`stages.${si}.steps.${i}.post.name`" :rules="requiredField('Post 名称')">
+                  <el-input v-model="step.post.name" aria-label="Post 名称" placeholder="Post 名称" />
+                </el-form-item>
+                <el-form-item class="editor-workdir">
+                  <StepWorkDir v-model="step.post.workDir" />
+                </el-form-item>
+                <el-form-item class="editor-component">
+                  <el-select :model-value="step.post.component" filterable aria-label="Post 组件" @update:model-value="chooseComponent(step.post, $event)">
+                    <el-option v-for="component in components" :key="component.id" :value="component.id" :label="component.name" />
+                  </el-select>
+                </el-form-item>
+                <el-button class="icon-button destructive" type="danger" text title="移除 Post" aria-label="移除 Post" @click="step.post = undefined"><Trash2 :size="16" /></el-button>
+              </div>
+              <PipelineStepFields :key="outlineKey(step.post)" :step="step.post" :path="`stages.${si}.steps.${i}.post`" :tools="tools"
+                :credentials="credentials" :tools-loading="toolsLoading" :tools-problem="toolsProblem" post />
             </div>
-            <template v-if="scriptTools[step.component]">
-              <el-form-item v-if="step.settings?.source === 'file'" label="脚本文件" :prop="`stages.${si}.steps.${i}.settings.file`" :rules="requiredField('脚本文件路径')">
-                <ReferenceInput :model-value="step.settings?.file" placeholder="相对于项目工作目录" @update:model-value="updateStepSetting(step, 'file', $event)" />
-              </el-form-item>
-              <el-form-item v-else :label="step.component === 'taskfile' ? 'Taskfile 内容' : '脚本内容'" :prop="`stages.${si}.steps.${i}.settings.script`" :rules="requiredField('脚本内容')">
-                <ReferenceInput :model-value="step.settings?.script" class="script-input" type="textarea" :autosize="{ minRows: 6, maxRows: 12 }" resize="none" spellcheck="false" @update:model-value="updateStepSetting(step, 'script', $event)" />
-                <small>支持在预览时展开 <code>${params.name}</code>、<code>${vars.name}</code> 等引用。</small>
-              </el-form-item>
-            </template>
-            <el-form-item v-else-if="!selectedTool(step)" label="可执行程序" :prop="`stages.${si}.steps.${i}.command`" :rules="requiredField('可执行程序')">
-              <ReferenceInput :model-value="step.command" placeholder="命令名称、绝对路径或变量" @update:model-value="step.command = $event; step.selectedTool = ''" />
-            </el-form-item>
-            <el-form-item label="参数">
-              <ReferenceInput v-model="step.argsText" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none" placeholder="每行一个参数" />
-              <small v-if="step.component === 'taskfile'">每行填写一个任务名或 Task 参数，留空运行 default。</small>
-              <small v-else>支持以 # 开头的整行注释。</small>
-            </el-form-item>
-          </template>
-          <template v-else-if="step.component === 'archive'">
-            <el-form-item label="制品操作">
-              <el-select :model-value="step.settings?.operation || 'archive'" aria-label="制品操作"
-                @update:model-value="updateStepSetting(step, 'operation', $event)">
-                <el-option label="归档制品" value="archive" />
-                <el-option label="删除制品" value="delete" />
-              </el-select>
-            </el-form-item>
-            <el-form-item v-if="step.settings?.operation === 'delete'" label="目标执行 ID">
-              <ReferenceInput :model-value="step.settings?.executionId" placeholder="留空使用本次或来源执行"
-                @update:model-value="updateStepSetting(step, 'executionId', $event)" />
-              <small>关联工作流留空时使用来源构建。也可填同一项目的历史执行 ID。</small>
-            </el-form-item>
-            <el-form-item :label="step.settings?.operation === 'delete' ? '删除匹配规则' : '归档匹配规则'"
-              :prop="`stages.${si}.steps.${i}.pattern`" :rules="requiredField('制品匹配规则')">
-              <ReferenceInput v-model="step.pattern" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" resize="none" spellcheck="false"
-                :placeholder="step.settings?.operation === 'delete' ? '例如 dist/**/*.zip' : 'dist\ndeploy.sh\nconfig/*.yml'" />
-              <small v-if="step.settings?.operation === 'delete'">按归档前的相对路径匹配。每行一个文件、目录或 Glob，匹配的制品及其记录会一起删除。</small>
-              <small v-else>每行填写一个相对于项目工作目录的文件、目录或 Glob。目录会递归归档，重复匹配的文件只收录一次。</small>
-            </el-form-item>
-          </template>
-          <DeliveryFields v-else :step="step" :credentials="credentials" />
-          <div class="editor-row editor-options">
-            <el-form-item label="超时秒数"><el-input-number v-model="step.timeout" :min="0" :max="3600" :precision="0" :value-on-clear="0" /></el-form-item>
-            <el-form-item><el-checkbox v-model="step.always">前序失败后仍执行</el-checkbox></el-form-item>
-          </div>
+            <div v-else class="post-empty">
+              <small>主步骤开始后，其 Post 会在主流程结束时执行。</small>
+              <el-button text type="primary" @click="step.post = emptyStep('收尾步骤')"><Plus :size="15" />添加 Post</el-button>
+            </div>
+          </details>
+
         </div>
         <el-button type="primary" text @click="addStep(stage, si)"><Plus :size="15" />添加步骤</el-button>
       </section>
@@ -703,9 +688,9 @@ async function remove() {
       <div v-if="editorProblem" class="inline-error pipeline-error" role="alert">{{ editorProblem }}</div>
       <div v-if="stepShortcuts.length" class="row-actions pipeline-step-shortcuts" role="group" aria-label="快捷添加步骤">
         <span class="muted truncate" :title="shortcutStageName">添加到「{{ shortcutStageName }}」</span>
-        <el-button v-for="{ component, icon } in stepShortcuts" :key="component.id" :disabled="busy"
-          :title="component.description" @click="addQuickStep(component)">
-          <component :is="icon" :size="16" />{{ component.name }}
+        <el-button v-for="{ component, icon, label } in stepShortcuts" :key="component.id" :disabled="busy"
+          :title="component.description" @click="addQuickStep(component, label)">
+          <component :is="icon" :size="16" />{{ label }}
         </el-button>
       </div>
       <div class="pipeline-footer">
@@ -714,7 +699,7 @@ async function remove() {
           <el-button :disabled="busy || !imageDeployment" :title="imageDeployment?.description" @click="addDeployment(imageDeployment)"><Container :size="16" />镜像部署</el-button>
           <el-button :disabled="busy" @click="addNotification"><Bell :size="16" />桌面通知</el-button>
         </div>
-        <div class="row-actions"><el-button :disabled="busy" @click="closeEditor">取消</el-button><el-button type="primary" native-type="submit" form="pipeline-editor" :loading="busy">{{ projectSource ? '创建并关联' : '保存版本' }}</el-button></div>
+        <div class="row-actions"><el-button :disabled="busy" @click="closeEditor">取消</el-button><el-button type="primary" native-type="submit" form="pipeline-editor" :loading="busy">{{ newProjectName ? '创建项目和流水线' : projectSource ? '创建并关联' : '保存版本' }}</el-button></div>
       </div>
     </template>
   </Modal>
@@ -741,7 +726,6 @@ async function remove() {
 .pipelines-page { padding-top: 20px; gap: 14px; }
 .pipelines-page .page-heading { flex-wrap: wrap; }
 .pipelines-page .page-heading .row-actions { flex-wrap: wrap; }
-.pipeline-filter { width: 150px; }
 .pipeline-search { width: 170px; }
 .pipelines-page .collection { gap: 8px; }
 .pipelines-page .library-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 224px), 1fr)); gap: 9px; }

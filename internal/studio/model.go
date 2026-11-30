@@ -21,9 +21,9 @@ type Project struct {
 	Name string `json:"name"`
 	// Kind 是根据项目文件识别或手动设置的构建类型，例如 go、maven 或 custom。
 	Kind string `json:"kind"`
-	// Source 是项目导入方式，local 表示本地目录，git 表示克隆远程仓库。
+	// Source 是项目导入方式，local 表示本地目录，git 表示克隆远程仓库，pipeline 表示流水线项目。
 	Source string `json:"source"`
-	// Path 是项目根目录的绝对路径，Git 项目位于应用的托管工作区内。
+	// Path 是项目根目录的绝对路径。流水线项目登记时留空，执行时分配目录。
 	Path string `json:"path"`
 	// WorkDir 是相对于项目根目录的构建工作目录，空值和 "." 都表示根目录。
 	WorkDir string `json:"workDir"`
@@ -51,22 +51,25 @@ type Project struct {
 	ToolVersions map[string]string `json:"toolVersions"`
 }
 
-// ImportRequest 提供添加本地项目或克隆远程 Git 仓库所需的输入。
+// ImportRequest 提供添加本地、Git 或流水线项目所需的输入。
 type ImportRequest struct {
-	// Source 指定导入方式，可取 local 或 git。
+	// Source 指定导入方式，可取 local、git 或 pipeline。
 	Source string `json:"source"`
-	// Value 在本地导入时为目录路径，在 Git 导入时为远程仓库地址。
+	// Value 是目录路径、Git 仓库地址或已有流水线 ID。
 	Value string `json:"value"`
 	// Name 是可选的项目显示名称，留空时从目录名或仓库名推导。
 	Name string `json:"name"`
 	// CredentialID 是 HTTP 或 HTTPS 克隆时可选的已保存 Git 凭证标识，留空时交由 Git 默认认证机制处理。
 	CredentialID string `json:"credentialId,omitempty"`
+	// Pipeline 是随流水线项目一起创建的新流水线，与 Value 二选一。
+	Pipeline *Pipeline `json:"pipeline,omitempty"`
 }
 
-// ProjectImportSource 是添加项目时可再次使用的本地目录或 Git 地址。
+// ProjectImportSource 是添加项目时可再次使用的本地目录、Git 地址或流水线。
 type ProjectImportSource struct {
 	Source string `json:"source"`
 	Value  string `json:"value"`
+	Name   string `json:"name,omitempty"`
 }
 
 // Component 描述流水线编辑器中可选的一种步骤组件。
@@ -105,6 +108,10 @@ type Step struct {
 	Timeout int `json:"timeout"`
 	// Always 表示前序步骤失败后仍可执行此步骤，整次执行取消或超时后会跳过。
 	Always bool `json:"always"`
+	// WorkDir 为空时沿用前一步的目录，否则是相对于当前项目工作目录的路径。
+	WorkDir string `json:"workDir,omitempty"`
+	// Post 是在主流程结束后执行的单个组件。
+	Post *Step `json:"post,omitempty"`
 }
 
 // Stage 将流水线中的一组步骤按执行顺序组织起来。
@@ -260,7 +267,10 @@ type PlannedStep struct {
 	// Always 表示整次执行仍有效时，即使前序步骤失败也可以执行此步骤。
 	Always bool `json:"always"`
 	// Env 保存启动本地进程时需要额外设置的环境变量，例如工具链路径。
-	Env map[string]string `json:"env"`
+	Env     map[string]string `json:"env"`
+	WorkDir string            `json:"workDir,omitempty"`
+	// PostFor 是所属主步骤在计划中的位置（从 1 开始）。普通步骤为 0。
+	PostFor int `json:"postFor,omitempty"`
 }
 
 // Plan 保存一次执行的预览结果，也作为实际执行及后续重跑的配置快照。

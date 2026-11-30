@@ -28,6 +28,7 @@ export const kinds: Record<string, string> = {
   go: 'Go', maven: 'Java / Maven', gradle: 'Java / Gradle', npm: 'Node.js / npm',
   pnpm: 'Node.js / pnpm', yarn: 'Node.js / Yarn', task: 'Task', flutter: 'Flutter', cargo: 'Rust',
   dotnet: '.NET', cmake: 'C / C++', python: 'Python', docker: 'Docker', make: 'Make', custom: '通用',
+  pipeline: '流水线项目',
 }
 
 export const scriptTools: Partial<Record<string, string>> = {
@@ -105,7 +106,10 @@ export const useStudio = defineStore('studio', () => {
   const groupArtifacts = ref(false)
   const artifactProject = ref('')
   const projectSearch = ref('')
+  const groupProjectsByTag = ref(true)
   const projectTagFilter = ref('')
+  const groupPipelinesByTag = ref(true)
+  const pipelineTagFilter = ref('')
   let timer: ReturnType<typeof setTimeout>
 
   function tell(message: string) {
@@ -139,7 +143,7 @@ export const useStudio = defineStore('studio', () => {
   return {
     info, overview, notice, error, revision, importOpen, runRequest,
     groupExecutions, executionProject, executionPage, executionStatus, executionCounts,
-    groupArtifacts, artifactProject, projectSearch, projectTagFilter,
+    groupArtifacts, artifactProject, projectSearch, groupProjectsByTag, projectTagFilter, groupPipelinesByTag, pipelineTagFilter,
     tell, refresh, run, runPipeline, runWorkflow,
   }
 })

@@ -39,6 +39,7 @@ const { projects: executionProjects, selected: selectedProject, showProjects } =
 )
 const detailFromArtifacts = computed(() => route.query.from === 'artifacts')
 const active = computed(() => !!run.value && activeStatus.includes(run.value.status))
+const independentRun = computed(() => !!run.value?.standaloneDir && run.value.projectId.startsWith('pipeline-'))
 const workflowProjects = computed(() => new Set(
   (store.overview?.projects ?? []).filter(project => project.workflowPipelineId).map(project => project.id),
 ))
@@ -179,9 +180,9 @@ async function action(task: () => Promise<unknown>, success = '') {
         </el-button>
         <RouterLink v-if="run?.workflowSourceId" :to="'/executions/' + run.workflowSourceId" class="text-link back-link">查看来源执行</RouterLink>
       </div>
-      <header class="page-heading"><div><h1>{{ run ? run.projectName + ' #' + run.number : '执行详情' }}</h1><p v-if="run"><template v-if="!run.standaloneDir">{{ run.pipeline }} · </template>v{{ run.version }} · {{ formatTime(run.startedAt || run.createdAt) }}</p></div>
+      <header class="page-heading"><div><h1>{{ run ? run.projectName + ' #' + run.number : '执行详情' }}</h1><p v-if="run"><template v-if="!independentRun">{{ run.pipeline }} · </template>v{{ run.version }} · {{ formatTime(run.startedAt || run.createdAt) }}</p></div>
         <div v-if="run" class="row-actions execution-actions">
-          <el-tag v-if="run.standaloneDir" size="small" type="info">独立执行</el-tag>
+          <el-tag v-if="independentRun" size="small" type="info">独立执行</el-tag>
           <PipelineTagBadge :tag="run.tag" /><Status :status="run.status" />
           <RouterLink :to="artifactsLink(run.id)" class="button"><Package :size="16" />查看制品</RouterLink>
           <el-button v-if="active" type="danger" plain @click="action(() => api.Cancel(id))"><Square :size="14" />取消任务</el-button>

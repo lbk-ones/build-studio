@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/gogf/gf/v2/database/gdb"
 )
@@ -18,18 +19,31 @@ func (s *Studio) ProjectImportHistory(ctx context.Context) ([]ProjectImportSourc
 	}
 	history := make([]ProjectImportSource, 0, len(rows))
 	for _, row := range rows {
-		history = append(history, ProjectImportSource{Source: row["source"].String(), Value: row["value"].String()})
+		entry := ProjectImportSource{Source: row["source"].String(), Value: row["value"].String()}
+		if entry.Source == standalonePipelineSource {
+			if err := json.Unmarshal([]byte(entry.Value), &entry); err != nil {
+				return nil, err
+			}
+		}
+		history = append(history, entry)
 	}
 	return history, nil
 }
 
-func recordProjectImport(tx gdb.TX, source, value string) error {
-	key := value
-	if source == "local" {
+func recordProjectImport(tx gdb.TX, entry ProjectImportSource) error {
+	key, value := entry.Value, entry.Value
+	switch entry.Source {
+	case "local":
 		key = pathKey(value)
+	case standalonePipelineSource:
+		data, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		value = string(data)
 	}
 	// 重新写入的来源获得新的 ID，移动到历史记录顶部。
-	if _, err := tx.Exec("INSERT OR REPLACE INTO project_import_history (source, source_key, value) VALUES (?, ?, ?)", source, key, value); err != nil {
+	if _, err := tx.Exec("INSERT OR REPLACE INTO project_import_history (source, source_key, value) VALUES (?, ?, ?)", entry.Source, key, value); err != nil {
 		return err
 	}
 	_, err := tx.Exec("DELETE FROM project_import_history WHERE id IN (SELECT id FROM project_import_history ORDER BY id DESC LIMIT -1 OFFSET ?)", projectImportHistoryLimit)
@@ -58,7 +72,7 @@ func seedProjectImportHistory(tx gdb.TX) error {
 		default:
 			continue
 		}
-		if err := recordProjectImport(tx, source, value); err != nil {
+		if err := recordProjectImport(tx, ProjectImportSource{Source: source, Value: value}); err != nil {
 			return err
 		}
 	}
