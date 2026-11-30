@@ -28,6 +28,7 @@ type Studio struct {
 	closed          bool
 	restarting      bool
 	wg              sync.WaitGroup
+	agents          *agentGateway
 }
 
 func Open(root string, notify func()) (*Studio, error) {
@@ -53,6 +54,7 @@ func Open(root string, notify func()) (*Studio, error) {
 		active:       make(map[string]bool),
 		toolInstalls: make(map[string]context.CancelFunc),
 	}
+	s.agents = newAgentGateway(s)
 	if err := s.recoverArtifactTrash(); err != nil {
 		db.Close(context.Background())
 		return nil, err
@@ -78,6 +80,7 @@ func (s *Studio) Close() {
 	s.pump()
 	s.mu.Unlock()
 	s.wg.Wait()
+	s.agents.close()
 	if err := s.db.Close(context.Background()); err != nil {
 		log.Print(err)
 	}
@@ -141,6 +144,9 @@ func (s *Studio) recover() error {
 		return err
 	}
 	for _, run := range runs {
+		if run.AgentID != "" {
+			continue
+		}
 		now := stamp()
 		run.Status, run.FinishedAt, run.Error = Interrupted, now, "上次退出时任务尚未结束"
 		for i, step := range run.Steps {

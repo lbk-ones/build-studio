@@ -159,7 +159,7 @@ async function removeArtifacts() {
           <el-table-column label="执行记录" min-width="165" show-overflow-tooltip>
             <template #default="{ row: group }">
               <strong>{{ group.projectName }}<template v-if="group.number"> #{{ group.number }}</template></strong>
-              <div v-if="group.pipeline" class="muted">{{ group.pipeline }}</div>
+              <div v-if="group.pipeline" class="muted">{{ group.pipeline }}<template v-if="group.agentName"> · {{ group.agentName }}</template></div>
             </template>
           </el-table-column>
           <el-table-column label="环境标签" min-width="110">

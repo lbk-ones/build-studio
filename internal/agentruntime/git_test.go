@@ -1,0 +1,96 @@
+package agentruntime
+
+import (
+	"context"
+	"encoding/pem"
+	"net/http/cgi"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	p "build-studio/pkg/agentprotocol"
+)
+
+func TestCheckoutUsesApprovedCommit(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("Git executable unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	gitRun := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, git, args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	serverRoot := t.TempDir()
+	repo := filepath.Join(serverRoot, "fixture.git")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(repo, "init", "-q")
+	gitRun(repo, "config", "user.email", "fixture@example.invalid")
+	gitRun(repo, "config", "user.name", "Fixture")
+	filename := filepath.Join(repo, "source.txt")
+	if err := os.WriteFile(filename, []byte("approved\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(repo, "add", "source.txt")
+	gitRun(repo, "commit", "-qm", "approved")
+	commit := gitRun(repo, "rev-parse", "HEAD")
+	if err := os.WriteFile(filename, []byte("new HEAD\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(repo, "commit", "-qam", "new HEAD")
+	backendName := "git-http-backend"
+	if runtime.GOOS == "windows" {
+		backendName += ".exe"
+	}
+	backend := filepath.Join(gitRun(repo, "--exec-path"), backendName)
+	if _, err := os.Stat(backend); err != nil {
+		t.Skipf("Git HTTP backend unavailable: %v", err)
+	}
+	server := httptest.NewTLSServer(&cgi.Handler{Path: backend, Root: "/", Env: []string{
+		"GIT_PROJECT_ROOT=" + filepath.ToSlash(serverRoot), "GIT_HTTP_EXPORT_ALL=1",
+	}})
+	defer server.Close()
+	root := t.TempDir()
+	ca := filepath.Join(root, "git-ca.crt")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_SSL_CAINFO", ca)
+	agent, err := Open(root, "git-test", Config{Gateway: "wss://127.0.0.1:18765/agent/v1/ws"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	task, err := createTaskJournal(filepath.Join(root, "journal", "tasks"), storedTask{TaskRef: p.TaskRef{TaskID: p.ID(), Attempt: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	err = agent.checkout(ctx, task, p.Workspace{Repository: server.URL + "/fixture.git", Commit: commit}, target)
+	if err != nil {
+		for seq := uint64(1); seq <= task.seq; seq++ {
+			if event, readErr := task.read(seq); readErr == nil {
+				t.Log(event.Event.Data)
+			}
+		}
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(target, "source.txt"))
+	if err != nil || string(content) != "approved\n" {
+		t.Fatalf("checkout: %q, %v", content, err)
+	}
+}

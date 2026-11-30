@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { Events, Window } from '@wailsio/runtime'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { Activity, Box, Braces, CheckCircle2, ChevronRight, CircleAlert, Cpu, FolderGit2, GitFork, KeyRound,
-  LayoutDashboard, Minus, Package, Settings, Square, Copy, X } from 'lucide-vue-next'
+  LayoutDashboard, Minus, Package, Server, Settings, Square, Copy, X } from 'lucide-vue-next'
 import { api, errorText, useStudio } from './studio'
 import { useUpdate } from './update'
 import ImportDialog from './components/ImportDialog.vue'
@@ -29,6 +29,7 @@ const groups = [
     { path: '/parameters', name: '参数和变量', icon: Braces },
     { path: '/components', name: '组件库', icon: Box },
     { path: '/tools', name: '工具链', icon: Cpu },
+    { path: '/agents', name: '远程 Agent', icon: Server },
     { path: '/credentials', name: '凭证管理', icon: KeyRound },
   ] },
   { name: '构建交付', items: [
@@ -137,7 +138,7 @@ async function quit(action: string) {
     <UpdateDialog />
     <Modal v-if="closeRequest" title="仍有任务在运行" @close="closeRequest = false">
       <p v-if="closeToTray" class="muted">隐藏到托盘后，构建和工具安装会继续运行。</p>
-      <p v-else class="muted">退出 Build Studio 会取消未完成的构建和工具安装。已有日志和已安装的版本会保留。</p>
+      <p v-else class="muted">退出会取消本机构建和工具安装。远程任务会继续执行，Agent 重连后会同步日志与状态。</p>
       <div class="dialog-actions">
         <el-button @click="closeRequest = false">返回</el-button>
         <el-button v-if="store.info?.tray" :type="closeToTray ? 'primary' : 'default'" @click="quit('tray')">隐藏到托盘</el-button>

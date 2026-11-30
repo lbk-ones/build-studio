@@ -98,6 +98,13 @@ func (s *Studio) ReadLog(id string, offset int64) (LogPage, error) {
 		return LogPage{}, err
 	}
 	size := info.Size()
+	if run.AgentID != "" {
+		committed, err := s.db.Model("agent_remote_task").Where("task_id", id).Value("log_bytes")
+		if err != nil {
+			return LogPage{}, err
+		}
+		size = min(size, committed.Int64())
+	}
 	offset = min(max(offset, 0), size)
 	buf := make([]byte, min(size-offset, 64*1024))
 	n, err := w.file.ReadAt(buf, offset)
@@ -138,7 +145,17 @@ func (s *Studio) ExportLog(id, path string) error {
 	if err != nil {
 		return fmt.Errorf("无法创建导出文件（请选择尚未存在的文件名）: %w", err)
 	}
-	_, err = io.Copy(target, source.file)
+	var reader io.Reader = source.file
+	if run.AgentID != "" {
+		committed, queryErr := s.db.Model("agent_remote_task").Where("task_id", id).Value("log_bytes")
+		if queryErr != nil {
+			target.Close()
+			_ = os.Remove(path)
+			return queryErr
+		}
+		reader = io.LimitReader(reader, committed.Int64())
+	}
+	_, err = io.Copy(target, reader)
 	if closeErr := target.Close(); err == nil {
 		err = closeErr
 	}

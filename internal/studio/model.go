@@ -218,6 +218,7 @@ type ToolDefinition struct {
 
 // RunRequest 用于预览或启动项目构建、独立流水线、历史重跑及关联工作流。
 type RunRequest struct {
+	Worker *WorkerSelection `json:"worker,omitempty"`
 	// ProjectID 是项目构建的目标项目标识，独立流水线留空，关联工作流从来源执行中确定项目。
 	ProjectID string `json:"projectId"`
 	// PipelineID 是所选流水线标识，项目构建留空时使用项目默认流水线。
@@ -275,6 +276,9 @@ type PlannedStep struct {
 
 // Plan 保存一次执行的预览结果，也作为实际执行及后续重跑的配置快照。
 type Plan struct {
+	Worker    WorkerSelection `json:"worker"`
+	AgentID   string          `json:"agentId,omitempty"`
+	AgentName string          `json:"agentName,omitempty"`
 	// Project 是项目和 Git 状态快照，独立流水线使用临时的执行配置。
 	Project Project `json:"project"`
 	// Pipeline 是预览时采用的特定版本流水线定义。
@@ -313,6 +317,8 @@ type StepResult struct {
 
 // Execution 是一次流水线运行的持久化记录，包含状态、时间和各步骤的结果。
 type Execution struct {
+	AgentID   string `json:"agentId,omitempty"`
+	AgentName string `json:"agentName,omitempty"`
 	// ID 是执行的唯一标识，用于关联配置快照、日志及制品。
 	ID string `json:"id"`
 	// Number 是同一项目内递增的执行序号。
@@ -381,6 +387,7 @@ type Artifact struct {
 
 // ArtifactGroup 将同一次执行产生的制品汇总在一起，供界面按执行记录浏览。
 type ArtifactGroup struct {
+	AgentName string `json:"agentName,omitempty"`
 	// ExecutionID 是此组制品共同关联的执行标识。
 	ExecutionID string `json:"executionId"`
 	// ProjectID 是执行记录所属项目的标识。

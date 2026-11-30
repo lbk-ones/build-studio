@@ -1,4 +1,4 @@
-package studio
+package agentwire
 
 import (
 	"archive/tar"
@@ -21,7 +21,7 @@ type archiveLink struct {
 	hard   bool
 }
 
-func unpackTool(ctx context.Context, filename, dir string, zipped bool) error {
+func UnpackTool(ctx context.Context, filename, dir string, zipped bool) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err

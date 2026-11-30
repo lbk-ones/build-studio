@@ -8,6 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.116.1
 	github.com/aws/smithy-go v1.28.11
 	github.com/bmatcuk/doublestar/v4 v4.9.1
+	github.com/coder/websocket v1.8.14
 	github.com/gogf/gf/contrib/drivers/sqlite/v2 v2.10.4
 	github.com/gogf/gf/v2 v2.10.4
 	github.com/jlaffaye/ftp v0.2.4
@@ -29,7 +30,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.13 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.13 // indirect
 	github.com/clbanning/mxj/v2 v2.7.0 // indirect
-	github.com/coder/websocket v1.8.14 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/ebitengine/purego v0.11.1 // indirect
 	github.com/emirpasic/gods/v2 v2.0.0-alpha // indirect

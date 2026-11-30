@@ -195,7 +195,7 @@ async function cancelInstall() {
 <template>
   <div class="page">
     <header class="page-heading">
-      <div><h1>工具链</h1><p>安装并切换工具版本，或在项目配置中锁定版本。</p></div>
+      <div><h1>工具链</h1><p>安装并切换工具版本，或在项目配置中锁定版本。<RouterLink to="/agents">管理 Agent 工具链</RouterLink></p></div>
       <div class="row-actions">
         <el-button :disabled="loading || checkingVersions" @click="reload"><RefreshCw :size="16" />重新检测路径</el-button>
         <el-button :loading="checkingAll" :disabled="loading || !!checking" @click="checkAll">一键检测所有版本</el-button>
