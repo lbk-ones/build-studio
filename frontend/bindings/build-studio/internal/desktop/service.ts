@@ -33,6 +33,18 @@ export function AddToolVersion(name: string, version: string, path: string): $Ca
     return $Call.ByID(3732063747, name, version, path);
 }
 
+export function AgentExecutions(id: string): $CancellablePromise<studio$0.Execution[] | null> {
+    return $Call.ByID(547089610, id);
+}
+
+export function AgentOperations(id: string): $CancellablePromise<studio$0.AgentOperation[] | null> {
+    return $Call.ByID(3159402983, id);
+}
+
+export function Agents(): $CancellablePromise<studio$0.AgentNode[] | null> {
+    return $Call.ByID(2090053482);
+}
+
 /**
  * ArtifactGroups 按执行记录分组返回制品，包含项目名称、执行编号和组内文件总大小。
  * executionID 为空时返回所有分组，否则只查询该次执行的制品。
@@ -111,6 +123,10 @@ export function CreateProjectPipeline(projectID: string, p: studio$0.Pipeline): 
  */
 export function Credentials(): $CancellablePromise<studio$0.Credential[] | null> {
     return $Call.ByID(1096510738);
+}
+
+export function DeleteAgent(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1004767316, id);
 }
 
 /**
@@ -199,6 +215,10 @@ export function ExportLog(id: string): $CancellablePromise<void> {
     return $Call.ByID(2141376504, id);
 }
 
+export function GenerateAgentPassword(): $CancellablePromise<string> {
+    return $Call.ByID(2283833433);
+}
+
 /**
  * GlobalVariables 返回工作区的默认变量、自定义变量及其原始值。
  */
@@ -223,6 +243,14 @@ export function ImportEnvironment(password: string): $CancellablePromise<boolean
  */
 export function Info(): $CancellablePromise<$models.DesktopInfo> {
     return $Call.ByID(1130976088);
+}
+
+export function InspectAgentTools(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1064265400, id);
+}
+
+export function InstallAgentTool(request: studio$0.AgentToolInstall): $CancellablePromise<void> {
+    return $Call.ByID(1609739550, request);
 }
 
 /**
@@ -328,12 +356,20 @@ export function ReadLog(id: string, offset: number): $CancellablePromise<studio$
     return $Call.ByID(3769100010, id, offset);
 }
 
+export function RemoveAgentTool(id: string, name: string, version: string): $CancellablePromise<void> {
+    return $Call.ByID(3772829535, id, name, version);
+}
+
 export function RestartForUpdate(): $CancellablePromise<void> {
     return $Call.ByID(3704155811);
 }
 
 export function RestorePipelineVersion(pipelineID: string, version: number, currentVersion: number): $CancellablePromise<studio$0.Pipeline> {
     return $Call.ByID(575121476, pipelineID, version, currentVersion);
+}
+
+export function SaveAgent(request: studio$0.AgentNodeRequest): $CancellablePromise<studio$0.AgentNode> {
+    return $Call.ByID(1851503834, request);
 }
 
 /**
@@ -407,6 +443,10 @@ export function SetToolVersion(name: string, version: string): $CancellablePromi
  */
 export function Start(r: studio$0.RunRequest): $CancellablePromise<studio$0.Execution> {
     return $Call.ByID(1541965960, r);
+}
+
+export function TestAgent(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1515802817, id);
 }
 
 /**

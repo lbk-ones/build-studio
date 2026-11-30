@@ -1,0 +1,480 @@
+package studio
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"build-studio/internal/agentwire"
+	p "build-studio/pkg/agentprotocol"
+	"github.com/coder/websocket"
+	"github.com/gogf/gf/v2/database/gdb"
+)
+
+type AgentNode struct {
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Tags            []string       `json:"tags"`
+	MaxConcurrency  int            `json:"maxConcurrency"`
+	Management      string         `json:"management"`
+	Connection      string         `json:"connection"`
+	Address         string         `json:"address"`
+	ConnectionError string         `json:"connectionError,omitempty"`
+	Version         string         `json:"version"`
+	LastSeen        string         `json:"lastSeen"`
+	Capabilities    p.Capabilities `json:"capabilities"`
+	Health          p.Health       `json:"health"`
+}
+
+type AgentNodeRequest struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Tags           []string `json:"tags"`
+	MaxConcurrency int      `json:"maxConcurrency"`
+	Enabled        bool     `json:"enabled"`
+	Address        string   `json:"address"`
+	Password       string   `json:"password"`
+}
+
+const (
+	agentPending  = "PENDING_APPROVAL"
+	agentEnabled  = "ENABLED"
+	agentDisabled = "DISABLED"
+	agentRevoked  = "REVOKED"
+)
+
+type agentSession struct {
+	conn         *websocket.Conn
+	client       *agentwire.Client
+	last         atomic.Int64
+	cancel       context.CancelFunc
+	ready        bool
+	probes       map[string]chan struct{}
+	jobs         sync.WaitGroup
+	workMu       sync.Mutex
+	stageCommand string
+	stageCancel  context.CancelFunc
+	staged       string
+	results      map[string]bool
+}
+
+type agentLink struct {
+	cancel  context.CancelFunc
+	problem string
+}
+
+type agentConnections struct {
+	studio    *Studio
+	ctx       context.Context
+	cancel    context.CancelFunc
+	mu        sync.Mutex
+	events    sync.Mutex
+	transfers sync.Mutex
+	wg        sync.WaitGroup
+	stopped   bool
+	links     map[string]*agentLink
+	sessions  map[string]*agentSession
+}
+
+func newAgentConnections(s *Studio) *agentConnections {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &agentConnections{studio: s, ctx: ctx, cancel: cancel,
+		links: make(map[string]*agentLink), sessions: make(map[string]*agentSession)}
+}
+
+func (g *agentConnections) start() error {
+	nodes, err := listJSON[AgentNode](g.studio.db.Model("agent_node").Where("json_extract(record, '$.management') = ?", agentEnabled), "record")
+	if err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		g.reload(node.ID)
+	}
+	g.wg.Go(g.maintainTransfers)
+	return nil
+}
+
+func (g *agentConnections) close() {
+	g.mu.Lock()
+	g.stopped = true
+	g.cancel()
+	g.mu.Unlock()
+	g.wg.Wait()
+}
+
+func (s *Studio) Agents() ([]AgentNode, error) {
+	nodes, err := listJSON[AgentNode](s.db.Model("agent_node").Where("json_extract(record, '$.management') <> ?", agentRevoked).Order("json_extract(record, '$.name'), id"), "record")
+	if err != nil {
+		return nil, err
+	}
+	g := s.agents
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for i := range nodes {
+		node := &nodes[i]
+		node.Connection = "OFFLINE"
+		if session := g.sessions[node.ID]; session != nil && session.ready && time.Now().Unix()-session.last.Load() < 45 {
+			node.Connection = "ONLINE"
+		}
+		if link := g.links[node.ID]; link != nil {
+			node.ConnectionError = link.problem
+		}
+	}
+	return nodes, nil
+}
+
+func (s *Studio) GenerateAgentPassword() string {
+	return rand.Text()
+}
+
+func (s *Studio) SaveAgent(request AgentNodeRequest) (AgentNode, error) {
+	var node AgentNode
+	name := strings.TrimSpace(request.Name)
+	capacity := request.MaxConcurrency
+	if name == "" || len(name) > 100 || capacity < 1 || capacity > 64 || len(request.Tags) > 32 {
+		return node, fmt.Errorf("请输入节点名称、有效标签和 1 至 64 的并发数")
+	}
+	for _, tag := range request.Tags {
+		if !p.ValidLabel(tag) {
+			return node, fmt.Errorf("无效的节点标签 %q", tag)
+		}
+	}
+	address := strings.TrimSpace(request.Address)
+	if address != "" {
+		var err error
+		address, err = agentwire.NormalizeAddress(address)
+		if err != nil {
+			return node, err
+		}
+	}
+	creating := request.ID == ""
+	nodeID := request.ID
+	if creating {
+		nodeID = p.ID()
+	} else if !p.ValidID(nodeID) {
+		return node, fmt.Errorf("无效的 Agent 标识")
+	}
+	var sealed string
+	if request.Password != "" {
+		if !agentwire.ValidPassword(request.Password) {
+			return node, fmt.Errorf("连接口令格式无效")
+		}
+		ciphertext, err := s.sealSecret(nodeID, []byte(request.Password))
+		if err != nil {
+			return node, err
+		}
+		sealed = base64.StdEncoding.EncodeToString(ciphertext)
+	}
+	err := s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
+		current, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", nodeID), "record")
+		if creating && errors.Is(err, errRecordMissing) {
+			current = AgentNode{ID: nodeID}
+		} else if err != nil {
+			return err
+		}
+		if current.Management == agentRevoked {
+			return fmt.Errorf("节点已移除")
+		}
+		if creating && (address == "" || sealed == "") {
+			return fmt.Errorf("请填写 Agent 地址和连接口令")
+		}
+		if address != "" && sealed == "" {
+			row, err := tx.Model("agent_connection").Where("agent_id", nodeID).One()
+			if err != nil {
+				return err
+			}
+			if row.IsEmpty() {
+				return fmt.Errorf("请填写 Agent 连接口令")
+			}
+		}
+		current.Name, current.Tags, current.MaxConcurrency, current.Address = name, request.Tags, capacity, address
+		current.Management = agentPending
+		if !request.Enabled {
+			current.Management = agentDisabled
+		} else if address != "" {
+			current.Management = agentEnabled
+		}
+		if err := writeAgentNode(tx, current); err != nil {
+			return err
+		}
+		if sealed != "" {
+			if _, err := tx.Model("agent_connection").Data(gdb.Map{"agent_id": nodeID, "secret": sealed}).Save(); err != nil {
+				return err
+			}
+		}
+		node = current
+		return nil
+	})
+	if err == nil {
+		s.agents.reload(nodeID)
+		s.changed()
+	}
+	return node, err
+}
+
+func writeAgentNode(db modeler, node AgentNode) error {
+	data, err := json.Marshal(node)
+	if err != nil {
+		return err
+	}
+	_, err = db.Model("agent_node").Data(gdb.Map{"id": node.ID, "record": string(data)}).Save()
+	return err
+}
+
+func (s *Studio) DeleteAgent(agentID string) error {
+	err := s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
+		node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
+		if err != nil {
+			return err
+		}
+		count, err := tx.Model("agent_remote_task t").InnerJoin("execution e", "e.id=t.task_id").Where("t.agent_id", agentID).
+			WhereIn("e.status", []string{Queued, Preparing, Running, Cancelling}).Count()
+		if err != nil {
+			return err
+		}
+		if count > 0 {
+			return fmt.Errorf("节点仍有未结束的任务")
+		}
+		node.Management = agentRevoked
+		if _, err := tx.Model("agent_connection").Where("agent_id", agentID).Delete(); err != nil {
+			return err
+		}
+		return writeAgentNode(tx, node)
+	})
+	if err == nil {
+		s.agents.reload(agentID)
+		s.changed()
+	}
+	return err
+}
+
+func secretHash(value string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(value)))
+}
+
+func (g *agentConnections) reload(agentID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return
+	}
+	if previous := g.links[agentID]; previous != nil {
+		previous.cancel()
+		delete(g.links, agentID)
+	}
+	if session := g.sessions[agentID]; session != nil {
+		session.ready = false
+		session.cancel()
+	}
+	node, err := readJSON[AgentNode](g.studio.db.Model("agent_node").Where("id", agentID), "record")
+	if err != nil || node.Management != agentEnabled || node.Address == "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(g.ctx)
+	link := &agentLink{cancel: cancel}
+	g.links[agentID] = link
+	g.wg.Go(func() { g.connect(ctx, node, link) })
+}
+
+func (g *agentConnections) reportConnection(nodeID string, link *agentLink, problem string) {
+	g.mu.Lock()
+	changed := g.links[nodeID] == link && link.problem != problem
+	if changed {
+		link.problem = problem
+	}
+	g.mu.Unlock()
+	if changed {
+		g.studio.changed()
+	}
+}
+
+func (g *agentConnections) connect(ctx context.Context, node AgentNode, link *agentLink) {
+	row, err := g.studio.db.Model("agent_connection").Where("agent_id", node.ID).One()
+	if err != nil || row.IsEmpty() {
+		g.reportConnection(node.ID, link, "请设置 Agent 连接口令")
+		return
+	}
+	sealed, err := base64.StdEncoding.DecodeString(row["secret"].String())
+	if err != nil {
+		g.reportConnection(node.ID, link, "无法读取 Agent 口令，请重新设置")
+		return
+	}
+	secret, err := g.studio.openSecret(node.ID, sealed)
+	if err != nil {
+		g.reportConnection(node.ID, link, "无法读取 Agent 口令，请重新设置")
+		return
+	}
+	client := agentwire.NewClient(node.Address, node.ID, string(secret))
+	clear(secret)
+	defer client.Close()
+	delay := time.Second
+	for ctx.Err() == nil {
+		started := time.Now()
+		if err := g.session(ctx, node.ID, link, client); err != nil && ctx.Err() == nil {
+			g.reportConnection(node.ID, link, err.Error())
+		}
+		if time.Since(started) > time.Minute {
+			delay = time.Second
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		delay = min(delay*2, 30*time.Second)
+	}
+}
+
+func (g *agentConnections) session(parent context.Context, agentID string, link *agentLink, client *agentwire.Client) error {
+	connect, cancel := context.WithTimeout(parent, 20*time.Second)
+	defer cancel()
+	ws, err := client.Dial(connect)
+	if err != nil {
+		return err
+	}
+	defer ws.CloseNow()
+	msg, err := agentwire.Read(connect, ws)
+	if err != nil {
+		return err
+	}
+	hello, err := p.Decode[p.Handshake](msg)
+	if err != nil || msg.Type != p.Hello || hello.AgentID != agentID || !slices.Contains(hello.ProtocolVersions, p.Version) {
+		return fmt.Errorf("Agent 节点 ID 或协议版本无效")
+	}
+	var node AgentNode
+	err = g.studio.db.Transaction(connect, func(_ context.Context, tx gdb.TX) error {
+		var err error
+		node, err = readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
+		if err != nil || node.Management != agentEnabled {
+			return fmt.Errorf("Agent 节点未启用")
+		}
+		node.Version = hello.AgentVersion
+		return writeAgentNode(tx, node)
+	})
+	if err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	session := &agentSession{conn: ws, client: client, cancel: stop, probes: make(map[string]chan struct{}), results: make(map[string]bool)}
+	session.last.Store(time.Now().Unix())
+	g.mu.Lock()
+	if g.links[agentID] != link || ctx.Err() != nil {
+		g.mu.Unlock()
+		return context.Canceled
+	}
+	g.sessions[agentID] = session
+	g.mu.Unlock()
+	defer func() {
+		stop()
+		g.mu.Lock()
+		if g.sessions[agentID] == session {
+			delete(g.sessions, agentID)
+		}
+		g.mu.Unlock()
+		g.studio.changed()
+		session.jobs.Wait()
+	}()
+	info := p.SessionInfo{SessionID: p.ID(), ProtocolVersion: p.Version, HeartbeatInterval: 15,
+		ServerTime: time.Now().UTC(), MaxConcurrency: node.MaxConcurrency}
+	if err := agentwire.Send(connect, ws, p.Welcome, msg.CorrelationID, info); err != nil {
+		return err
+	}
+	session.jobs.Go(func() {
+		defer stop()
+		g.dispatch(ctx, agentID, session)
+	})
+	for {
+		msg, err := agentwire.Read(ctx, ws)
+		if err != nil {
+			return err
+		}
+		if err := g.handle(ctx, agentID, session, msg); err != nil {
+			_ = agentwire.Send(ctx, ws, p.AgentError, msg.CorrelationID, map[string]string{"message": err.Error()})
+			return err
+		}
+		if msg.Type == p.Resume {
+			g.reportConnection(agentID, link, "")
+		}
+	}
+}
+
+func (g *agentConnections) disconnect(agentID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if session := g.sessions[agentID]; session != nil {
+		session.ready = false
+		session.cancel()
+	}
+}
+
+func (g *agentConnections) online(agentID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	session := g.sessions[agentID]
+	return session != nil && session.ready && time.Now().Unix()-session.last.Load() < 45
+}
+
+func (s *Studio) TestAgent(ctx context.Context, agentID string) error {
+	g := s.agents
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	correlation := p.ID()
+	done := make(chan struct{})
+	var session *agentSession
+	for session == nil {
+		g.mu.Lock()
+		link := g.links[agentID]
+		candidate := g.sessions[agentID]
+		problem := ""
+		if link != nil {
+			problem = link.problem
+		}
+		if candidate != nil && candidate.ready {
+			session = candidate
+			session.probes[correlation] = done
+		}
+		g.mu.Unlock()
+		if session != nil {
+			break
+		}
+		if link == nil {
+			return fmt.Errorf("请启用节点并配置 Agent 地址和口令")
+		}
+		select {
+		case <-ctx.Done():
+			if problem != "" {
+				return errors.New(problem)
+			}
+			return fmt.Errorf("节点连接测试超时")
+		case <-tick.C:
+		}
+	}
+	defer func() {
+		g.mu.Lock()
+		delete(session.probes, correlation)
+		g.mu.Unlock()
+	}()
+	if err := agentwire.Send(ctx, session.conn, p.Ping, correlation, struct{}{}); err != nil {
+		return err
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("节点连接测试超时")
+	}
+}

@@ -46,7 +46,7 @@ func (s *Studio) Artifacts() ([]Artifact, error) {
 func (s *Studio) ArtifactGroups(ctx context.Context, executionID string) ([]ArtifactGroup, error) {
 	query := s.db.Model("artifact", "a").Ctx(ctx).
 		LeftJoin("execution", "e", "e.id = a.execution_id").
-		Fields("a.record AS artifact_record, e.project_id AS project_id, e.number AS execution_number, json_extract(e.record, '$.pipeline') AS pipeline").
+		Fields("a.record AS artifact_record, e.project_id AS project_id, e.number AS execution_number, json_extract(e.record, '$.pipeline') AS pipeline, json_extract(e.record, '$.agentName') AS agent_name").
 		Order("a.created_at DESC, a.id")
 	if executionID != "" {
 		query = query.Where("a.execution_id", executionID)
@@ -80,6 +80,7 @@ func (s *Studio) ArtifactGroups(ctx context.Context, executionID string) ([]Arti
 				ProjectName: item.ProjectName,
 				Number:      row["execution_number"].Int(),
 				Pipeline:    row["pipeline"].String(),
+				AgentName:   row["agent_name"].String(),
 				Tag:         item.Tag,
 				CreatedAt:   item.CreatedAt,
 			})

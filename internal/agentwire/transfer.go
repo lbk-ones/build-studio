@@ -1,0 +1,268 @@
+package agentwire
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"time"
+
+	p "build-studio/pkg/agentprotocol"
+	"github.com/coder/websocket"
+)
+
+const TransferTokenHeader = "X-BuildStudio-Transfer-Token"
+
+// Allow time for the Agent to verify an entire large file.
+const UploadCompletionTimeout = 15 * time.Minute
+
+type Client struct {
+	endpoint string
+	agentID  string
+	password string
+	http     *http.Client
+}
+
+func NormalizeAddress(value string) (string, error) {
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("请输入 Agent 的 HTTP 或 HTTPS 地址，包含主机和端口")
+	}
+	u.Path = ""
+	return u.String(), nil
+}
+
+func ValidPassword(value string) bool {
+	if len(value) == 0 || len(value) > 256 {
+		return false
+	}
+	for _, ch := range value {
+		if ch < 32 || ch == 127 {
+			return false
+		}
+	}
+	return true
+}
+
+func NewClient(endpoint, agentID, password string) *Client {
+	return &Client{endpoint: endpoint, agentID: agentID, password: password, http: &http.Client{
+		Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, IdleConnTimeout: time.Minute},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+func (c *Client) Dial(ctx context.Context) (*websocket.Conn, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+p.WebSocketPath, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth(c.agentID, c.password)
+	ws, response, err := websocket.Dial(ctx, req.URL.String(), &websocket.DialOptions{
+		HTTPClient: c.http, HTTPHeader: req.Header,
+	})
+	if err != nil {
+		if response != nil {
+			if response.StatusCode == http.StatusUnauthorized {
+				return nil, fmt.Errorf("Agent 拒绝认证，请检查节点 ID 和连接口令")
+			}
+			return nil, fmt.Errorf("Agent WebSocket 握手失败 (HTTP %d)", response.StatusCode)
+		}
+		return nil, err
+	}
+	ws.SetReadLimit(p.FrameLimit)
+	return ws, nil
+}
+
+func (c *Client) transferRequest(ctx context.Context, method, path, token string, data []byte, headers map[string]string) (*http.Response, error) {
+	request, err := http.NewRequestWithContext(ctx, method, c.endpoint+p.TransfersPath+path, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	request.SetBasicAuth(c.agentID, c.password)
+	if token != "" {
+		request.Header.Set(TransferTokenHeader, token)
+	}
+	for name, value := range headers {
+		request.Header.Set(name, value)
+	}
+	response, err := c.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		response.Body.Close()
+		return nil, fmt.Errorf("transfer %s failed (HTTP %d)", method, response.StatusCode)
+	}
+	return response, nil
+}
+
+func RetryTransfer(ctx context.Context, action func(context.Context) error) error {
+	return retryTransfer(ctx, 90*time.Second, action)
+}
+
+func retryTransfer(ctx context.Context, timeout time.Duration, action func(context.Context) error) error {
+	var err error
+	for attempt := range 4 {
+		request, cancel := context.WithTimeout(ctx, timeout)
+		err = action(request)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if attempt == 3 {
+			break
+		}
+		timer := time.NewTimer(time.Duration(1<<attempt) * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return err
+}
+
+func ValidTransfer(t p.Transfer, direction string) bool {
+	return p.ValidID(t.ID) && p.ValidID(t.Token) && p.ValidSHA(t.SHA256) && t.Direction == direction &&
+		t.Size >= 0 && t.Size <= FileLimit && t.ChunkSize == ChunkSize
+}
+
+func (c *Client) Download(ctx context.Context, task p.TaskRef, t p.Transfer, file string) error {
+	if !task.Valid() || !ValidTransfer(t, "upload") {
+		return fmt.Errorf("invalid download manifest")
+	}
+	if size, digest, err := Digest(ctx, file); err == nil && size == t.Size && digest == t.SHA256 {
+		return nil
+	}
+	part := file + ".part"
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	offset := min(info.Size(), t.Size)
+	if offset != t.Size {
+		offset -= offset % t.ChunkSize
+	}
+	if err := f.Truncate(offset); err != nil {
+		return err
+	}
+	for offset < t.Size {
+		chunk := min(t.ChunkSize, t.Size-offset)
+		err := RetryTransfer(ctx, func(request context.Context) error {
+			response, err := c.transferRequest(request, http.MethodGet, "/artifacts/"+task.Key()+"/"+t.ID+"/content", t.Token, nil, map[string]string{
+				"Range": fmt.Sprintf("bytes=%d-%d", offset, offset+chunk-1), "X-Chunk-Offset": strconv.FormatInt(offset, 10),
+			})
+			if err != nil {
+				return err
+			}
+			defer response.Body.Close()
+			data, err := io.ReadAll(io.LimitReader(response.Body, chunk+1))
+			if err != nil || response.StatusCode != http.StatusPartialContent || int64(len(data)) != chunk ||
+				response.Header.Get("X-Chunk-SHA256") != fmt.Sprintf("%x", sha256.Sum256(data)) {
+				return fmt.Errorf("download chunk integrity check failed")
+			}
+			_, err = f.WriteAt(data, offset)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		offset += chunk
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	size, digest, err := Digest(ctx, part)
+	if err != nil || size != t.Size || digest != t.SHA256 {
+		_ = os.Remove(part)
+		return fmt.Errorf("download integrity check failed")
+	}
+	return os.Rename(part, file)
+}
+
+func (c *Client) Upload(ctx context.Context, t p.Transfer, filename string) error {
+	if !ValidTransfer(t, "download") {
+		return fmt.Errorf("invalid incoming transfer manifest")
+	}
+	data, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	if err := RetryTransfer(ctx, func(request context.Context) error {
+		response, err := c.transferRequest(request, http.MethodPost, "", "", data, map[string]string{"Content-Type": "application/json"})
+		if err != nil {
+			return err
+		}
+		return response.Body.Close()
+	}); err != nil {
+		return err
+	}
+	base := "/" + t.ID
+	var state p.TransferStatus
+	if err := RetryTransfer(ctx, func(request context.Context) error {
+		response, err := c.transferRequest(request, http.MethodGet, base, t.Token, nil, nil)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		return json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(&state)
+	}); err != nil || state.Complete {
+		return err
+	}
+	file, err := os.Open(filename)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	received := make(map[int]bool, len(state.Received))
+	for _, index := range state.Received {
+		received[index] = true
+	}
+	for offset := int64(0); offset < t.Size; offset += t.ChunkSize {
+		index := int(offset / t.ChunkSize)
+		if received[index] {
+			continue
+		}
+		buf := make([]byte, min(t.ChunkSize, t.Size-offset))
+		if _, err := file.ReadAt(buf, offset); err != nil {
+			return err
+		}
+		headers := map[string]string{"X-Chunk-SHA256": fmt.Sprintf("%x", sha256.Sum256(buf))}
+		if err := RetryTransfer(ctx, func(request context.Context) error {
+			response, err := c.transferRequest(request, http.MethodPut, base+"/chunks/"+strconv.Itoa(index), t.Token, buf, headers)
+			if err != nil {
+				return err
+			}
+			return response.Body.Close()
+		}); err != nil {
+			return err
+		}
+	}
+	return retryTransfer(ctx, UploadCompletionTimeout, func(request context.Context) error {
+		response, err := c.transferRequest(request, http.MethodPost, base+"/complete", t.Token, nil, nil)
+		if err != nil {
+			return err
+		}
+		return response.Body.Close()
+	})
+}

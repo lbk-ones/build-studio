@@ -61,7 +61,7 @@ func (component_process) plan(p componentPlan, step Step, result *PlannedStep) e
 		return err
 	}
 	// 保留 npm 内置模板的兼容行为。项目没有锁文件时改用 npm install。
-	if p.pipeline.Builtin && p.pipeline.ID == "npm" && len(result.Args) == 1 && result.Args[0] == "ci" {
+	if !p.remote && p.pipeline.Builtin && p.pipeline.ID == "npm" && len(result.Args) == 1 && result.Args[0] == "ci" {
 		if _, err := os.Stat(filepath.Join(p.dir, "package-lock.json")); os.IsNotExist(err) {
 			if _, err := os.Stat(filepath.Join(p.dir, "npm-shrinkwrap.json")); os.IsNotExist(err) {
 				result.Args = []string{"install"}
@@ -80,6 +80,20 @@ func (component_process) execute(ctx context.Context, input stepExecution) error
 // 组件已写入的参数保留在用户参数之前。
 func (p componentPlan) planCommand(step Step, name string, result *PlannedStep) error {
 	result.Path, result.Tool = name, p.toolLabels[name]
+	if p.remote {
+		result.ToolVersion = step.ToolVersion
+		if result.ToolVersion == "" {
+			result.ToolVersion = p.remoteToolVersions[name]
+		}
+		for _, arg := range step.Args {
+			value, err := p.resolve(arg)
+			if err != nil {
+				return err
+			}
+			result.Args = append(result.Args, value)
+		}
+		return nil
+	}
 	var pinnedPath string
 	if step.ToolVersion != "" {
 		item, err := availableToolVersion(p.versions[name], name, step.ToolVersion)

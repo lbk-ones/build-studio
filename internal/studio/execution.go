@@ -1,6 +1,7 @@
 package studio
 
 import (
+	"build-studio/internal/workflow"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,12 +50,6 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 	if request.Approval == "" || request.Approval != plan.Approval {
 		return Execution{}, fmt.Errorf("执行配置有变化，请重新预览并确认")
 	}
-	// 在同一把锁内检查引擎状态、写入初始记录并注册任务，防止关闭流程与入队交错。
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.restarting {
-		return Execution{}, fmt.Errorf("执行引擎正在退出")
-	}
 	run := Execution{
 		ID:               build.executionID,
 		ProjectID:        plan.Project.ID,
@@ -66,7 +61,7 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 		Status:           Queued,
 		CreatedAt:        stamp(),
 	}
-	if plan.Project.Source == standalonePipelineSource {
+	if !plan.Worker.remote() && plan.Project.Source == standalonePipelineSource {
 		run.StandaloneDir = plan.Dir
 	}
 	for _, step := range plan.Steps {
@@ -75,6 +70,19 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 			Name:   step.Name,
 			Status: Queued,
 		})
+	}
+	if plan.Worker.remote() {
+		run.AgentID, run.AgentName = plan.AgentID, plan.AgentName
+		if err := s.startRemote(ctx, &run, plan); err != nil {
+			return Execution{}, err
+		}
+		return run, nil
+	}
+	// 检查引擎状态、落库和入队与关闭串行。
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.restarting {
+		return Execution{}, fmt.Errorf("执行引擎正在退出")
 	}
 	// 初始记录与计划快照提交成功后才开始调度，后台更新和后续重跑都依赖该记录。
 	if err := s.insertExecution(&run, plan); err != nil {
@@ -100,13 +108,14 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 // 已开始的任务在后台收尾时写入终态，任务 ID 已从调度器移除时返回错误。
 func (s *Studio) Cancel(id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	j, ok := s.jobs[id]
 	if !ok {
-		return fmt.Errorf("任务已结束")
+		s.mu.Unlock()
+		return s.cancelRemote(id)
 	}
 	j.cancel()
 	s.pump()
+	s.mu.Unlock()
 	return nil
 }
 
@@ -181,27 +190,16 @@ func (s *Studio) execute(j *job) {
 	if failure == nil && ctx.Err() == nil {
 		run.Status = Running
 		s.update(*run)
+		policies := make([]workflow.Policy, len(j.plan.Steps))
 		for i, step := range j.plan.Steps {
-			if ctx.Err() != nil {
-				break
-			}
-			if step.PostFor > 0 {
-				if run.Steps[step.PostFor-1].StartedAt == "" {
-					continue
-				}
-			} else if failure != nil && !step.Always {
-				continue
-			}
+			policies[i] = workflow.Policy{TimeoutSeconds: step.Timeout, Always: step.Always, PostFor: step.PostFor}
+		}
+		failure = workflow.Run(ctx, policies, func(stepCtx context.Context, i int) (error, error) {
+			step := j.plan.Steps[i]
 			record := &run.Steps[i]
 			record.StartedAt, record.Status = stamp(), Running
 			s.update(*run)
 			output.Note("%s / %s", step.Stage, step.Name)
-			// 正数超时以秒为单位。值为零时，步骤只受父任务的整体时限约束。
-			stepCtx, stop := context.WithCancel(ctx)
-			if step.Timeout > 0 {
-				stop()
-				stepCtx, stop = context.WithTimeout(ctx, time.Duration(step.Timeout)*time.Second)
-			}
 			exitCode, err := executeStep(stepCtx, stepExecution{
 				studio: s,
 				plan:   j.plan,
@@ -218,15 +216,13 @@ func (s *Studio) execute(j *job) {
 				if stepCtx.Err() != nil {
 					record.Status = cancelled(stepCtx)
 				}
-				if failure == nil {
-					failure = fmt.Errorf("%s: %w", step.Name, err)
-				}
 				output.Note("%s", err)
+				err = fmt.Errorf("%s: %w", step.Name, err)
 			}
-			stop()
 			record.FinishedAt = stamp()
 			s.update(*run)
-		}
+			return err, nil
+		})
 	}
 	// 因准备失败、步骤失败或取消而始终未开始的步骤，统一标记为跳过。
 	for i, step := range run.Steps {
@@ -319,6 +315,13 @@ func (s *Studio) insertExecution(run *Execution, plan Plan) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := insertExecutionRecord(tx, run, plan); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertExecutionRecord(tx gdb.TX, run *Execution, plan Plan) error {
 	number, err := tx.Model("execution").Where("project_id", run.ProjectID).Value("COALESCE(MAX(number),0)+1")
 	if err != nil {
 		return err
@@ -336,16 +339,20 @@ func (s *Studio) insertExecution(run *Execution, plan Plan) error {
 		"created_at": run.CreatedAt, "status": run.Status, "record": string(record), "snapshot": string(snapshot)}); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 // writeExecution 按执行 ID 更新可用于筛选的状态列和完整的 JSON 执行记录。
 func (s *Studio) writeExecution(run Execution) error {
+	return writeExecutionRecord(s.db, run)
+}
+
+func writeExecutionRecord(db modeler, run Execution) error {
 	data, err := json.Marshal(run)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Model("execution").Where("id", run.ID).Update(gdb.Map{"status": run.Status, "record": string(data)})
+	_, err = db.Model("execution").Where("id", run.ID).Update(gdb.Map{"status": run.Status, "record": string(data)})
 	return err
 }
 

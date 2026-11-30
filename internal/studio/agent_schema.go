@@ -1,0 +1,47 @@
+package studio
+
+const agentSchema = `
+CREATE TABLE IF NOT EXISTS agent_node (
+	id TEXT PRIMARY KEY,
+	record TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_connection (
+	agent_id TEXT PRIMARY KEY REFERENCES agent_node(id) ON DELETE CASCADE,
+	secret TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_remote_task (
+	task_id TEXT PRIMARY KEY REFERENCES execution(id),
+	agent_id TEXT NOT NULL REFERENCES agent_node(id),
+	attempt INTEGER NOT NULL,
+	event_seq INTEGER NOT NULL DEFAULT 0,
+	log_bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS agent_remote_task_node ON agent_remote_task(agent_id);
+CREATE TABLE IF NOT EXISTS agent_command (
+	id TEXT PRIMARY KEY,
+	agent_id TEXT NOT NULL REFERENCES agent_node(id),
+	task_id TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	payload TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'PENDING',
+	sent_at INTEGER NOT NULL DEFAULT 0,
+	result TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS agent_command_pending ON agent_command(agent_id, status, sent_at);
+CREATE TABLE IF NOT EXISTS agent_transfer (
+	id TEXT PRIMARY KEY,
+	agent_id TEXT NOT NULL REFERENCES agent_node(id),
+	task_id TEXT NOT NULL,
+	direction TEXT NOT NULL,
+	step_id TEXT NOT NULL DEFAULT '',
+	relative_path TEXT NOT NULL DEFAULT '',
+	file_name TEXT NOT NULL,
+	size INTEGER NOT NULL,
+	digest TEXT NOT NULL,
+	token_hash TEXT NOT NULL,
+	expires_at INTEGER NOT NULL,
+	status TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_artifact_transfer ON agent_transfer(task_id, step_id, relative_path) WHERE direction = 'upload';
+PRAGMA user_version = 11;
+`

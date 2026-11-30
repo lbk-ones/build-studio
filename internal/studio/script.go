@@ -69,6 +69,15 @@ func planScript(p componentPlan, step Step, result *PlannedStep, interpreter str
 		}
 		settings["script"] = script
 		result.Args = append(result.Args, inlineArgs...)
+		if p.remote {
+			settings["remoteScriptMode"] = "stdin"
+			switch step.Component {
+			case taskfileComponent:
+				settings["remoteScriptMode"] = "taskfile"
+			case groovyScriptComponent:
+				settings["remoteScriptMode"] = "groovy"
+			}
+		}
 	} else {
 		file, err := p.resolve(settings["file"])
 		if err != nil {
@@ -78,7 +87,12 @@ func planScript(p componentPlan, step Step, result *PlannedStep, interpreter str
 			return fmt.Errorf("脚本文件必须使用工作目录内的相对路径")
 		}
 		settings["file"] = filepath.Clean(file)
-		result.Args = append(result.Args, filepath.Join(p.dir, settings["file"]))
+		if p.remote {
+			result.Args = append(result.Args, "__BUILDSTUDIO_SCRIPT_FILE__")
+			settings["remoteScriptMode"] = "file"
+		} else {
+			result.Args = append(result.Args, filepath.Join(p.dir, settings["file"]))
+		}
 	}
 	return p.planCommand(step, interpreter, result)
 }

@@ -124,7 +124,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 9 {
+	if version.Int() > 11 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -189,8 +189,16 @@ func openStore(root string) (gdb.DB, error) {
 				project_id TEXT PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE,
 				position INTEGER NOT NULL
 			);
-			PRAGMA user_version = 9;
 		`)
+		if err != nil {
+			return err
+		}
+		if version.Int() < 11 {
+			if _, err := tx.Exec("DROP TABLE IF EXISTS agent_pair"); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(agentSchema)
 		return err
 	})
 	if err != nil {

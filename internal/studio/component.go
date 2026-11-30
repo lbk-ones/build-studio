@@ -28,6 +28,8 @@ type pinnableTool interface {
 
 // componentPlan 保存本次预览共享的流水线、变量和工具链配置，供各步骤解析计划时使用。
 type componentPlan struct {
+	remote             bool
+	remoteToolVersions map[string]string
 	// studio 提供预览所需的数据访问，例如读取凭证元数据。
 	studio *Studio
 	// dir 是已解析的项目工作目录，用来定位可执行程序或解析相对路径。

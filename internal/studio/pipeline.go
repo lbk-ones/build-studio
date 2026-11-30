@@ -1,6 +1,7 @@
 package studio
 
 import (
+	p "build-studio/pkg/agentprotocol"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -245,6 +246,9 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		Steps:    []PlannedStep{},
 		Problems: []string{},
 	}
+	if request.Worker != nil {
+		plan.Worker = *request.Worker
+	}
 	var err error
 	// 历史重跑以已保存的快照为基础，复用项目、流水线版本、标签和参数。
 	// 关联工作流只能从成功的普通构建发起，并读取其项目当前绑定的工作流。
@@ -258,6 +262,9 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		}
 		plan.Project, plan.Pipeline, plan.Tag = previous.Project, previous.Pipeline, previous.Tag
 		plan.WorkflowSourceID = previous.WorkflowSourceID
+		if request.Worker == nil {
+			plan.Worker = previous.Worker
+		}
 		merge(plan.Params, previous.Params)
 	} else {
 		if request.WorkflowSourceID != "" {
@@ -356,6 +363,11 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	if plan.Tag != nil {
 		values["project.tag"] = plan.Tag.Name + "(" + plan.Tag.Code + ")"
 	}
+	if plan.Worker.remote() {
+		values["project.dir"] = p.WorkspaceVariable
+		values["runtime.workspacePath"] = p.WorkspaceVariable
+		values["runtime.artifactDir"] = p.ArtifactVariable
+	}
 	for key, value := range plan.Params {
 		values["params."+key] = value
 	}
@@ -411,15 +423,17 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		projectTools[name] = item.Path
 	}
 	planning := componentPlan{
-		studio:       s,
-		dir:          plan.Dir,
-		projectID:    plan.Project.ID,
-		pipeline:     plan.Pipeline,
-		values:       values,
-		projectTools: projectTools,
-		globalTools:  globalTools,
-		toolLabels:   toolLabels,
-		versions:     versions,
+		remote:             plan.Worker.remote(),
+		remoteToolVersions: plan.Project.ToolVersions,
+		studio:             s,
+		dir:                plan.Dir,
+		projectID:          plan.Project.ID,
+		pipeline:           plan.Pipeline,
+		values:             values,
+		projectTools:       projectTools,
+		globalTools:        globalTools,
+		toolLabels:         toolLabels,
+		versions:           versions,
 	}
 	// 按流水线定义顺序展开阶段和步骤。单步解析错误加入 Problems，供界面在预览中集中展示。
 	var toolSteps int
@@ -450,12 +464,18 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 			stepPlanning.cleanupDir = plan.Dir
 		}
 		if inherited != "" {
-			stepPlanning.dir = filepath.Join(plan.Dir, inherited)
-			if dir, err := workspaceSubdir(plan.Dir, inherited); err == nil {
-				stepPlanning.dir = dir
-			} else if !errors.Is(err, os.ErrNotExist) {
-				plan.Problems = append(plan.Problems, step.Name+" · "+err.Error())
+			if planning.remote {
+				stepPlanning.dir = p.WorkspaceVariable + "/" + filepath.ToSlash(inherited)
+			} else {
+				stepPlanning.dir = filepath.Join(plan.Dir, inherited)
+				if dir, err := workspaceSubdir(plan.Dir, inherited); err == nil {
+					stepPlanning.dir = dir
+				} else if !errors.Is(err, os.ErrNotExist) {
+					plan.Problems = append(plan.Problems, step.Name+" · "+err.Error())
+				}
 			}
+		} else if planning.remote {
+			stepPlanning.dir = p.WorkspaceVariable
 		}
 		planned, err := stepPlanning.planStep(stage, step)
 		if err != nil {
@@ -485,9 +505,13 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	}
 	plan.Steps = append(plan.Steps, posts...)
 	plan.Steps = append(plan.Steps, workspaceCleanups...)
-	for _, name := range slices.Sorted(maps.Keys(missingProjectVersions)) {
-		if pinnedSteps[name] == 0 || pinnedSteps[name] != toolSteps {
-			plan.Problems = append(plan.Problems, "项目指定的工具 · "+missingProjectVersions[name].Error())
+	if planning.remote {
+		s.previewRemote(&plan)
+	} else {
+		for _, name := range slices.Sorted(maps.Keys(missingProjectVersions)) {
+			if pinnedSteps[name] == 0 || pinnedSteps[name] != toolSteps {
+				plan.Problems = append(plan.Problems, "项目指定的工具 · "+missingProjectVersions[name].Error())
+			}
 		}
 	}
 	data, err := json.Marshal(plan)
@@ -515,6 +539,11 @@ func (p componentPlan) planStep(stage Stage, step Step) (PlannedStep, error) {
 		return result, err
 	}
 	result.Version = component.definition.Version
+	if p.remote {
+		if err := remoteStep(step); err != nil {
+			return result, err
+		}
+	}
 	err = component.handler.plan(p, step, &result)
 	return result, err
 }

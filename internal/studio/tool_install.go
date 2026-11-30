@@ -2,6 +2,7 @@ package studio
 
 import (
 	"bufio"
+	"build-studio/internal/agentwire"
 	"build-studio/internal/process"
 	"bytes"
 	"context"
@@ -248,7 +249,7 @@ func downloadTool(ctx context.Context, dir string, release toolRelease) error {
 	if size > maxToolDownload || !bytes.Equal(digest.Sum(nil), want) {
 		return fmt.Errorf("下载文件超出大小限制或校验失败：%s", filename)
 	}
-	return unpackTool(ctx, archive.Name(), dir, strings.HasSuffix(filename, ".zip"))
+	return agentwire.UnpackTool(ctx, archive.Name(), dir, strings.HasSuffix(filename, ".zip"))
 }
 
 func fetchTool(ctx context.Context, address string) (io.ReadCloser, error) {

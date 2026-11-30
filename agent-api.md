@@ -13,33 +13,15 @@
 
 ## **一、通信架构**
 
-![通信架构.png](%E9%80%9A%E4%BF%A1%E6%9E%B6%E6%9E%84.png)
+```text
+BuildStudio 桌面端 ── HTTP / WebSocket ──▶ 远程 Agent
+```
 
 ### **1.1 WebSocket 连接**
 
-Agent 主动连接本地 Gateway：
+桌面端对 Agent 的 `GET /agent/v1/ws` 发起 WebSocket 升级。握手和 HTTP 文件请求均使用 HTTP Basic 认证，用户名为节点 ID，密码为连接口令。
 
-```
-GET /agent/v1/ws
-Upgrade: websocket
-Connection: Upgrade
-```
-
-例如：
-
-```
-wss://192.168.1.100:18765/agent/v1/ws
-```
-
-连接要求：
-
-- TLS 加密。
-- 后续连接使用 mTLS。
-- 首次连接使用一次性配对码完成注册。
-- 支持自动重连、心跳、协议版本协商。
-- 一个 Agent 同时只允许一个有效控制会话，重连时替换旧会话。
-
-WebSocket 只负责控制消息，不建议直接传输大型文件。
+同一连接承载双向控制消息。Agent 发送 `agent.hello`，桌面端校验节点 ID 与协议版本后发送 `agent.welcome`。掉线后由桌面端重连，Agent 通过 `agent.resume` 恢复事件同步。新控制会话替换旧会话。明文 HTTP 和 WebSocket 部署在受信内网或 VPN。
 
 ## **二、统一消息格式**
 
@@ -72,7 +54,7 @@ WebSocket 只负责控制消息，不建议直接传输大型文件。
 1. 所有消息必须包含上述字段。
 2. `messageId` 全局唯一。
 3. 请求与响应使用相同的 `correlationId`。
-4. Agent 身份以认证证书为准，不信任客户端自行填写的 Agent ID。
+4. Agent 校验请求的节点 ID 和 Basic 口令，桌面端校验 Agent 握手返回的节点 ID。
 5. 未识别的消息类型返回标准错误，不允许直接执行未知命令。
 6. 协议升级通过版本协商实现，不能直接修改已有字段语义。
 
@@ -80,12 +62,10 @@ WebSocket 只负责控制消息，不建议直接传输大型文件。
 
 建议将消息类型分为以下 8 类。
 
-### **3.1 Agent 注册与连接管理**
+### **3.1 Agent 连接管理**
 
 | 消息类型                  | 方向            | 说明          |
 | --------------------- | ------------- | ----------- |
-| `agent.register`      | Agent → Local | 首次注册        |
-| `agent.registered`    | Local → Agent | 注册成功        |
 | `agent.hello`         | Agent → Local | 连接握手、能力上报   |
 | `agent.welcome`       | Local → Agent | 握手成功、下发配置   |
 | `agent.heartbeat`     | Agent → Local | 心跳及资源上报     |
@@ -189,38 +169,9 @@ WebSocket 只负责控制消息，不建议直接传输大型文件。
 
 下面给出第一版需要实现的主要消息结构。
 
-### **4.1 Agent 注册**
+### **4.1 连接认证**
 
-Agent 首次连接发送：
-
-`agent.register`
-
-```
-{
-  "pairCode": "ONE_TIME_CODE",
-  "agentName": "linux-builder-01",
-  "agentVersion": "1.0.0",
-  "publicKey": "BASE64_PUBLIC_KEY",
-  "platform": {
-    "os": "linux",
-    "arch": "amd64"
-  }
-}
-```
-
-本地响应：
-
-`agent.registered`
-
-```
-{
-  "agentId": "agent-001",
-  "certificate": "CLIENT_CERTIFICATE",
-  "expiresAt": "2027-11-30T00:00:00Z"
-}
-```
-
-注册完成后，Agent 保存证书，后续使用 mTLS 认证。
+在桌面端「远程 Agent」保存地址和连接口令。在 Agent 的 `agent.json` 填写 `listen` 和 `agentId`，通过同一文件或 `BUILD_STUDIO_AGENT_PASSWORD` 设置口令。Agent 在 WebSocket 升级或处理传输前校验 Basic 凭据，失败返回 HTTP 401。
 
 ### **4.2 Agent 握手**
 
@@ -477,50 +428,23 @@ INTERRUPTED
 
 ### **4.10 文件传输**
 
-`transfer.prepare`
+桌面端在分块上传并完成整文件校验后发送 `transfer.prepare`，再发送关联的 `task.assign` 或工具安装命令。传输描述包含 `transferId`、`direction`、`fileName`、`size`、`sha256`、`chunkSize`、`expiresAt` 和 `token`。方向沿用 Agent 视角，`download` 对应桌面端推送的源码或工具包，`upload` 对应桌面端拉取的制品。
 
-```
-{
-  "transferId": "transfer-001",
-  "direction": "upload",
-  "fileName": "app.jar",
-  "size": 104857600,
-  "sha256": "xxxxxxxx",
-  "chunkSize": 8388608,
-  "expiresAt": "2026-11-30T11:00:00Z",
-  "uploadUrl": "https://192.168.1.100:18765/agent/v1/transfers/transfer-001/content"
-}
-```
-
-方向定义：
-
-- `upload`：Agent 上传到 BuildStudio。
-- `download`：Agent 从 BuildStudio 下载。
-
-大文件使用 HTTP(S) 分块传输，WebSocket 只负责传输任务通知和状态。
+Agent 将制品放入任务私有暂存区，在 `task.result` 中报告名称、大小、SHA-256、相对路径、步骤 ID、传输 ID 和传输令牌。桌面端拉取、校验并归档制品，然后确认终态事件。Agent 收到终态确认后清理暂存制品。
 
 ## **五、HTTP 文件传输接口**
 
-建议本地 Gateway 同时提供 HTTPS 文件服务。
+Agent 提供下列 HTTP 接口。文件请求使用 Basic 认证，除创建传输外还带上 `X-BuildStudio-Transfer-Token`。
 
-| 方法     | 地址                                        | 作用      |
-| ------ | ----------------------------------------- | ------- |
-| GET    | `/agent/v1/transfers/{id}`                | 查询传输状态  |
-| GET    | `/agent/v1/transfers/{id}/content`        | 下载文件    |
-| PUT    | `/agent/v1/transfers/{id}/chunks/{index}` | 上传文件分块  |
-| POST   | `/agent/v1/transfers/{id}/complete`       | 完成上传并校验 |
-| DELETE | `/agent/v1/transfers/{id}`                | 取消传输    |
+| 方法 | 地址 | 作用 |
+| --- | --- | --- |
+| POST | `/agent/v1/transfers` | 登记源码或工具包传输描述，重复请求可续传 |
+| GET | `/agent/v1/transfers/{id}` | 查询已收到的分块及完成状态 |
+| PUT | `/agent/v1/transfers/{id}/chunks/{index}` | 上传分块，附带 `X-Chunk-SHA256` |
+| POST | `/agent/v1/transfers/{id}/complete` | 校验完整文件并提交 |
+| GET | `/agent/v1/transfers/artifacts/{taskId}.{attempt}/{id}/content` | 下载制品分块 |
 
-要求：
-
-- 使用短期传输 Token。
-- Token 绑定 Agent、任务、文件及传输方向。
-- 支持分块校验和断点续传。
-- 文件传输完成后校验 SHA-256。
-- 使用临时文件，校验成功后原子归档。
-- 不允许通过传输接口访问任意本地文件路径。
-
-工具链和源码下发时，由 Agent 主动下载；构建制品回传时，由 Agent 主动上传。这样不需要本地主动连接远程机器。
+分块大小为 4 MiB，单文件上限为 16 GiB。桌面端下载时使用 `Range` 和 `X-Chunk-Offset`，Agent 返回分块 SHA-256，下载完成后再校验文件 SHA-256。传输路径由任务、执行尝试和服务端缓存标识定位。
 
 ## **六、Go 内部接口设计**
 
@@ -553,12 +477,12 @@ const (
 )
 ```
 
-### **6.2 Agent Gateway 接口**
+### **6.2 Agent 连接管理接口**
 
 本地 BuildStudio 使用：
 
 ```
-type AgentGateway interface {
+type AgentConnections interface {
     Start(ctx context.Context) error
 
     Stop(ctx context.Context) error
@@ -772,7 +696,7 @@ buildstudio/
 │
 ├── internal/
 │   ├── agent/
-│   │   ├── gateway/
+│   │   ├── connections/
 │   │   ├── session/
 │   │   ├── dispatcher/
 │   │   └── registry/
@@ -805,7 +729,7 @@ P0 必须实现
 
 | 模块   | 消息类型                                                                          |
 | ---- | ----------------------------------------------------------------------------- |
-| 注册连接 | `agent.register`、`agent.registered`、`agent.hello`、`agent.welcome`             |
+| 直连握手 | `agent.hello`、`agent.welcome` |
 | 心跳   | `agent.heartbeat`、`agent.ping`、`agent.pong`                                   |
 | 能力   | `agent.capabilities.report`                                                   |
 | 任务   | `task.assign`、`task.cancel`、`task.query`                                      |
@@ -817,4 +741,4 @@ P0 必须实现
 
 其他插件管理、Agent 升级、配置更新等作为后续扩展。
 
-**最终建议：先固定 Envelope、消息类型、TaskSpec、事件序号和幂等规则，再开始实现 Gateway 和 Agent Runtime。** 这五项是整个协议的基础，后续扩展功能时尽量不要改变其语义。
+**最终建议：先固定 Envelope、消息类型、TaskSpec、事件序号和幂等规则，再接入桌面端连接管理和 Agent Runtime。** 这五项是整个协议的基础，后续扩展功能时尽量不要改变其语义。
