@@ -14,11 +14,25 @@ wails3 build VERSION=0.1.0
 
 Windows 构建产物位于 `bin/buildstudio.exe`。在各自的系统上构建运行，可验证 macOS 原生窗口按钮和 Windows/Linux 自绘窗口按钮。
 
+### Agent 与控制端
+
+- 控制端入口是根目录的 `main.go`。`internal/desktop` 负责桌面服务，`internal/studio` 负责数据、调度和 Agent 控制连接，`frontend` 是桌面界面。
+- Agent 入口是 `cmd/buildstudio-agent`。`internal/agentruntime` 负责节点监听、执行和恢复。Agent 使用 Go 独立构建，无需 Wails 和前端产物。
+- 两端共用 `pkg/agentprotocol` 的消息定义、`internal/agentwire` 的通信和传输实现，以及 `internal/process`、`internal/workflow`、`internal/toolpreset` 的通用逻辑。
+
+使用 `task build:agent` 构建本机版本。指定目标的例子如下。
+
+```sh
+task build:agent GOOS=linux ARCH=arm64 VERSION=0.1.0
+```
+
 `wails3 dev` 和 `wails3 task dev` 都会使用仓库下的 `.buildstudio-dev` 保存开发数据库和日志。开发版有独立的单实例标识，可以和发布版同时运行。直接从 GoLand 启动时，可以在运行配置里把 `BUILD_STUDIO_HOME` 设为同一个绝对路径，并设定 `BUILD_STUDIO_DEV=1`。
 
 ### 发布与更新
 
-GitHub Actions 构建 Windows x64、Linux x64 和 macOS Universal。推送 `vX.Y.Z` 标签后，三端构建全部成功才会创建 GitHub Release，并附上三个便携包和 `SHA256SUMS`。手动运行工作流时可以填写版本号，从 Actions 下载构建产物。
+GitHub Actions 分开构建控制端与 Agent。控制端提供 Windows amd64、Linux amd64 和 macOS Universal。Agent 提供 Windows、Linux 和 macOS 各自的 amd64 与 arm64 版本，文件以 `buildstudio-agent-` 开头。Windows Agent 是 `.exe`，Linux 和 macOS Agent 是 `.tar.gz`。
+
+推送 `vX.Y.Z` 标签后，两组构建全部成功才会创建同一个 GitHub Release，附上三个控制端包、六个 Agent 包和覆盖全部包的 `SHA256SUMS`。手动运行工作流时可以填写版本号，从 Actions 下载构建产物。
 
 发布版启动后会检查 GitHub Releases，发现新版时弹出提示。点击「确定」后下载对应平台的更新包，SHA-256 校验通过后自动重启安装。点击「取消」可以继续使用当前版本，也可在「设置 → 应用版本」手动检查或查看更新。若仍有构建或工具安装在运行，可在任务完成后重试安装。开发模式关闭更新功能。
 

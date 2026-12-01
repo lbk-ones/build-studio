@@ -21,7 +21,7 @@ BuildStudio 桌面端 ── HTTP / WebSocket ──▶ 远程 Agent
 
 桌面端对 Agent 的 `GET /agent/v1/ws` 发起 WebSocket 升级。握手和 HTTP 文件请求均使用 HTTP Basic 认证，用户名为节点 ID，密码为连接口令。
 
-同一连接承载双向控制消息。Agent 发送 `agent.hello`，桌面端校验节点 ID 与协议版本后发送 `agent.welcome`。掉线后由桌面端重连，Agent 通过 `agent.resume` 恢复事件同步。新控制会话替换旧会话。明文 HTTP 和 WebSocket 部署在受信内网或 VPN。
+同一连接承载双向控制消息。Agent 发送 `agent.hello`，桌面端校验节点 ID 与协议版本后发送 `agent.welcome`。掉线后由桌面端重连，Agent 通过 `agent.resume` 恢复事件同步。一个 Agent 可为不同节点 ID 同时维持会话。同一身份的新连接只替换该身份的旧连接。任务、日志确认、命令和 HTTP 文件根据握手认证的节点 ID 归属控制端。明文 HTTP 和 WebSocket 部署在受信内网或 VPN。
 
 ## **二、统一消息格式**
 
@@ -163,7 +163,7 @@ BuildStudio 桌面端 ── HTTP / WebSocket ──▶ 远程 Agent
 | `command.result` | Agent → Local | 命令执行结果  |
 | `event.ack`      | Local → Agent | 事件持久化确认 |
 
-其中 `command.ack` 表示命令已经被接收，不代表任务已经执行成功。
+其中 `command.ack` 表示命令已经被接收，不代表任务已经执行成功。桌面端可以在 `agent.welcome` 中设置 `retryWhenBusy`，Agent 并发已满时以 `busy` 确认任务暂未接收，桌面端稍后重试原命令。
 
 ## **四、核心消息 Payload 设计**
 
@@ -425,6 +425,8 @@ INTERRUPTED
   "error": null
 }
 ```
+
+常用版本安装使用 `toolchain.install`，包含 `name`、`version`、`platform` 和 `preset: true`。支持此命令的 Agent 在能力报告中声明 `toolPresets`，按本机预设决定安装来源、格式及校验方式，再用现有工具链状态和结果消息回报。
 
 ### **4.10 文件传输**
 

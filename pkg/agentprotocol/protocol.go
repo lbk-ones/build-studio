@@ -43,6 +43,7 @@ const (
 	ToolUpdate         = "toolchain.update"
 	ToolReport         = "toolchain.report"
 	ToolResult         = "toolchain.result"
+	ToolProgress       = "toolchain.progress"
 	TransferPrepare    = "transfer.prepare"
 	TransferProgress   = "transfer.progress"
 	TransferComplete   = "transfer.complete"
@@ -91,6 +92,11 @@ var labelPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 
 func ValidID(value string) bool  { return idPattern.MatchString(value) }
 func ValidSHA(value string) bool { return shaPattern.MatchString(value) }
+
+var toolVersionPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.+\\-]{0,79}$")
+
+func ValidToolVersion(value string) bool { return toolVersionPattern.MatchString(value) }
+
 func ValidLabel(value string) bool {
 	return labelPattern.MatchString(value) && value != "." && value != ".."
 }
@@ -142,6 +148,8 @@ type SessionInfo struct {
 	HeartbeatInterval int       `json:"heartbeatInterval"`
 	ServerTime        time.Time `json:"serverTime"`
 	MaxConcurrency    int       `json:"maxConcurrency"`
+	RetryWhenBusy     bool      `json:"retryWhenBusy,omitempty"`
+	ToolProgress      bool      `json:"toolProgress,omitempty"`
 }
 
 type Resources struct {
@@ -167,6 +175,7 @@ type Capabilities struct {
 	Platform              Platform  `json:"platform"`
 	Resources             Resources `json:"resources"`
 	Toolchains            []ToolRef `json:"toolchains"`
+	ToolPresets           bool      `json:"toolPresets,omitempty"`
 	Executors             []string  `json:"executors"`
 	Plugins               []ToolRef `json:"plugins"`
 	AuthorizedDirectories []string  `json:"authorizedDirectories"`
@@ -356,6 +365,7 @@ type ToolSpec struct {
 	CommandID string `json:"commandId"`
 	ID        string `json:"toolchainId"`
 	ToolRef
+	Preset          bool      `json:"preset,omitempty"`
 	Platform        string    `json:"platform"`
 	Package         *Transfer `json:"package,omitempty"`
 	DownloadURL     string    `json:"downloadUrl,omitempty"`
@@ -371,6 +381,20 @@ type ToolOutcome struct {
 	ID            string `json:"toolchainId"`
 	InstalledPath string `json:"installedPath,omitempty"`
 	Version       string `json:"version,omitempty"`
+}
+
+const (
+	ToolUploading    = "uploading"
+	ToolUploadVerify = "upload_verify"
+	ToolDownloading  = "downloading"
+	ToolInstalling   = "installing"
+	ToolVerifying    = "verifying"
+)
+
+type ToolInstallProgress struct {
+	Stage string `json:"stage"`
+	Bytes int64  `json:"bytes"`
+	Total int64  `json:"total"`
 }
 
 type ToolRemoval struct {

@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import DeliveryFields from './DeliveryFields.vue'
 import RepositoryFields from './RepositoryFields.vue'
 import ReferenceInput from './ReferenceInput.vue'
-import { requiredField, scriptTools, type Credential, type Tool } from '../studio'
+import { requiredField, scriptTools, type Credential, type Tool, type ToolVersion } from '../studio'
 import type { StepDraft } from '../pipelineSteps'
 
 const props = defineProps<{
@@ -31,6 +31,11 @@ const versions = computed(() => toolsByName.value.get(
   step.component === 'git-vcs' ? 'git' : step.component === 'act' ? 'act' : scriptTools[step.component] ?? selectedTool.value,
 )?.versions ?? [])
 
+function versionLabel(entry: ToolVersion) {
+  if (!entry.available) return entry.version + ' · 路径不可用'
+  return entry.path ? entry.version : entry.version + ' · Agent'
+}
+
 function updateStepSetting(key: string, value: string) {
   step.settings = { ...step.settings, [key]: value }
 }
@@ -56,7 +61,7 @@ function updateStepSetting(key: string, value: string) {
         <el-select :model-value="step.toolVersion || ''" aria-label="工具版本" @update:model-value="step.toolVersion = $event">
           <el-option value="" label="跟随项目或全局默认" />
           <el-option v-if="step.toolVersion && !versions.some(entry => entry.version === step.toolVersion)" :value="step.toolVersion" :label="step.toolVersion + ' · 未配置'" disabled />
-          <el-option v-for="entry in versions" :key="entry.version" :value="entry.version" :label="entry.available ? entry.version : entry.version + ' · 路径不可用'" :disabled="!entry.available" />
+          <el-option v-for="entry in versions" :key="entry.version" :value="entry.version" :label="versionLabel(entry)" :disabled="!entry.available" />
         </el-select>
         <small v-if="!toolsLoading && !toolsProblem && !step.toolVersion && !versions.some(entry => entry.available)">可在工具链中安装或登记版本。</small>
       </el-form-item>
@@ -107,7 +112,7 @@ function updateStepSetting(key: string, value: string) {
         <el-option v-if="step.toolVersion && !versions.some(entry => entry.version === step.toolVersion)"
           :value="step.toolVersion" :label="step.toolVersion + ' · 未配置'" disabled />
         <el-option v-for="entry in versions" :key="entry.version" :value="entry.version"
-          :label="entry.available ? entry.version : entry.version + ' · 路径不可用'" :disabled="!entry.available" />
+          :label="versionLabel(entry)" :disabled="!entry.available" />
       </el-select>
     </el-form-item>
   </template>

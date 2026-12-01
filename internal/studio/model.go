@@ -138,6 +138,8 @@ type Pipeline struct {
 	TagID string `json:"tagId,omitempty"`
 	// ProjectID 是列表查询返回的来源项目标识，从项目派生的流水线建立此关联。
 	ProjectID string `json:"projectId,omitempty"`
+	// Worker 保存流水线的默认执行节点配置。
+	Worker *WorkerSelection `json:"worker,omitempty"`
 	// Params 按参数名保存流水线默认值，可由项目配置及单次执行请求覆盖。
 	Params map[string]string `json:"params"`
 	// ParamComments 按参数名保存供编辑器展示的参数说明。

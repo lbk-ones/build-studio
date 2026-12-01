@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"build-studio/internal/agentwire"
@@ -22,15 +23,22 @@ func TestIncomingPackageResumesFromSavedChunk(t *testing.T) {
 	data := bytes.Repeat([]byte{'a'}, int(agentwire.ChunkSize)+19)
 	manifest := p.Transfer{ID: p.ID(), Token: p.ID(), FileName: "source.zip", Direction: "download",
 		Size: int64(len(data)), ChunkSize: agentwire.ChunkSize, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
-	openServer := func() *httptest.Server {
-		agent := &Runtime{root: root, config: Config{AgentID: nodeID, Password: password}}
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !agent.authorized(r) {
+	openServer := func() (*httptest.Server, func()) {
+		agent, err := Open(root, "test", Config{Listen: "127.0.0.1:0", AgentID: nodeID, Password: password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			owner := agent.authorized(r)
+			if owner == nil {
 				http.Error(w, "authentication required", http.StatusUnauthorized)
 				return
 			}
-			agent.transferHTTP(w, r)
+			owner.transferHTTP(w, r)
 		}))
+		close := sync.OnceFunc(func() { server.Close(); agent.Close() })
+		t.Cleanup(close)
+		return server, close
 	}
 	request := func(server *httptest.Server, method, route, token string, body []byte, status int) []byte {
 		t.Helper()
@@ -52,8 +60,7 @@ func TestIncomingPackageResumesFromSavedChunk(t *testing.T) {
 		}
 		return reply
 	}
-	server := openServer()
-	t.Cleanup(server.Close)
+	server, close := openServer()
 	buf, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
@@ -61,10 +68,10 @@ func TestIncomingPackageResumesFromSavedChunk(t *testing.T) {
 	request(server, http.MethodPost, "", "", buf, http.StatusNoContent)
 	base := "/" + manifest.ID
 	request(server, http.MethodPut, base+"/chunks/0", manifest.Token, data[:agentwire.ChunkSize], http.StatusNoContent)
-	server.Close()
+	close()
 
-	restarted := openServer()
-	defer restarted.Close()
+	restarted, close := openServer()
+	defer close()
 	request(restarted, http.MethodGet, base, p.ID(), nil, http.StatusNotFound)
 	reply := request(restarted, http.MethodGet, base, manifest.Token, nil, http.StatusOK)
 	var state p.TransferStatus
@@ -77,10 +84,15 @@ func TestIncomingPackageResumesFromSavedChunk(t *testing.T) {
 	}
 	client := agentwire.NewClient(restarted.URL, nodeID, password)
 	defer client.Close()
-	if err := client.Upload(t.Context(), manifest, filename); err != nil {
+	var progress []p.ToolInstallProgress
+	if err := client.Upload(t.Context(), manifest, filename, func(update p.ToolInstallProgress) { progress = append(progress, update) }); err != nil {
 		t.Fatal(err)
 	}
-	content := filepath.Join(root, "transfers", "incoming", manifest.ID, "content")
+	if len(progress) < 4 || progress[1].Bytes != agentwire.ChunkSize ||
+		progress[len(progress)-2].Bytes != manifest.Size || progress[len(progress)-1].Stage != p.ToolUploadVerify {
+		t.Fatalf("resumed upload progress: %+v", progress)
+	}
+	content := filepath.Join(root, "controllers", nodeID, "incoming", manifest.ID, "content")
 	if size, digest, err := agentwire.Digest(t.Context(), content); err != nil || size != manifest.Size || digest != manifest.SHA256 {
 		t.Fatalf("completed package: size %d, SHA-256 %s, %v", size, digest, err)
 	}

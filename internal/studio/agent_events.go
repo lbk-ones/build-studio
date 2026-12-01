@@ -72,7 +72,7 @@ func (g *agentConnections) dispatch(ctx context.Context, agentID string, session
 				}
 				download = spec.Package
 			}
-			if download != nil && !g.uploadAgentFile(ctx, session, commandID, *download) {
+			if download != nil && !g.uploadAgentFile(ctx, session, agentID, commandID, *download, kind != p.TaskAssign) {
 				continue
 			}
 			status := "SENT"
@@ -172,6 +172,17 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 		g.mu.Unlock()
 	case p.CommandAck, p.CommandResult, p.TaskQueryResult, p.ToolResult:
 		return g.commandResponse(ctx, agentID, msg)
+	case p.ToolProgress:
+		progress, err := p.Decode[p.ToolInstallProgress](msg)
+		if err != nil || !p.ValidID(msg.CorrelationID) || progress.Bytes < 0 || progress.Total < 0 {
+			return fmt.Errorf("invalid toolchain progress")
+		}
+		switch progress.Stage {
+		case p.ToolDownloading, p.ToolInstalling, p.ToolVerifying:
+			return g.studio.updateToolProgress(ctx, agentID, msg.CorrelationID, progress, "SENT", "ACKNOWLEDGED")
+		default:
+			return fmt.Errorf("invalid toolchain stage")
+		}
 	case p.TaskResult:
 		event, err := p.Decode[p.Event](msg)
 		if err != nil {
@@ -297,6 +308,28 @@ func (g *agentConnections) commandResponse(ctx context.Context, agentID string, 
 		}
 		if p.Terminal(row["status"].String()) {
 			return nil
+		}
+		if msg.Type == p.CommandAck && ack.Status == "busy" && row["kind"].String() == p.TaskAssign {
+			if row["status"].String() != "SENT" {
+				return nil
+			}
+			run, err := readJSON[Execution](tx.Model("execution").Where("id", row["task_id"].String()), "record")
+			if err != nil || !Active(run.Status) {
+				return err
+			}
+			state := "PENDING"
+			if run.Status == Cancelling {
+				state = Cancelled
+				run.Status, run.FinishedAt = Cancelled, stamp()
+				for i := range run.Steps {
+					run.Steps[i].Status = Skipped
+				}
+				if err := writeExecutionRecord(tx, run); err != nil {
+					return err
+				}
+			}
+			_, err = query.Update(gdb.Map{"status": state, "result": string(msg.Payload)})
+			return err
 		}
 		state := "SUCCEEDED"
 		if ack.Status == "rejected" || ack.Status == Failed {

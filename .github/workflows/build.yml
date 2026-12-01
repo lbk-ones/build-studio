@@ -16,8 +16,34 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    name: Resolve release version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Resolve build version
+        id: resolve
+        shell: bash
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${MANUAL_VERSION:-0.1.0}"
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a version in X.Y.Z format or a tag in vX.Y.Z format" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build:
-    name: Build (${{ matrix.platform }})
+    name: Build desktop (${{ matrix.platform }})
+    needs: version
+    env:
+      APP_VERSION: ${{ needs.version.outputs.version }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -48,20 +74,6 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Resolve build version
-        env:
-          MANUAL_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            version="${MANUAL_VERSION:-0.1.0}"
-          fi
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Expected a version in X.Y.Z format or a tag in vX.Y.Z format" >&2
-            exit 1
-          fi
-          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -117,9 +129,61 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  build-agent:
+    name: Build Agent (${{ matrix.goos }}-${{ matrix.goarch }})
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [windows, linux, darwin]
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+      - name: Build and package standalone Agent
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+          APP_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          mkdir -p dist-release agent-package
+          asset="buildstudio-agent-$GOOS-$GOARCH"
+          binary=buildstudio-agent
+          if [[ "$GOOS" == windows ]]; then
+            binary+=.exe
+          fi
+          deps="$(go list -deps ./cmd/buildstudio-agent)"
+          if grep -Eq '^(build-studio/internal/(desktop|studio)(/|$)|github.com/wailsapp/)' <<< "$deps"; then
+            echo 'Standalone Agent depends on desktop-only packages' >&2
+            exit 1
+          fi
+          go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$APP_VERSION" \
+            -o "agent-package/$binary" ./cmd/buildstudio-agent
+          if [[ "$GOOS" == linux && "$GOARCH" == amd64 ]]; then
+            test "$(agent-package/buildstudio-agent -version)" = "$APP_VERSION"
+          fi
+          if [[ "$GOOS" == windows ]]; then
+            cp "agent-package/$binary" "dist-release/$asset.exe"
+          else
+            tar -czf "dist-release/$asset.tar.gz" -C agent-package "$binary"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buildstudio-agent-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist-release/buildstudio-agent-*
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: [build, build-agent]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -134,7 +198,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum buildstudio-windows-amd64.exe buildstudio-linux-amd64.tar.gz buildstudio-darwin-universal.zip > SHA256SUMS
+          assets=(
+            buildstudio-windows-amd64.exe
+            buildstudio-linux-amd64.tar.gz
+            buildstudio-darwin-universal.zip
+            buildstudio-agent-windows-{amd64,arm64}.exe
+            buildstudio-agent-linux-{amd64,arm64}.tar.gz
+            buildstudio-agent-darwin-{amd64,arm64}.tar.gz
+          )
+          sha256sum "${assets[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Build Studio $GITHUB_REF_NAME" --generate-notes \
-            buildstudio-windows-amd64.exe buildstudio-linux-amd64.tar.gz buildstudio-darwin-universal.zip SHA256SUMS
+            "${assets[@]}" SHA256SUMS

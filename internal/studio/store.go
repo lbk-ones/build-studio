@@ -124,7 +124,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 11 {
+	if version.Int() > 13 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -198,8 +198,28 @@ func openStore(root string) (gdb.DB, error) {
 				return err
 			}
 		}
-		_, err = tx.Exec(agentSchema)
-		return err
+		if _, err := tx.Exec(agentSchema); err != nil {
+			return err
+		}
+		if version.Int() < 13 {
+			for _, column := range []struct{ name, definition string }{
+				{"created_at", "TEXT NOT NULL DEFAULT ''"}, {"history_hidden", "INTEGER NOT NULL DEFAULT 0"},
+				{"progress", "TEXT NOT NULL DEFAULT ''"},
+			} {
+				value, err := tx.GetValue("SELECT name FROM pragma_table_info('agent_command') WHERE name = ?", column.name)
+				if err != nil {
+					return err
+				}
+				if value.IsNil() {
+					if _, err := tx.Exec("ALTER TABLE agent_command ADD COLUMN " + column.name + " " + column.definition); err != nil {
+						return err
+					}
+				}
+			}
+			_, err = tx.Exec("CREATE INDEX IF NOT EXISTS agent_operation_history ON agent_command(agent_id, history_hidden, created_at)")
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		db.Close(ctx)

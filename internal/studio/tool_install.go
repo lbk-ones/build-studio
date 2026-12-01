@@ -1,46 +1,25 @@
 package studio
 
 import (
-	"bufio"
-	"build-studio/internal/agentwire"
-	"build-studio/internal/process"
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"crypto/sha512"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
-	"io"
-	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"time"
+
+	"build-studio/internal/process"
+	"build-studio/internal/toolpreset"
 )
-
-const maxToolDownload = 1 << 30
-
-var toolHTTPClient = &http.Client{
-	Timeout: 5 * time.Minute,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if req.URL.Scheme != "https" || len(via) >= 10 {
-			return fmt.Errorf("工具下载重定向无效")
-		}
-		return nil
-	},
-}
 
 func (s *Studio) InstallToolVersions(ctx context.Context, name string, requested []string) error {
 	item, err := findTool(name)
 	if err != nil {
 		return err
 	}
-	presets := presetVersions(name)
+	presets := toolpreset.Versions(name, runtime.GOOS, runtime.GOARCH)
 	if len(requested) == 0 {
 		return fmt.Errorf("请选择要安装的版本")
 	}
@@ -120,21 +99,18 @@ func (s *Studio) installToolVersion(ctx context.Context, name, version string, p
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
-	release := presetRelease(name, version)
-	if name == "flutter" {
-		err = installFlutter(ctx, dir, version, release.executable, paths)
-	} else if release.goPackage != "" {
-		err = installGoCommand(ctx, dir, release.goPackage, paths)
-	} else {
-		err = downloadTool(ctx, dir, release)
+	release, ok := toolpreset.Resolve(name, version, runtime.GOOS, runtime.GOARCH)
+	if !ok {
+		return fmt.Errorf("当前平台没有 %s %s 的安装预设", name, version)
 	}
+	err = installLocalPreset(ctx, dir, version, release, paths)
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	executable, err := explicitTool(filepath.Join(dir, filepath.FromSlash(release.executable)))
+	executable, err := explicitTool(filepath.Join(dir, filepath.FromSlash(release.Executable)))
 	if err != nil {
 		return err
 	}
@@ -145,142 +121,26 @@ func (s *Studio) installToolVersion(ctx context.Context, name, version string, p
 	return nil
 }
 
-func installFlutter(ctx context.Context, dir, version, executable string, paths map[string]string) error {
-	index := slices.IndexFunc(flutterStable, func(release struct{ version, revision string }) bool {
-		return release.version == version
-	})
-	if index < 0 {
-		return fmt.Errorf("没有 Flutter %s 的安装预设", version)
-	}
-	git, err := resolveTool("git", "", nil, paths)
-	if err != nil {
-		return fmt.Errorf("安装 Flutter 需要 Git，请先在工具链中配置 Git")
-	}
-	var output bytes.Buffer
-	gitEnv := []string{"GIT_TERMINAL_PROMPT=0"}
-	args := []string{"clone", "--quiet", "--depth", "1", "--branch", version}
-	if runtime.GOOS == "windows" {
-		args = append(args, "--config", "core.longpaths=true")
-	}
-	args = append(args, "--", "https://github.com/flutter/flutter.git", "flutter")
-	err = process.Run(ctx, git, dir, args, gitEnv, &output, &output)
-	if err != nil {
-		return fmt.Errorf("下载 Flutter 源码失败: %w\n%s", err, strings.TrimSpace(output.String()))
-	}
-	output.Reset()
-	sdk := filepath.Join(dir, "flutter")
-	if err := process.Run(ctx, git, sdk, []string{"rev-parse", "HEAD"}, gitEnv, &output, &output); err != nil {
-		return fmt.Errorf("读取 Flutter SDK 版本失败: %w", err)
-	}
-	if strings.TrimSpace(output.String()) != flutterStable[index].revision {
-		return fmt.Errorf("Flutter %s 的 Git 提交与官方发布记录不符", version)
-	}
-	output.Reset()
-	env, err := toolEnvironment("flutter", git, nil, paths, nil)
-	if err != nil {
-		return err
-	}
-	if env == nil {
-		env = make(map[string]string)
-	}
-	env["FLUTTER_SUPPRESS_ANALYTICS"] = "true"
-	env["CI"] = "true"
-	runner := filepath.Join(dir, filepath.FromSlash(executable))
-	if err := process.Run(ctx, runner, sdk, []string{"--version"}, environmentPairs(env), &output, &output); err != nil {
-		message := strings.TrimSpace(output.String())
-		if len(message) > 3000 {
-			message = message[len(message)-3000:]
+func installLocalPreset(ctx context.Context, dir, version string, release toolpreset.Release, paths map[string]string) error {
+	switch {
+	case release.FlutterRevision != "":
+		git, err := resolveTool("git", "", nil, paths)
+		if err != nil {
+			return fmt.Errorf("安装 Flutter 需要 Git，请先在工具链中配置 Git")
 		}
-		return fmt.Errorf("初始化 Flutter SDK 失败: %w\n%s", err, message)
-	}
-	return nil
-}
-
-func installGoCommand(ctx context.Context, dir, pkg string, paths map[string]string) error {
-	goPath, err := resolveTool("go", "", nil, paths)
-	if err != nil {
-		return fmt.Errorf("安装需要 Go，请先在工具链中配置 Go")
-	}
-	var output bytes.Buffer
-	err = process.Run(ctx, goPath, dir, []string{"install", pkg}, []string{
-		"GOBIN=" + dir, "GOTOOLCHAIN=auto", "GOROOT=", "GOFLAGS=", "GO111MODULE=on", "GOWORK=off",
-		"GOOS=" + runtime.GOOS, "GOARCH=" + runtime.GOARCH,
-	}, &output, &output)
-	if err != nil {
-		message := strings.TrimSpace(output.String())
-		if len(message) > 3000 {
-			message = message[len(message)-3000:]
+		env, err := toolEnvironment("flutter", git, nil, paths, nil)
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("Go 安装失败 · %w\n%s", err, message)
-	}
-	return nil
-}
-
-func downloadTool(ctx context.Context, dir string, release toolRelease) error {
-	checksum, err := fetchTool(ctx, release.checksum)
-	if err != nil {
-		return err
-	}
-	defer checksum.Close()
-	var digest hash.Hash = sha256.New()
-	if strings.HasSuffix(release.checksum, ".sha512") {
-		digest = sha512.New()
-	}
-	filename := path.Base(release.url)
-	want, err := archiveChecksum(checksum, filename, digest.Size())
-	if err != nil {
-		return err
-	}
-	archive, err := os.CreateTemp(dir, ".download-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(archive.Name())
-	body, err := fetchTool(ctx, release.url)
-	if err != nil {
-		archive.Close()
-		return err
-	}
-	defer body.Close()
-	size, copyErr := io.Copy(io.MultiWriter(archive, digest), io.LimitReader(body, maxToolDownload+1))
-	if err := errors.Join(copyErr, archive.Close()); err != nil {
-		return err
-	}
-	if size > maxToolDownload || !bytes.Equal(digest.Sum(nil), want) {
-		return fmt.Errorf("下载文件超出大小限制或校验失败：%s", filename)
-	}
-	return agentwire.UnpackTool(ctx, archive.Name(), dir, strings.HasSuffix(filename, ".zip"))
-}
-
-func fetchTool(ctx context.Context, address string) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := toolHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("下载 %s 失败（HTTP %d）", path.Base(req.URL.Path), resp.StatusCode)
-	}
-	return resp.Body, nil
-}
-
-func archiveChecksum(r io.Reader, filename string, size int) ([]byte, error) {
-	scanner := bufio.NewScanner(io.LimitReader(r, 1<<20))
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) == 0 || (len(fields) > 1 && strings.TrimPrefix(fields[len(fields)-1], "*") != filename) {
-			continue
+		return toolpreset.InstallFlutter(ctx, dir, version, release, git, environmentPairs(env), process.Run)
+	case release.GoPackage != "":
+		goPath, err := resolveTool("go", "", nil, paths)
+		if err != nil {
+			return fmt.Errorf("安装需要 Go，请先在工具链中配置 Go")
 		}
-		if digest, err := hex.DecodeString(fields[0]); err == nil && len(digest) == size {
-			return digest, nil
-		}
+		return toolpreset.InstallGoCommand(ctx, dir, goPath, release, process.Run)
+	default:
+		_, err := toolpreset.InstallArchive(ctx, dir, release, nil)
+		return err
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	return nil, fmt.Errorf("未找到 %s 的校验值", filename)
 }

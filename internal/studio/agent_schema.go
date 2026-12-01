@@ -25,7 +25,10 @@ CREATE TABLE IF NOT EXISTS agent_command (
 	payload TEXT NOT NULL,
 	status TEXT NOT NULL DEFAULT 'PENDING',
 	sent_at INTEGER NOT NULL DEFAULT 0,
-	result TEXT NOT NULL DEFAULT ''
+	result TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL DEFAULT '',
+	history_hidden INTEGER NOT NULL DEFAULT 0,
+	progress TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS agent_command_pending ON agent_command(agent_id, status, sent_at);
 CREATE TABLE IF NOT EXISTS agent_transfer (
@@ -43,5 +46,5 @@ CREATE TABLE IF NOT EXISTS agent_transfer (
 	status TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS agent_artifact_transfer ON agent_transfer(task_id, step_id, relative_path) WHERE direction = 'upload';
-PRAGMA user_version = 11;
+PRAGMA user_version = 13;
 `

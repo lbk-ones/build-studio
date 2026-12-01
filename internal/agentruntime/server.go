@@ -28,38 +28,42 @@ func (r *Runtime) Run(ctx context.Context) error {
 func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	mux := http.NewServeMux()
 	var mu sync.Mutex
 	var handlers sync.WaitGroup
-	var active *websocket.Conn
-	mux.HandleFunc("GET "+p.WebSocketPath, func(w http.ResponseWriter, req *http.Request) {
-		ws, err := websocket.Accept(w, req, nil)
-		if err != nil {
-			return
-		}
-		defer ws.CloseNow()
-		ws.SetReadLimit(p.FrameLimit)
-		mu.Lock()
-		old := active
-		active = ws
-		mu.Unlock()
-		if old != nil {
-			_ = old.CloseNow()
-		}
-		defer func() {
-			mu.Lock()
-			if active == ws {
-				active = nil
+	active := make(map[*controller]*websocket.Conn)
+	routes := make(map[*controller]*http.ServeMux, len(r.controllers))
+	for _, owner := range r.controllers {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET "+p.WebSocketPath, func(w http.ResponseWriter, req *http.Request) {
+			ws, err := websocket.Accept(w, req, nil)
+			if err != nil {
+				return
 			}
+			defer ws.CloseNow()
+			ws.SetReadLimit(p.FrameLimit)
+			mu.Lock()
+			old := active[owner]
+			active[owner] = ws
 			mu.Unlock()
-		}()
-		if err := r.session(ctx, ws); err != nil && ctx.Err() == nil &&
-			websocket.CloseStatus(err) != websocket.StatusNormalClosure {
-			log.Printf("Agent session: %v", err)
-		}
-	})
-	mux.HandleFunc(p.TransfersPath, r.transferHTTP)
-	mux.HandleFunc(p.TransfersPath+"/", r.transferHTTP)
+			if old != nil {
+				_ = old.CloseNow()
+			}
+			defer func() {
+				mu.Lock()
+				if active[owner] == ws {
+					delete(active, owner)
+				}
+				mu.Unlock()
+			}()
+			if err := r.session(ctx, owner, ws); err != nil && ctx.Err() == nil &&
+				websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+				log.Printf("Agent session %s: %v", owner.id, err)
+			}
+		})
+		mux.HandleFunc(p.TransfersPath, owner.transferHTTP)
+		mux.HandleFunc(p.TransfersPath+"/", owner.transferHTTP)
+		routes[owner] = mux
+	}
 	server := &http.Server{
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: time.Minute,
@@ -74,12 +78,13 @@ func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
 			handlers.Add(1)
 			mu.Unlock()
 			defer handlers.Done()
-			if !r.authorized(req) {
+			owner := r.authorized(req)
+			if owner == nil {
 				w.Header().Set("WWW-Authenticate", `Basic realm="BuildStudio Agent"`)
 				http.Error(w, "Agent credentials required", http.StatusUnauthorized)
 				return
 			}
-			mux.ServeHTTP(w, req)
+			routes[owner].ServeHTTP(w, req)
 		}),
 	}
 	done := make(chan struct{})
@@ -104,9 +109,15 @@ func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
 	return err
 }
 
-func (r *Runtime) authorized(req *http.Request) bool {
+func (r *Runtime) authorized(req *http.Request) *controller {
 	user, password, ok := req.BasicAuth()
+	owner := r.controllers[user]
+	if !ok || owner == nil {
+		return nil
+	}
 	supplied := sha256.Sum256([]byte(password))
-	expected := sha256.Sum256([]byte(r.config.Password))
-	return ok && user == r.config.AgentID && subtle.ConstantTimeCompare(supplied[:], expected[:]) == 1
+	if subtle.ConstantTimeCompare(supplied[:], owner.passwordHash[:]) != 1 {
+		return nil
+	}
+	return owner
 }

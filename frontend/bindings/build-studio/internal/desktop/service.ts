@@ -19,6 +19,10 @@ import * as studio$0 from "../studio/models.js";
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function AddAgent(request: studio$0.AgentNodeRequest): $CancellablePromise<studio$0.AgentNode> {
+    return $Call.ByID(2338600228, request);
+}
+
 /**
  * AddTool 登记自定义工具及其可执行文件路径。未提供版本检测参数时，核心服务使用 --version。
  */
@@ -33,12 +37,16 @@ export function AddToolVersion(name: string, version: string, path: string): $Ca
     return $Call.ByID(3732063747, name, version, path);
 }
 
-export function AgentExecutions(id: string): $CancellablePromise<studio$0.Execution[] | null> {
-    return $Call.ByID(547089610, id);
+export function AgentExecutions(id: string, page: number): $CancellablePromise<studio$0.AgentExecutionPage> {
+    return $Call.ByID(547089610, id, page);
 }
 
-export function AgentOperations(id: string): $CancellablePromise<studio$0.AgentOperation[] | null> {
-    return $Call.ByID(3159402983, id);
+export function AgentOperations(id: string, page: number): $CancellablePromise<studio$0.AgentOperationPage> {
+    return $Call.ByID(3159402983, id, page);
+}
+
+export function AgentToolPresets(id: string): $CancellablePromise<studio$0.AgentToolPreset[] | null> {
+    return $Call.ByID(3964823185, id);
 }
 
 export function Agents(): $CancellablePromise<studio$0.AgentNode[] | null> {
@@ -99,6 +107,10 @@ export function CheckTool(name: string): $CancellablePromise<studio$0.Tool> {
     return $Call.ByID(3925474774, name);
 }
 
+export function ClearAgentOperations(id: string): $CancellablePromise<void> {
+    return $Call.ByID(3205543756, id);
+}
+
 /**
  * Components 返回流水线编辑器可用的步骤组件定义，例如命令、脚本和归档。
  */
@@ -108,6 +120,10 @@ export function Components(): $CancellablePromise<studio$0.Component[] | null> {
 
 export function CopyProject(sourceID: string, p: studio$0.Project): $CancellablePromise<studio$0.Project> {
     return $Call.ByID(3095747298, sourceID, p);
+}
+
+export function CreateAgentConfig(): $CancellablePromise<string> {
+    return $Call.ByID(3385462483);
 }
 
 /**
@@ -215,10 +231,6 @@ export function ExportLog(id: string): $CancellablePromise<void> {
     return $Call.ByID(2141376504, id);
 }
 
-export function GenerateAgentPassword(): $CancellablePromise<string> {
-    return $Call.ByID(2283833433);
-}
-
 /**
  * GlobalVariables 返回工作区的默认变量、自定义变量及其原始值。
  */
@@ -251,6 +263,10 @@ export function InspectAgentTools(id: string): $CancellablePromise<void> {
 
 export function InstallAgentTool(request: studio$0.AgentToolInstall): $CancellablePromise<void> {
     return $Call.ByID(1609739550, request);
+}
+
+export function InstallAgentToolPresets(id: string, name: string, versions: string[] | null): $CancellablePromise<number> {
+    return $Call.ByID(2033240442, id, name, versions);
 }
 
 /**

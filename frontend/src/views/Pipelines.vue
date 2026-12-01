@@ -9,13 +9,14 @@ import PipelineStepFields from '../components/PipelineStepFields.vue'
 import StepWorkDir from '../components/StepWorkDir.vue'
 import ProjectSidebar from '../components/ProjectSidebar.vue'
 import PipelineTagBadge from '../components/PipelineTagBadge.vue'
+import WorkerSelectionFields from '../components/WorkerSelectionFields.vue'
 import PipelineTagsDialog from '../components/PipelineTagsDialog.vue'
 import PipelineHistoryDialog from '../components/PipelineHistoryDialog.vue'
 import ReferenceInput from '../components/ReferenceInput.vue'
 import { globalParameterReferences } from '../parameterReferences'
 import { savedStep, stepDraft, type StepDraft } from '../pipelineSteps'
 import { useTagGroups } from '../tagGroups'
-import { api, defaultTagID, errorText, pairText, parameterLines, parsePairs, requiredField, scriptTools, useStudio, type Component, type Credential, type GlobalVariable, type Pipeline, type PipelineTag, type Project, type Stage, type Tool } from '../studio'
+import { api, defaultTagID, errorText, pairText, parameterLines, parsePairs, requiredField, scriptTools, useStudio, type AgentNode, type Component, type Credential, type GlobalVariable, type Pipeline, type PipelineTag, type Project, type Stage, type Tool, type WorkerSelection } from '../studio'
 
 const store = useStudio()
 const route = useRoute()
@@ -27,10 +28,12 @@ const { groupPipelinesByTag: grouped, pipelineTagFilter: tagFilter } = storeToRe
 const search = ref('')
 const tagsByID = computed(() => new Map(tags.value.map(tag => [tag.id, tag])))
 type StageDraft = Omit<Stage, 'steps'> & { steps: StepDraft[] }
-type PipelineDraft = Omit<Pipeline, 'stages'> & { stages: StageDraft[] }
+type PipelineDraft = Omit<Pipeline, 'stages' | 'worker'> & { stages: StageDraft[]; worker: WorkerSelection }
 type OutlineEntry = StageDraft | StepDraft
 const form = ref<FormInstance>()
 const draft = ref<PipelineDraft>()
+const agentNodes = ref<AgentNode[]>([])
+const agentProblem = ref('')
 const projectSource = ref<Project>()
 const newProjectName = ref('')
 const activeSection = ref<OutlineEntry>()
@@ -62,6 +65,31 @@ const pageProblem = ref('')
 const editorProblem = ref('')
 const removalProblem = ref('')
 const tools = ref<Tool[]>([])
+const executionTools = computed(() => {
+  const worker = draft.value?.worker
+  if (!worker?.mode || worker.mode === 'local') return tools.value
+  const reported = new Map<string, Set<string>>()
+  for (const node of agentNodes.value) {
+    const platform = node.capabilities.platform
+    if ((worker.mode === 'agent' && node.id !== worker.agentId) ||
+      (worker.mode === 'labels' && !worker.tags?.every(tag => node.tags?.includes(tag))) ||
+      (worker.mode !== 'agent' && ((worker.requirements.os && worker.requirements.os !== platform.os) ||
+        (worker.requirements.arch && worker.requirements.arch !== platform.arch)))) continue
+    for (const entry of node.capabilities.toolchains ?? []) {
+      if (!entry.version) continue
+      const versions = reported.get(entry.name) ?? new Set<string>()
+      versions.add(entry.version)
+      reported.set(entry.name, versions)
+    }
+  }
+  return tools.value.map(tool => {
+    const versions = new Map((tool.versions ?? []).map(entry => [entry.version, entry]))
+    for (const version of [...(reported.get(tool.name) ?? [])].sort()) {
+      if (!versions.get(version)?.available) versions.set(version, { version, path: '', available: true, managed: true })
+    }
+    return { ...tool, versions: [...versions.values()] }
+  })
+})
 const toolsLoading = ref(false)
 const toolsProblem = ref('')
 const credentials = ref<Credential[]>([])
@@ -275,9 +303,11 @@ function edit(p?: Pipeline, copy = false) {
     tagId: tagId(p),
     requiredParams: [...(p.requiredParams ?? [])],
     stages: (p.stages ?? []).map(stageDraft),
+    worker: { ...p.worker, mode: p.worker?.mode || 'local', requirements: { ...p.worker?.requirements } },
   } : {
     id: '', name: '', description: '', version: 0, builtin: false, tagId: selected.value || defaultTagID, params: {}, requiredParams: [],
     stages: [{ name: '构建', steps: [emptyStep()] }],
+    worker: { mode: 'local', requirements: {} },
   }
   if (copy && draft.value) {
     draft.value.id = ''
@@ -289,6 +319,8 @@ function edit(p?: Pipeline, copy = false) {
   params.value = pairText(draft.value?.params, draft.value?.paramComments)
   void loadTools()
   void loadReferences()
+  agentProblem.value = ''
+  void api.Agents().then(nodes => { agentNodes.value = nodes ?? [] }).catch(reason => { agentProblem.value = errorText(reason) })
 }
 
 function closeEditor() {
@@ -598,6 +630,8 @@ async function remove() {
             <el-option v-for="tag in tags" :key="tag.id" :value="tag.id" :label="`${tag.name} (${tag.code})`" />
           </el-select>
         </el-form-item>
+        <WorkerSelectionFields v-model="draft.worker" :nodes="agentNodes" label="默认执行节点" />
+        <div v-if="agentProblem" class="inline-error" role="alert">{{ agentProblem }}</div>
         <el-form-item label="默认参数" for="pipeline-parameters">
           <ReferenceInput id="pipeline-parameters" v-model="params" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none"
             spellcheck="false" placeholder="名称=值，每行一项" />
@@ -636,7 +670,7 @@ async function remove() {
             <el-button class="icon-button" text title="下移步骤" aria-label="下移步骤" :disabled="i === stage.steps.length - 1" @click="move(stage.steps, i, i + 1)"><ArrowDown :size="16" /></el-button>
             <el-button class="icon-button destructive" type="danger" text title="删除步骤" aria-label="删除步骤" @click="removeStep(stage, i)"><Trash2 :size="16" /></el-button>
           </div>
-          <PipelineStepFields :step="step" :path="`stages.${si}.steps.${i}`" :tools="tools"
+          <PipelineStepFields :step="step" :path="`stages.${si}.steps.${i}`" :tools="executionTools"
             :credentials="credentials" :tools-loading="toolsLoading" :tools-problem="toolsProblem" />
           <details class="step-post">
             <summary>{{ step.post ? 'Post · ' + step.post.name : 'Post' }}</summary>
@@ -655,7 +689,7 @@ async function remove() {
                 </el-form-item>
                 <el-button class="icon-button destructive" type="danger" text title="移除 Post" aria-label="移除 Post" @click="step.post = undefined"><Trash2 :size="16" /></el-button>
               </div>
-              <PipelineStepFields :key="outlineKey(step.post)" :step="step.post" :path="`stages.${si}.steps.${i}.post`" :tools="tools"
+              <PipelineStepFields :key="outlineKey(step.post)" :step="step.post" :path="`stages.${si}.steps.${i}.post`" :tools="executionTools"
                 :credentials="credentials" :tools-loading="toolsLoading" :tools-problem="toolsProblem" post />
             </div>
             <div v-else class="post-empty">

@@ -70,12 +70,13 @@ func TestCheckoutUsesApprovedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GIT_SSL_CAINFO", ca)
-	agent, err := Open(root, "git-test", Config{Listen: "127.0.0.1:0", AgentID: p.ID(), Password: "git-test-password"})
+	agentID := p.ID()
+	agent, err := Open(root, "git-test", Config{Listen: "127.0.0.1:0", AgentID: agentID, Password: "git-test-password"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer agent.Close()
-	task, err := createTaskJournal(filepath.Join(root, "journal", "tasks"), storedTask{TaskRef: p.TaskRef{TaskID: p.ID(), Attempt: 1}})
+	task, err := createTaskJournal(agent.controllers[agentID].taskDir(), storedTask{TaskRef: p.TaskRef{TaskID: p.ID(), Attempt: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

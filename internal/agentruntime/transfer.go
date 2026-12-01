@@ -24,15 +24,15 @@ import (
 
 const incomingLifetime = 24 * time.Hour
 
-func (r *Runtime) incomingDir(id string) string {
-	return filepath.Join(r.root, "transfers", "incoming", id)
+func (c *controller) incomingDir(id string) string {
+	return filepath.Join(c.incoming, id)
 }
 
-func (r *Runtime) incomingFile(t p.Transfer) (string, error) {
+func (c *controller) incomingFile(t p.Transfer) (string, error) {
 	if !agentwire.ValidTransfer(t, "download") {
 		return "", fmt.Errorf("invalid incoming transfer manifest")
 	}
-	dir := r.incomingDir(t.ID)
+	dir := c.incomingDir(t.ID)
 	var stored p.Transfer
 	if err := agentwire.ReadJSON(filepath.Join(dir, "manifest.json"), &stored); err != nil || stored != t {
 		return "", fmt.Errorf("Agent did not receive the required file")
@@ -71,24 +71,24 @@ func saveArtifact(ctx context.Context, dir string, t *p.Transfer, source io.Read
 	return agentwire.WriteJSON(filepath.Join(dir, "manifest.json"), t)
 }
 
-func (r *Runtime) transferHTTP(w http.ResponseWriter, req *http.Request) {
+func (c *controller) transferHTTP(w http.ResponseWriter, req *http.Request) {
 	relative := strings.TrimPrefix(req.URL.Path, p.TransfersPath)
 	parts := strings.Split(strings.TrimPrefix(relative, "/"), "/")
 	if len(parts) == 4 && parts[0] == "artifacts" && parts[3] == "content" && req.Method == http.MethodGet {
-		r.serveArtifact(w, req, parts[1], parts[2])
+		c.serveArtifact(w, req, parts[1], parts[2])
 		return
 	}
-	r.transferMu.Lock()
-	defer r.transferMu.Unlock()
+	c.transferMu.Lock()
+	defer c.transferMu.Unlock()
 	if relative == "" && req.Method == http.MethodPost {
-		r.registerIncoming(w, req)
+		c.registerIncoming(w, req)
 		return
 	}
 	if !p.ValidID(parts[0]) {
 		http.NotFound(w, req)
 		return
 	}
-	dir := r.incomingDir(parts[0])
+	dir := c.incomingDir(parts[0])
 	var t p.Transfer
 	if err := agentwire.ReadJSON(filepath.Join(dir, "manifest.json"), &t); err != nil ||
 		subtle.ConstantTimeCompare([]byte(req.Header.Get(agentwire.TransferTokenHeader)), []byte(t.Token)) != 1 {
@@ -134,14 +134,14 @@ func (r *Runtime) transferHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-func (r *Runtime) registerIncoming(w http.ResponseWriter, req *http.Request) {
+func (c *controller) registerIncoming(w http.ResponseWriter, req *http.Request) {
 	var incoming p.Transfer
 	if err := json.NewDecoder(http.MaxBytesReader(w, req.Body, 32<<10)).Decode(&incoming); err != nil ||
 		!agentwire.ValidTransfer(incoming, "download") {
 		http.Error(w, "invalid incoming manifest", http.StatusBadRequest)
 		return
 	}
-	dir := r.incomingDir(incoming.ID)
+	dir := c.incomingDir(incoming.ID)
 	manifest := filepath.Join(dir, "manifest.json")
 	var existing p.Transfer
 	err := agentwire.ReadJSON(manifest, &existing)
@@ -165,7 +165,7 @@ func (r *Runtime) registerIncoming(w http.ResponseWriter, req *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (r *Runtime) serveArtifact(w http.ResponseWriter, req *http.Request, key, id string) {
+func (c *controller) serveArtifact(w http.ResponseWriter, req *http.Request, key, id string) {
 	taskID, rawAttempt, _ := strings.Cut(key, ".")
 	attempt, err := strconv.Atoi(rawAttempt)
 	task := p.TaskRef{TaskID: taskID, Attempt: attempt}
@@ -173,7 +173,7 @@ func (r *Runtime) serveArtifact(w http.ResponseWriter, req *http.Request, key, i
 		http.NotFound(w, req)
 		return
 	}
-	dir := filepath.Join(r.root, "journal", "tasks", task.Key(), "artifacts", id)
+	dir := filepath.Join(c.taskDir(), task.Key(), "artifacts", id)
 	var t p.Transfer
 	if err := agentwire.ReadJSON(filepath.Join(dir, "manifest.json"), &t); err != nil ||
 		subtle.ConstantTimeCompare([]byte(req.Header.Get(agentwire.TransferTokenHeader)), []byte(t.Token)) != 1 {
@@ -187,8 +187,11 @@ func (r *Runtime) maintainIncoming(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
 	for {
-		if err := r.purgeIncoming(time.Now().Add(-incomingLifetime)); err != nil {
-			log.Printf("Agent transfer cleanup: %v", err)
+		before := time.Now().Add(-incomingLifetime)
+		for _, owner := range r.controllers {
+			if err := owner.purgeIncoming(before); err != nil {
+				log.Printf("Agent transfer cleanup: %v", err)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -198,16 +201,16 @@ func (r *Runtime) maintainIncoming(ctx context.Context) {
 	}
 }
 
-func (r *Runtime) purgeIncoming(before time.Time) error {
-	r.transferMu.Lock()
-	defer r.transferMu.Unlock()
-	entries, err := os.ReadDir(r.incomingDir(""))
+func (c *controller) purgeIncoming(before time.Time) error {
+	c.transferMu.Lock()
+	defer c.transferMu.Unlock()
+	entries, err := os.ReadDir(c.incomingDir(""))
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
 		if entry.IsDir() && p.ValidID(entry.Name()) {
-			dir := r.incomingDir(entry.Name())
+			dir := c.incomingDir(entry.Name())
 			info, err := os.Stat(filepath.Join(dir, "manifest.json"))
 			if os.IsNotExist(err) {
 				info, err = entry.Info()

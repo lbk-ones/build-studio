@@ -146,8 +146,8 @@ func (t *taskJournal) acknowledge(seq uint64) error {
 	return nil
 }
 
-func (r *Runtime) recoverTasks() error {
-	entries, err := os.ReadDir(filepath.Join(r.root, "journal", "tasks"))
+func (c *controller) recoverTasks() error {
+	entries, err := os.ReadDir(c.taskDir())
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func (r *Runtime) recoverTasks() error {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		dir := filepath.Join(r.root, "journal", "tasks", entry.Name())
+		dir := filepath.Join(c.taskDir(), entry.Name())
 		task, err := restoreTask(dir)
 		if err != nil {
 			return err
@@ -165,17 +165,17 @@ func (r *Runtime) recoverTasks() error {
 				return err
 			}
 		}
-		r.tasks[task.Key()] = task
+		c.tasks[task.Key()] = task
 	}
 	return nil
 }
 
-func (r *Runtime) taskStatuses(pendingOnly bool) []p.Status {
+func (r *Runtime) taskStatuses(owner *controller) []p.Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	result := []p.Status{}
-	for _, task := range r.tasks {
-		if pendingOnly && p.Terminal(task.state) && task.acked == task.seq {
+	for _, task := range owner.tasks {
+		if p.Terminal(task.state) && task.acked == task.seq {
 			continue
 		}
 		result = append(result, p.Status{TaskRef: task.TaskRef, State: task.state, LastEventSeq: task.seq})
@@ -188,12 +188,12 @@ type persistedCommand struct {
 	Reply json.RawMessage `json:"reply,omitempty"`
 }
 
-func (r *Runtime) commandPath(commandID string) string {
-	return filepath.Join(r.root, "journal", "commands", commandID+".json")
+func (c *controller) commandPath(commandID string) string {
+	return filepath.Join(c.journal, "commands", commandID+".json")
 }
 
-func (r *Runtime) commandResponse(commandID string, response any) error {
-	path := r.commandPath(commandID)
+func (c *controller) commandResponse(commandID string, response any) error {
+	path := c.commandPath(commandID)
 	var record persistedCommand
 	if err := agentwire.ReadJSON(path, &record); err != nil {
 		return err
@@ -231,11 +231,11 @@ func (r *Runtime) record(task *taskJournal, kind string, event p.Event) error {
 	return task.append(kind, event)
 }
 
-func (r *Runtime) pending(sent map[string]uint64) (string, any, string, uint64, error) {
+func (r *Runtime) pending(owner *controller, sent map[string]uint64) (string, any, string, uint64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, key := range slices.Sorted(maps.Keys(r.tasks)) {
-		task := r.tasks[key]
+	for _, key := range slices.Sorted(maps.Keys(owner.tasks)) {
+		task := owner.tasks[key]
 		seq := max(sent[key], task.acked) + 1
 		if seq > task.seq || seq > task.acked+128 {
 			continue
@@ -266,10 +266,10 @@ func (r *Runtime) pending(sent map[string]uint64) (string, any, string, uint64, 
 	return "", nil, "", 0, nil
 }
 
-func (r *Runtime) acknowledge(cursor p.Cursor) error {
+func (r *Runtime) acknowledge(owner *controller, cursor p.Cursor) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	task := r.tasks[cursor.Key()]
+	task := owner.tasks[cursor.Key()]
 	if task == nil {
 		return errors.New("unknown task event acknowledgement")
 	}

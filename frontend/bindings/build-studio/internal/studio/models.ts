@@ -5,6 +5,12 @@
 // @ts-ignore: Unused imports
 import * as agentprotocol$0 from "../../pkg/agentprotocol/models.js";
 
+export interface AgentExecutionPage {
+    "page": number;
+    "total": number;
+    "items": Execution[] | null;
+}
+
 export interface AgentNode {
     "id": string;
     "name": string;
@@ -36,6 +42,14 @@ export interface AgentOperation {
     "status": string;
     "label": string;
     "message": string;
+    "createdAt": string;
+    "progress"?: agentprotocol$0.ToolInstallProgress | null;
+}
+
+export interface AgentOperationPage {
+    "page": number;
+    "total": number;
+    "items": AgentOperation[] | null;
 }
 
 export interface AgentToolInstall {
@@ -49,6 +63,12 @@ export interface AgentToolInstall {
     "installType": string;
     "executable": string;
     "verifyArguments": string[] | null;
+}
+
+export interface AgentToolPreset {
+    "name": string;
+    "label": string;
+    "versions": string[] | null;
 }
 
 /**
@@ -463,6 +483,11 @@ export interface Pipeline {
      * ProjectID 是列表查询返回的来源项目标识，从项目派生的流水线建立此关联。
      */
     "projectId"?: string;
+
+    /**
+     * Worker 保存流水线的默认执行节点配置。
+     */
+    "worker"?: WorkerSelection | null;
 
     /**
      * Params 按参数名保存流水线默认值，可由项目配置及单次执行请求覆盖。

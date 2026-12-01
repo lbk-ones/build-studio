@@ -2,6 +2,7 @@ package studio
 
 import (
 	"build-studio/internal/process"
+	"build-studio/internal/toolpreset"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -147,7 +148,7 @@ func (s *Studio) Tools() ([]Tool, error) {
 func configuredTool(item Tool, paths map[string]string, versions []ToolVersion) Tool {
 	item.Configured = paths[item.Name]
 	item.Path, _ = resolveTool(item.Name, "", nil, paths)
-	item.Presets = presetVersions(item.Name)
+	item.Presets = toolpreset.Versions(item.Name, runtime.GOOS, runtime.GOARCH)
 	item.Versions = append([]ToolVersion{}, versions...)
 	for _, version := range versions {
 		if version.Path == item.Configured {

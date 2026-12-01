@@ -5,14 +5,13 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 
 	"build-studio/internal/agentwire"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/coder/websocket"
 )
 
-func (r *Runtime) assign(parent, ctx context.Context, ws *websocket.Conn, msg p.Envelope, capacity int) error {
+func (r *Runtime) assign(parent, ctx context.Context, owner *controller, ws *websocket.Conn, msg p.Envelope, capacity int, retryWhenBusy bool) error {
 	spec, err := p.Decode[p.TaskSpec](msg)
 	if err != nil || spec.CommandID != msg.CorrelationID || !p.ValidID(spec.CommandID) {
 		return fmt.Errorf("invalid task.assign command")
@@ -23,7 +22,7 @@ func (r *Runtime) assign(parent, ctx context.Context, ws *websocket.Conn, msg p.
 		return agentwire.Send(ctx, ws, p.CommandAck, msg.CorrelationID, ack)
 	}
 	r.mu.Lock()
-	if previous := r.tasks[spec.Key()]; previous != nil {
+	if previous := owner.tasks[spec.Key()]; previous != nil {
 		ack.Status, ack.Message = "duplicate", previous.state
 		if previous.SpecHash != spec.SpecHash {
 			ack.Status, ack.Message = "rejected", "task attempt already has a different specification"
@@ -31,12 +30,15 @@ func (r *Runtime) assign(parent, ctx context.Context, ws *websocket.Conn, msg p.
 		r.mu.Unlock()
 		return agentwire.Send(ctx, ws, p.CommandAck, msg.CorrelationID, ack)
 	}
-	if len(r.running) >= capacity {
+	if len(owner.running) >= capacity || r.running >= r.config.MaxConcurrency {
 		r.mu.Unlock()
-		ack.Status, ack.Message = "rejected", "Agent has no free execution slot"
+		ack.Status, ack.Message = "rejected", "Agent 已达到并发上限"
+		if retryWhenBusy {
+			ack.Status = "busy"
+		}
 		return agentwire.Send(ctx, ws, p.CommandAck, msg.CorrelationID, ack)
 	}
-	task, err := createTaskJournal(filepath.Join(r.root, "journal", "tasks"), storedTask{
+	task, err := createTaskJournal(owner.taskDir(), storedTask{
 		TaskRef: spec.TaskRef, CommandID: spec.CommandID, SpecHash: spec.SpecHash,
 	})
 	if err != nil {
@@ -44,7 +46,8 @@ func (r *Runtime) assign(parent, ctx context.Context, ws *websocket.Conn, msg p.
 		return err
 	}
 	taskCtx, cancel := context.WithCancel(parent)
-	r.tasks[spec.Key()], r.running[spec.Key()] = task, cancel
+	owner.tasks[spec.Key()], owner.running[spec.Key()] = task, cancel
+	r.running++
 	for _, tool := range spec.Toolchains {
 		r.inUse[tool]++
 	}
@@ -54,7 +57,8 @@ func (r *Runtime) assign(parent, ctx context.Context, ws *websocket.Conn, msg p.
 		defer cancel()
 		defer func() {
 			r.mu.Lock()
-			delete(r.running, spec.Key())
+			delete(owner.running, spec.Key())
+			r.running--
 			for _, tool := range spec.Toolchains {
 				r.inUse[tool]--
 				if r.inUse[tool] == 0 {
@@ -63,7 +67,7 @@ func (r *Runtime) assign(parent, ctx context.Context, ws *websocket.Conn, msg p.
 			}
 			r.mu.Unlock()
 		}()
-		r.execute(taskCtx, task, spec)
+		r.execute(taskCtx, owner, task, spec)
 	})
 	return err
 }
@@ -79,7 +83,7 @@ func replyKind(kind string) string {
 	}
 }
 
-func (r *Runtime) command(parent, ctx context.Context, ws *websocket.Conn, msg p.Envelope) error {
+func (r *Runtime) command(parent, ctx context.Context, owner *controller, ws *websocket.Conn, msg p.Envelope, reportProgress bool) error {
 	input, err := p.Decode[p.TaskCommand](msg)
 	if err != nil || !p.ValidID(input.CommandID) || input.CommandID != msg.CorrelationID {
 		return fmt.Errorf("invalid Agent command")
@@ -88,7 +92,7 @@ func (r *Runtime) command(parent, ctx context.Context, ws *websocket.Conn, msg p
 		return fmt.Errorf("invalid Agent task reference")
 	}
 	ack := p.Ack{CommandID: input.CommandID, Status: "accepted"}
-	commandPath := r.commandPath(input.CommandID)
+	commandPath := owner.commandPath(input.CommandID)
 	r.mu.Lock()
 	var stored persistedCommand
 	err = agentwire.ReadJSON(commandPath, &stored)
@@ -97,7 +101,7 @@ func (r *Runtime) command(parent, ctx context.Context, ws *websocket.Conn, msg p
 			r.mu.Unlock()
 			return fmt.Errorf("command identifier already used")
 		}
-		active := r.operations[input.CommandID]
+		progress, active := owner.operations[input.CommandID]
 		r.mu.Unlock()
 		ack.Status = "duplicate"
 		if err := agentwire.Send(ctx, ws, p.CommandAck, msg.CorrelationID, ack); err != nil {
@@ -112,12 +116,15 @@ func (r *Runtime) command(parent, ctx context.Context, ws *websocket.Conn, msg p
 			return agentwire.Send(ctx, ws, replyKind(msg.Type), msg.CorrelationID, stored.Reply)
 		}
 		if active {
+			if reportProgress && progress.Stage != "" {
+				return agentwire.Send(ctx, ws, p.ToolProgress, msg.CorrelationID, progress)
+			}
 			return nil
 		}
 		// Cancellation and inspection are safe to repeat. An install can have completed before a crash.
 		if msg.Type == p.ToolInstall || msg.Type == p.ToolUpdate {
 			interrupted := p.ToolOutcome{Ack: p.Ack{CommandID: input.CommandID, Status: p.Failed, Message: "安装结果未确认，请检测 Agent 工具链"}}
-			if err := r.commandResponse(input.CommandID, interrupted); err != nil {
+			if err := owner.commandResponse(input.CommandID, interrupted); err != nil {
 				return err
 			}
 			return agentwire.Send(ctx, ws, p.ToolResult, msg.CorrelationID, interrupted)
@@ -139,7 +146,7 @@ func (r *Runtime) command(parent, ctx context.Context, ws *websocket.Conn, msg p
 	switch msg.Type {
 	case p.TaskCancel:
 		r.mu.Lock()
-		task, cancel := r.tasks[input.Key()], r.running[input.Key()]
+		task, cancel := owner.tasks[input.Key()], owner.running[input.Key()]
 		if cancel != nil && !p.Terminal(task.state) {
 			if err := task.append(p.TaskState, p.Event{State: p.Cancelling}); err != nil {
 				r.mu.Unlock()
@@ -154,7 +161,7 @@ func (r *Runtime) command(parent, ctx context.Context, ws *websocket.Conn, msg p
 	case p.TaskQuery:
 		r.mu.Lock()
 		status := p.Status{TaskRef: input.TaskRef}
-		if task := r.tasks[input.Key()]; task != nil {
+		if task := owner.tasks[input.Key()]; task != nil {
 			status.State, status.LastEventSeq = task.state, task.seq
 		}
 		r.mu.Unlock()
@@ -185,21 +192,32 @@ func (r *Runtime) command(parent, ctx context.Context, ws *websocket.Conn, msg p
 			return err
 		}
 		r.mu.Lock()
-		r.operations[input.CommandID] = true
+		owner.operations[input.CommandID] = p.ToolInstallProgress{}
 		r.mu.Unlock()
 		r.wg.Go(func() {
 			defer func() {
 				r.mu.Lock()
-				delete(r.operations, input.CommandID)
+				delete(owner.operations, input.CommandID)
 				r.mu.Unlock()
 			}()
 			outcome := p.ToolOutcome{Ack: result, ID: spec.ID, Version: spec.Version}
-			path, installErr := r.installTool(parent, spec)
+			var report agentwire.ToolProgress
+			if reportProgress {
+				report = agentwire.ThrottleToolProgress(func(progress p.ToolInstallProgress) {
+					r.mu.Lock()
+					owner.operations[input.CommandID] = progress
+					r.mu.Unlock()
+					if ctx.Err() == nil {
+						_ = agentwire.Send(ctx, ws, p.ToolProgress, msg.CorrelationID, progress)
+					}
+				})
+			}
+			path, installErr := r.installTool(parent, owner, spec, report)
 			outcome.InstalledPath = path
 			if installErr != nil {
 				outcome.Status, outcome.Message = p.Failed, r.redact(installErr.Error())
 			}
-			if err := r.commandResponse(input.CommandID, outcome); err != nil {
+			if err := owner.commandResponse(input.CommandID, outcome); err != nil {
 				log.Printf("Agent tool journal: %v", err)
 				return
 			}
@@ -208,7 +226,7 @@ func (r *Runtime) command(parent, ctx context.Context, ws *websocket.Conn, msg p
 		})
 		return nil
 	}
-	if err := r.commandResponse(input.CommandID, reply); err != nil {
+	if err := owner.commandResponse(input.CommandID, reply); err != nil {
 		return err
 	}
 	return agentwire.Send(ctx, ws, replyKind(msg.Type), msg.CorrelationID, reply)

@@ -1,9 +1,8 @@
-package studio
+package toolpreset
 
 import (
 	"fmt"
 	"net/url"
-	"runtime"
 	"slices"
 	"strings"
 )
@@ -31,41 +30,48 @@ var commonToolVersions = map[string][]string{
 	"wails":  {"2.17.1", "2.12.0"},
 }
 
-type toolRelease struct {
-	url        string
-	checksum   string
-	executable string
-	goPackage  string
+type Release struct {
+	URL             string
+	Checksum        string
+	Executable      string
+	GoPackage       string
+	FlutterRevision string
 }
 
-func presetVersions(name string) []string {
-	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+func Versions(name, osName, arch string) []string {
+	if osName != "windows" && osName != "darwin" && osName != "linux" {
 		return []string{}
 	}
-	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+	if arch != "amd64" && arch != "arm64" {
 		return []string{}
 	}
 	if name == "flutter" {
 		versions := []string{}
-		if runtime.GOARCH == "amd64" || runtime.GOOS == "darwin" {
+		if arch == "amd64" || osName == "darwin" {
 			for _, release := range flutterStable {
 				versions = append(versions, release.version)
 			}
 		}
 		return versions
 	}
-	if name == "java" && runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
+	if name == "java" && osName == "windows" && arch == "arm64" {
 		return []string{"21.0.12.1+1"}
 	}
 	versions := append([]string{}, commonToolVersions[name]...)
-	if name == "java" && runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+	if name == "java" && osName == "darwin" && arch == "arm64" {
 		versions = slices.DeleteFunc(versions, func(version string) bool { return version == java8Version })
 	}
 	return versions
 }
 
-func presetRelease(name, version string) toolRelease {
-	osName, arch := runtime.GOOS, runtime.GOARCH
+func Resolve(name, version, osName, arch string) (Release, bool) {
+	if !slices.Contains(Versions(name, osName, arch), version) {
+		return Release{}, false
+	}
+	return releaseFor(name, version, osName, arch), true
+}
+
+func releaseFor(name, version, osName, arch string) Release {
 	ext, exe := ".tar.gz", ""
 	if osName == "windows" {
 		ext, exe = ".zip", ".exe"
@@ -77,19 +83,24 @@ func presetRelease(name, version string) toolRelease {
 		}
 		releaseOS := map[string]string{"windows": "Windows", "darwin": "Darwin", "linux": "Linux"}
 		base := "https://github.com/nektos/act/releases/download/v" + version + "/"
-		return toolRelease{url: base + "act_" + releaseOS[osName] + "_" + arch + ext, checksum: base + "checksums.txt", executable: "act" + exe}
+		return Release{URL: base + "act_" + releaseOS[osName] + "_" + arch + ext, Checksum: base + "checksums.txt", Executable: "act" + exe}
 	case "flutter":
 		executable := "flutter/bin/flutter"
 		if osName == "windows" {
 			executable += ".bat"
 		}
-		return toolRelease{executable: executable}
+		for _, release := range flutterStable {
+			if release.version == version {
+				return Release{Executable: executable, FlutterRevision: release.revision}
+			}
+		}
+		return Release{}
 	case "go":
 		download := fmt.Sprintf("https://dl.google.com/go/go%s.%s-%s%s", version, osName, arch, ext)
-		return toolRelease{
-			url:        download,
-			checksum:   download + ".sha256",
-			executable: "go/bin/go" + exe,
+		return Release{
+			URL:        download,
+			Checksum:   download + ".sha256",
+			Executable: "go/bin/go" + exe,
 		}
 	case "node":
 		if arch == "amd64" {
@@ -101,10 +112,10 @@ func presetRelease(name, version string) toolRelease {
 		}
 		dir := fmt.Sprintf("node-v%s-%s-%s", version, osName, arch)
 		base := "https://nodejs.org/dist/v" + version + "/"
-		return toolRelease{
-			url:        base + dir + ext,
-			checksum:   base + "SHASUMS256.txt",
-			executable: dir + bin + "node" + exe,
+		return Release{
+			URL:        base + dir + ext,
+			Checksum:   base + "SHASUMS256.txt",
+			Executable: dir + bin + "node" + exe,
 		}
 	case "python":
 		const release = "20261124"
@@ -121,7 +132,7 @@ func presetRelease(name, version string) toolRelease {
 		}
 		base := "https://github.com/astral-sh/python-build-standalone/releases/download/" + release + "/"
 		file := fmt.Sprintf("cpython-%s+%s-%s-%s-install_only.tar.gz", version, release, architecture, target)
-		return toolRelease{url: base + file, checksum: base + "SHA256SUMS", executable: executable}
+		return Release{URL: base + file, Checksum: base + "SHA256SUMS", Executable: executable}
 	case "java":
 		if arch == "amd64" {
 			arch = "x64"
@@ -142,10 +153,10 @@ func presetRelease(name, version string) toolRelease {
 		}
 		file := fmt.Sprintf("OpenJDK%sU-jdk_%s_%s_hotspot_%s%s", major, arch, osName, fileVersion, ext)
 		download := fmt.Sprintf("https://github.com/adoptium/temurin%s-binaries/releases/download/%s/%s", major, url.PathEscape(root), file)
-		return toolRelease{
-			url:        download,
-			checksum:   download + ".sha256.txt",
-			executable: root + inner + "bin/java" + exe,
+		return Release{
+			URL:        download,
+			Checksum:   download + ".sha256.txt",
+			Executable: root + inner + "bin/java" + exe,
 		}
 	case "mvn":
 		bin := "mvn"
@@ -154,10 +165,10 @@ func presetRelease(name, version string) toolRelease {
 		}
 		dir := "apache-maven-" + version
 		download := "https://archive.apache.org/dist/maven/maven-3/" + version + "/binaries/" + dir + "-bin" + ext
-		return toolRelease{
-			url:        download,
-			checksum:   download + ".sha512",
-			executable: dir + "/bin/" + bin,
+		return Release{
+			URL:        download,
+			Checksum:   download + ".sha512",
+			Executable: dir + "/bin/" + bin,
 		}
 	case "gradle":
 		bin := "gradle"
@@ -166,10 +177,10 @@ func presetRelease(name, version string) toolRelease {
 		}
 		dir := "gradle-" + version
 		download := "https://services.gradle.org/distributions/" + dir + "-bin.zip"
-		return toolRelease{
-			url:        download,
-			checksum:   download + ".sha256",
-			executable: dir + "/bin/" + bin,
+		return Release{
+			URL:        download,
+			Checksum:   download + ".sha256",
+			Executable: dir + "/bin/" + bin,
 		}
 	case "groovy":
 		bin := "groovy"
@@ -177,29 +188,29 @@ func presetRelease(name, version string) toolRelease {
 			bin += ".bat"
 		}
 		download := fmt.Sprintf("https://archive.apache.org/dist/groovy/%s/distribution/apache-groovy-binary-%s.zip", version, version)
-		return toolRelease{
-			url:        download,
-			checksum:   download + ".sha256",
-			executable: "groovy-" + version + "/bin/" + bin,
+		return Release{
+			URL:        download,
+			Checksum:   download + ".sha256",
+			Executable: "groovy-" + version + "/bin/" + bin,
 		}
 	case "task":
 		base := "https://github.com/go-task/task/releases/download/v" + version + "/"
 		file := fmt.Sprintf("task_%s_%s%s", osName, arch, ext)
-		return toolRelease{
-			url:        base + file,
-			checksum:   base + "task_checksums.txt",
-			executable: "task" + exe,
+		return Release{
+			URL:        base + file,
+			Checksum:   base + "task_checksums.txt",
+			Executable: "task" + exe,
 		}
 	case "wails3":
-		return toolRelease{
-			goPackage:  "github.com/wailsapp/wails/v3/cmd/wails3@v" + version,
-			executable: "wails3" + exe,
+		return Release{
+			GoPackage:  "github.com/wailsapp/wails/v3/cmd/wails3@v" + version,
+			Executable: "wails3" + exe,
 		}
 	case "wails":
-		return toolRelease{
-			goPackage:  "github.com/wailsapp/wails/v2/cmd/wails@v" + version,
-			executable: "wails" + exe,
+		return Release{
+			GoPackage:  "github.com/wailsapp/wails/v2/cmd/wails@v" + version,
+			Executable: "wails" + exe,
 		}
 	}
-	return toolRelease{}
+	return Release{}
 }

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -12,13 +13,130 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"build-studio/internal/agentruntime"
+	"build-studio/internal/toolpreset"
 	p "build-studio/pkg/agentprotocol"
 )
+
+func TestOneAgentServesTwoControllers(t *testing.T) {
+	first, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	credentials := make(map[string]string)
+	add := func(s *Studio) string {
+		t.Helper()
+		password := s.GenerateAgentPassword()
+		node, err := s.AddAgent(AgentNodeRequest{ID: p.ID(), Name: "shared", MaxConcurrency: 2, Enabled: true,
+			Address: "http://" + listener.Addr().String(), Password: password})
+		if err != nil {
+			t.Fatal(err)
+		}
+		credentials[node.ID] = password
+		return node.ID
+	}
+	firstID, secondID := add(first), add(second)
+	agent, err := agentruntime.Open(t.TempDir(), "multi-test", agentruntime.Config{
+		Listen: listener.Addr().String(), Controllers: credentials, MaxConcurrency: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- agent.Serve(ctx, listener) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		agent.Close()
+	}()
+	waitAgent(t, ctx, func() bool { return first.agents.online(firstID) && second.agents.online(secondID) })
+	cmd := "sh"
+	waitArgs, buildArgs := []string{"-c", "echo first-controller; exec sleep 30"},
+		[]string{"-c", "echo second-controller; echo second-controller > artifact.txt"}
+	if runtime.GOOS == "windows" {
+		cmd = "cmd.exe"
+		waitArgs = []string{"/c", "echo first-controller && ping -n 31 127.0.0.1 > nul"}
+		buildArgs = []string{"/c", "echo second-controller && echo second-controller>artifact.txt"}
+	}
+	start := func(s *Studio, nodeID string, steps []Step) Execution {
+		t.Helper()
+		pipeline, err := s.SavePipeline(Pipeline{Name: "multi-controller", Stages: []Stage{{Name: "Build", Steps: steps}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return startAgentTest(t, ctx, s, RunRequest{PipelineID: pipeline.ID, Worker: &WorkerSelection{Mode: "agent", AgentID: nodeID}})
+	}
+	runA := start(first, firstID, []Step{{Name: "Wait", Component: processComponent, Command: cmd, Args: waitArgs}})
+	waitAgent(t, ctx, func() bool {
+		page, _ := first.ReadLog(runA.ID, 0)
+		return strings.Contains(page.Text, "first-controller")
+	})
+	runA2 := start(first, firstID, []Step{{Name: "Wait", Component: processComponent, Command: cmd, Args: waitArgs}})
+	waitAgent(t, ctx, func() bool {
+		execution, _ := first.Execution(runA2.ID)
+		return execution.Status == Running
+	})
+	runB := start(second, secondID, []Step{
+		{Name: "Build", Component: processComponent, Command: cmd, Args: buildArgs},
+		{Name: "Archive", Component: archiveComponent, Pattern: "artifact.txt"},
+	})
+	waitAgent(t, ctx, func() bool {
+		row, _ := second.db.Model("agent_command").Where("task_id", runB.ID).Where("kind", p.TaskAssign).One()
+		return strings.Contains(row["result"].String(), "\"status\":\"busy\"")
+	})
+	second.agents.disconnect(secondID)
+	if err := first.TestAgent(ctx, firstID); err != nil {
+		t.Fatalf("second controller reconnect affected the first session: %v", err)
+	}
+	waitAgent(t, ctx, func() bool { return second.agents.online(secondID) })
+	if err := first.Cancel(runA.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitAgent(t, ctx, func() bool {
+		a, _ := first.Execution(runA.ID)
+		b, _ := second.Execution(runB.ID)
+		if p.Terminal(b.Status) && b.Status != Succeeded {
+			t.Fatalf("second controller build: %+v", b)
+		}
+		return a.Status == Cancelled && b.Status == Succeeded
+	})
+	logA, _ := first.ReadLog(runA.ID, 0)
+	logB, _ := second.ReadLog(runB.ID, 0)
+	if strings.Contains(logA.Text, "second-controller") || strings.Contains(logB.Text, "first-controller") ||
+		!strings.Contains(logB.Text, "second-controller") {
+		t.Fatalf("logs did not stay with their controller: %q / %q", logA.Text, logB.Text)
+	}
+	filesA, errA := first.Artifacts()
+	filesB, errB := second.Artifacts()
+	if errA != nil || errB != nil || len(filesA) != 0 || len(filesB) != 1 || filesB[0].ExecutionID != runB.ID {
+		t.Fatalf("artifact ownership: first=%+v (%v), second=%+v (%v)", filesA, errA, filesB, errB)
+	}
+	if a, _ := first.Execution(runA2.ID); a.Status != Running {
+		t.Fatalf("second controller did not finish alongside the first controller's remaining task: %+v", a)
+	}
+	if err := first.Cancel(runA2.ID); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	root := t.TempDir()
@@ -33,13 +151,24 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	address := "http://" + listener.Addr().String()
-	password := s.GenerateAgentPassword()
-	node, err := s.SaveAgent(AgentNodeRequest{Name: "builder", Tags: []string{"ci"}, MaxConcurrency: 2,
+	template, err := s.CreateAgentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var generated agentruntime.Config
+	if err := json.Unmarshal([]byte(template), &generated); err != nil {
+		t.Fatal(err)
+	}
+	password := generated.Password
+	node, err := s.AddAgent(AgentNodeRequest{ID: generated.AgentID, Name: "builder", Tags: []string{"ci"}, MaxConcurrency: 2,
 		Enabled: true, Address: address, Password: password})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nodeID := node.ID
+	nodeID := generated.AgentID
+	if node.ID != nodeID {
+		t.Fatalf("added node ID %q, want %q", node.ID, nodeID)
+	}
 	agentRoot := t.TempDir()
 	source := t.TempDir()
 	config := agentruntime.Config{Listen: listener.Addr().String(), AgentID: nodeID, Password: password,
@@ -65,6 +194,12 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	waitAgent(t, ctx, func() bool { return s.agents.online(nodeID) })
 	if err := s.TestAgent(ctx, nodeID); err != nil {
 		t.Fatal(err)
+	}
+	_, err = s.selectAgent(Plan{Worker: WorkerSelection{Mode: "agent", AgentID: nodeID}, Steps: []PlannedStep{
+		{Path: "go", Tool: "Go", ToolVersion: "0.0.0"},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "builder") || !strings.Contains(err.Error(), "go 0.0.0") {
+		t.Fatalf("expected the selected Agent and its missing tool version, got %v", err)
 	}
 	for _, target := range []string{p.WebSocketPath, p.TransfersPath} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+target, nil)
@@ -112,9 +247,13 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitAgent(t, ctx, func() bool {
-		ops, _ := s.AgentOperations(nodeID)
+		page, _ := s.AgentOperations(ctx, nodeID, 1)
+		ops := page.Items
 		if len(ops) > 0 && ops[0].Status == Failed {
 			t.Fatalf("remote install failed: %+v", ops[0])
+		}
+		if len(ops) > 0 && ops[0].Status == Succeeded && (ops[0].Progress == nil || ops[0].Progress.Stage != p.ToolInstalling) {
+			t.Fatalf("remote install did not report its installation stage: %+v", ops[0])
 		}
 		entries, _ := s.Agents()
 		return len(ops) > 0 && ops[0].Status == Succeeded && len(entries) == 1 && hasAgentTool(entries[0].Capabilities.Toolchains, "go", "1.99.0")
@@ -131,14 +270,14 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		longCommand, longArgs = "ping.exe", []string{"-n", "31", "127.0.0.1"}
 	}
-	pipeline, err := s.SavePipeline(Pipeline{Name: "Remote", Stages: []Stage{{Name: "Build", Steps: []Step{
+	pipeline, err := s.SavePipeline(Pipeline{Name: "Remote", Worker: &WorkerSelection{Mode: "labels", Tags: []string{"ci"}}, Stages: []Stage{{Name: "Build", Steps: []Step{
 		{Name: "Run", Component: processComponent, Command: "go", ToolVersion: "1.99.0"},
 		{Name: "Collect", Component: archiveComponent, Pattern: "payload*.bin"},
 	}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID, Worker: &WorkerSelection{Mode: "labels", Tags: []string{"ci"}}}
+	request := RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID}
 	run := startAgentTest(t, ctx, s, request)
 	waitAgent(t, ctx, func() bool {
 		page, _ := s.ReadLog(run.ID, 0)
@@ -148,7 +287,8 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitAgent(t, ctx, func() bool {
-		ops, err := s.AgentOperations(nodeID)
+		page, err := s.AgentOperations(ctx, nodeID, 1)
+		ops := page.Items
 		if err != nil || len(ops) == 0 {
 			return false
 		}
@@ -187,7 +327,8 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	if err != nil || string(data) != content {
 		t.Fatalf("returned artifact differs (%d bytes): %v", len(data), err)
 	}
-	runs, err := s.AgentExecutions(nodeID)
+	pageOfRuns, err := s.AgentExecutions(ctx, nodeID, 1)
+	runs := pageOfRuns.Items
 	if err != nil || len(runs) != 1 || runs[0].ID != run.ID {
 		t.Fatalf("Agent execution list: %+v, %v", runs, err)
 	}
@@ -200,6 +341,7 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	waitAgent(t, ctx, func() bool { return s.agents.online(nodeID) })
 	run = startAgentTest(t, ctx, s, RunRequest{PipelineID: pipeline.ID, Worker: &WorkerSelection{
 		Mode: "agent", AgentID: nodeID, SourceMode: p.AuthorizedDirectory, Directory: "fixture",
+		Tags: []string{"obsolete-tag"}, Requirements: p.Requirements{OS: "obsolete-os", Arch: "obsolete-arch"},
 	}})
 	waitAgent(t, ctx, func() bool {
 		current, _ := s.Execution(run.ID)
@@ -223,7 +365,8 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitAgent(t, ctx, func() bool {
-		ops, _ := s.AgentOperations(nodeID)
+		page, _ := s.AgentOperations(ctx, nodeID, 1)
+		ops := page.Items
 		entries, _ := s.Agents()
 		return len(ops) > 0 && ops[0].Kind == p.ToolRemove && ops[0].Status == Succeeded &&
 			len(entries) == 1 && !hasAgentTool(entries[0].Capabilities.Toolchains, "go", "1.99.0")
@@ -239,6 +382,157 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 		current, _ := s.Execution(run.ID)
 		return current.Status == Failed && len(current.Steps) == 1 && current.Steps[0].Status == TimedOut
 	})
+}
+
+func TestPipelineWorkerDefaultAndRunOverride(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	command, args := "sh", []string{"-c", "echo local"}
+	if runtime.GOOS == "windows" {
+		command, args = "cmd.exe", []string{"/c", "echo local"}
+	}
+	worker := &WorkerSelection{Mode: "agent", AgentID: p.ID(), SourceMode: p.EmptyWorkspace}
+	pipeline, err := s.SavePipeline(Pipeline{Name: "Worker defaults", Worker: worker,
+		Stages: []Stage{{Name: "Build", Steps: []Step{{Name: "Run", Component: processComponent, Command: command, Args: args}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherited, err := s.Preview(ctx, RunRequest{PipelineID: pipeline.ID})
+	if err != nil || inherited.Worker.AgentID != worker.AgentID || inherited.Worker.Mode != "agent" || len(inherited.Problems) == 0 {
+		t.Fatalf("offline default should be visible in preview: %+v, %v", inherited, err)
+	}
+	request := RunRequest{PipelineID: pipeline.ID, Worker: &WorkerSelection{Mode: "local"}}
+	local, err := s.Preview(ctx, request)
+	if err != nil || local.Worker.Mode != "local" || len(local.Problems) != 0 {
+		t.Fatalf("local override: %+v, %v", local, err)
+	}
+	request.Approval = local.Approval
+	run, err := s.Start(ctx, request)
+	if err != nil || run.AgentID != "" {
+		t.Fatalf("start local override: %+v, %v", run, err)
+	}
+	saved, err := s.pipeline(pipeline.ID)
+	if err != nil || saved.Worker == nil || saved.Worker.AgentID != worker.AgentID {
+		t.Fatalf("run override altered pipeline: %+v, %v", saved, err)
+	}
+	rerun, err := s.Preview(ctx, RunRequest{RerunID: run.ID})
+	if err != nil || rerun.Worker.Mode != "local" || len(rerun.Problems) != 0 {
+		t.Fatalf("rerun did not use recorded execution node: %+v, %v", rerun, err)
+	}
+	pipeline.Worker = nil
+	pipeline, err = s.SavePipeline(pipeline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := s.Preview(ctx, RunRequest{PipelineID: pipeline.ID})
+	if err != nil || legacy.Worker.remote() || len(legacy.Problems) != 0 {
+		t.Fatalf("pipeline without a default: %+v, %v", legacy, err)
+	}
+}
+
+func TestAgentPresetQueueSelectsReportedPlatform(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	node := AgentNode{ID: p.ID(), Name: "Linux builder", Management: agentEnabled, Capabilities: p.Capabilities{
+		Platform: p.Platform{OS: "linux", Arch: "arm64"}, ToolPresets: true,
+	}}
+	versions := toolpreset.Versions("go", "linux", "arm64")
+	node.Capabilities.Toolchains = []p.ToolRef{{Name: "go", Version: versions[0]}}
+	if err := writeAgentNode(s.db, node); err != nil {
+		t.Fatal(err)
+	}
+	session := &agentSession{ready: true, cancel: func() {}}
+	session.last.Store(time.Now().Unix())
+	s.agents.mu.Lock()
+	s.agents.sessions[node.ID] = session
+	s.agents.mu.Unlock()
+
+	presets, err := s.AgentToolPresets(node.ID)
+	if err != nil || !slices.ContainsFunc(presets, func(item AgentToolPreset) bool {
+		return item.Name == "go" && slices.Equal(item.Versions, versions)
+	}) {
+		t.Fatalf("Agent presets: %+v, %v", presets, err)
+	}
+	if _, err := s.InstallAgentToolPresets(ctx, node.ID, "go", []string{versions[1], "unlisted"}); err == nil {
+		t.Fatal("accepted a version outside the reported platform's presets")
+	}
+	queued, err := s.InstallAgentToolPresets(ctx, node.ID, "go", versions)
+	if err != nil || queued != len(versions)-1 {
+		t.Fatalf("queued %d versions, error %v", queued, err)
+	}
+	rows, err := s.db.Model("agent_command").Where("agent_id", node.ID).Order("rowid").All()
+	if err != nil || len(rows) != queued {
+		t.Fatalf("commands: %+v, %v", rows, err)
+	}
+	for i, row := range rows {
+		var spec p.ToolSpec
+		err := json.Unmarshal(row["payload"].Bytes(), &spec)
+		if err != nil || !spec.Preset || spec.Platform != "linux-arm64" || spec.Version != versions[i+1] || spec.Package != nil {
+			t.Fatalf("queued preset: %+v, %v", spec, err)
+		}
+	}
+	if queued, err := s.InstallAgentToolPresets(ctx, node.ID, "go", versions); err != nil || queued != 0 {
+		t.Fatalf("duplicate install queued %d versions, error %v", queued, err)
+	}
+}
+
+func TestAgentConfigCreationAndRegistration(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	template, err := s.CreateAgentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config agentruntime.Config
+	if err := json.Unmarshal([]byte(template), &config); err != nil {
+		t.Fatal(err)
+	}
+	if !p.ValidID(config.AgentID) || config.Password == "" || config.Listen == "" {
+		t.Fatal("configuration template did not include complete credentials and a listen address")
+	}
+	if nodes, err := s.Agents(); err != nil || len(nodes) != 0 {
+		t.Fatalf("creating a template created a registered node: %d, %v", len(nodes), err)
+	}
+	request := AgentNodeRequest{Name: "Original", MaxConcurrency: 1, Address: "http://127.0.0.1:18765", Password: config.Password}
+	if _, err := s.AddAgent(request); err == nil {
+		t.Fatal("registration succeeded without a node ID")
+	}
+	request.ID = config.AgentID
+	if _, err := s.SaveAgent(request); err == nil {
+		t.Fatal("editing registered a new node")
+	}
+	node, err := s.AddAgent(request)
+	if err != nil || node.ID != config.AgentID {
+		t.Fatalf("registration did not retain the supplied node ID: %q, %v", node.ID, err)
+	}
+	request.Name = "Renamed"
+	if _, err := s.AddAgent(request); err == nil {
+		t.Fatal("registration silently replaced an existing node")
+	}
+	request.Password = ""
+	node, err = s.SaveAgent(request)
+	if err != nil || node.ID != config.AgentID || node.Name != "Renamed" {
+		t.Fatalf("editing did not preserve identity: %q, %q, %v", node.ID, node.Name, err)
+	}
+	if err := s.DeleteAgent(node.ID); err != nil {
+		t.Fatal(err)
+	}
+	request.Password = config.Password
+	node, err = s.AddAgent(request)
+	if err != nil || node.ID != config.AgentID {
+		t.Fatalf("re-registration did not preserve identity: %q, %v", node.ID, err)
+	}
 }
 
 func TestLegacyAgentNodeKeepsIdentityWhenAddingDirectConnection(t *testing.T) {
@@ -355,7 +649,7 @@ func TestRemoteAgentProcessRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	password := s.GenerateAgentPassword()
-	node, err := s.SaveAgent(AgentNodeRequest{Name: "process-restart", MaxConcurrency: 1,
+	node, err := s.AddAgent(AgentNodeRequest{ID: p.ID(), Name: "process-restart", MaxConcurrency: 1,
 		Enabled: true, Address: "http://" + listen, Password: password})
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 
 	"build-studio/internal/agentwire"
 	p "build-studio/pkg/agentprotocol"
@@ -31,41 +32,33 @@ type WorkerSelection struct {
 
 func (w WorkerSelection) remote() bool { return w.Mode != "" && w.Mode != "local" }
 
+func (w WorkerSelection) forExecution() WorkerSelection {
+	if w.Mode == "agent" {
+		w.Tags = nil
+		w.Requirements.OS = ""
+		w.Requirements.Arch = ""
+	}
+	return w
+}
+
 func (s *Studio) selectAgent(plan Plan) (AgentNode, error) {
 	nodes, err := s.Agents()
 	if err != nil {
 		return AgentNode{}, err
 	}
-	r := plan.Worker.Requirements
+	worker := plan.Worker.forExecution()
+	specific := worker.Mode == "agent"
+	required := requiredAgentTools(plan)
 	var chosen AgentNode
 	load := 65
 	for _, node := range nodes {
-		c := node.Capabilities
-		if plan.Worker.Mode == "agent" && node.ID != plan.Worker.AgentID || node.Connection != "ONLINE" ||
-			node.Management != agentEnabled || r.OS != "" && c.Platform.OS != r.OS || r.Arch != "" && c.Platform.Arch != r.Arch ||
-			node.Health.Resources.MemoryAvailable < r.MinMemory || node.Health.Resources.DiskAvailable < r.MinDisk ||
-			!slices.Contains(c.Executors, "process") {
+		if specific && node.ID != worker.AgentID {
 			continue
 		}
-		compatible := true
-		for _, tag := range plan.Worker.Tags {
-			compatible = compatible && slices.Contains(node.Tags, tag)
-		}
-		if plan.Worker.SourceMode == p.AuthorizedDirectory {
-			compatible = compatible && slices.Contains(c.AuthorizedDirectories, plan.Worker.Directory)
-		}
-		if plan.Worker.SourceMode == p.GitCommit {
-			compatible = compatible && hasAgentTool(c.Toolchains, "git", "")
-		}
-		for _, step := range plan.Steps {
-			if step.ToolVersion != "" || step.Tool != "" {
-				compatible = compatible && hasAgentTool(c.Toolchains, step.Path, step.ToolVersion)
+		if problem := agentReadinessProblem(node, worker, required); problem != "" {
+			if specific {
+				return AgentNode{}, fmt.Errorf("Agent「%s」%s", node.Name, problem)
 			}
-		}
-		for _, tool := range remoteToolRefs(plan) {
-			compatible = compatible && hasAgentTool(c.Toolchains, tool.Name, tool.Version)
-		}
-		if !compatible {
 			continue
 		}
 		active, err := s.db.Model("agent_remote_task t").InnerJoin("execution e", "e.id=t.task_id").
@@ -73,15 +66,82 @@ func (s *Studio) selectAgent(plan Plan) (AgentNode, error) {
 		if err != nil {
 			return AgentNode{}, err
 		}
-		capacity := min(node.MaxConcurrency, c.MaxConcurrency)
-		if active < capacity && active < load {
+		capacity := min(node.MaxConcurrency, node.Capabilities.MaxConcurrency)
+		if active >= capacity {
+			if specific {
+				return AgentNode{}, fmt.Errorf("Agent「%s」已达到并发上限（%d/%d）", node.Name, active, capacity)
+			}
+			continue
+		}
+		if specific {
+			return node, nil
+		}
+		if active < load {
 			chosen, load = node, active
 		}
 	}
 	if chosen.ID == "" {
+		if specific {
+			return chosen, fmt.Errorf("指定的 Agent 不存在或已移除，请重新选择")
+		}
 		return chosen, fmt.Errorf("没有在线且满足工具链、标签和资源要求的可用 Agent")
 	}
 	return chosen, nil
+}
+
+func requiredAgentTools(plan Plan) []p.ToolRef {
+	required := remoteToolRefs(plan)
+	for _, step := range plan.Steps {
+		if step.ToolVersion == "" && step.Tool == "" {
+			continue
+		}
+		ref := p.ToolRef{Name: step.Path, Version: step.ToolVersion}
+		if !slices.Contains(required, ref) {
+			required = append(required, ref)
+		}
+	}
+	git := p.ToolRef{Name: "git"}
+	if plan.Worker.SourceMode == p.GitCommit && !slices.Contains(required, git) {
+		required = append(required, git)
+	}
+	return required
+}
+
+func agentReadinessProblem(node AgentNode, worker WorkerSelection, required []p.ToolRef) string {
+	if node.Management != agentEnabled {
+		return "尚未启用，请在「远程 Agent」检查节点配置"
+	}
+	if node.Connection != "ONLINE" {
+		return "当前离线，请在「远程 Agent」测试连接"
+	}
+	c, r := node.Capabilities, worker.Requirements
+	if r.OS != "" && c.Platform.OS != r.OS || r.Arch != "" && c.Platform.Arch != r.Arch {
+		return "不符合系统或架构要求"
+	}
+	for _, tag := range worker.Tags {
+		if !slices.Contains(node.Tags, tag) {
+			return "缺少标签 " + tag
+		}
+	}
+	if node.Health.Resources.MemoryAvailable < r.MinMemory || node.Health.Resources.DiskAvailable < r.MinDisk {
+		return "可用内存或磁盘空间低于任务要求"
+	}
+	if !slices.Contains(c.Executors, "process") {
+		return "未上报进程执行能力，请检查 Agent 版本和连接状态"
+	}
+	if worker.SourceMode == p.AuthorizedDirectory && !slices.Contains(c.AuthorizedDirectories, worker.Directory) {
+		return fmt.Sprintf("未配置授权目录 %q", worker.Directory)
+	}
+	var missing []string
+	for _, tool := range required {
+		if !hasAgentTool(c.Toolchains, tool.Name, tool.Version) {
+			missing = append(missing, strings.TrimSpace(tool.Name+" "+tool.Version))
+		}
+	}
+	if len(missing) != 0 {
+		return fmt.Sprintf("缺少工具链：%s。请在「远程 Agent」安装或检测工具后，重新预览。", strings.Join(missing, "、"))
+	}
+	return ""
 }
 
 func hasAgentTool(tools []p.ToolRef, name, version string) bool {
@@ -114,20 +174,52 @@ func remoteToolRefs(plan Plan) []p.ToolRef {
 
 var gitObjectID = regexp.MustCompile(`^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$`)
 
-func (s *Studio) previewRemote(plan *Plan) {
-	switch plan.Worker.Mode {
+func workerProblems(worker WorkerSelection) []string {
+	var problems []string
+	switch worker.Mode {
+	case "", "local":
+		return nil
 	case "agent":
-		if !p.ValidID(plan.Worker.AgentID) {
-			plan.Problems = append(plan.Problems, "请选择远程节点")
+		if !p.ValidID(worker.AgentID) {
+			problems = append(problems, "请选择远程节点")
 		}
 	case "labels":
-		if len(plan.Worker.Tags) == 0 {
-			plan.Problems = append(plan.Problems, "请填写至少一个节点标签")
+		if len(worker.Tags) == 0 {
+			problems = append(problems, "请填写至少一个节点标签")
+		}
+		for _, tag := range worker.Tags {
+			if !p.ValidLabel(tag) {
+				problems = append(problems, fmt.Sprintf("无效的节点标签 %q", tag))
+			}
 		}
 	case "auto":
 	default:
-		plan.Problems = append(plan.Problems, "未知的执行节点选择方式")
+		problems = append(problems, "未知的执行节点选择方式")
 	}
+	switch worker.SourceMode {
+	case "", p.EmptyWorkspace, p.SourceBundle:
+	case p.AuthorizedDirectory:
+		if !p.ValidLabel(worker.Directory) {
+			problems = append(problems, "请填写 Agent 已授权的目录别名")
+		}
+	case p.GitCommit:
+		if worker.Repository != "" && !validWorkerRepository(worker.Repository) {
+			problems = append(problems, "Git 模式要求无内嵌凭据的 HTTPS 仓库地址")
+		}
+	default:
+		problems = append(problems, "未知的远程源码模式")
+	}
+	return problems
+}
+
+func validWorkerRepository(address string) bool {
+	repo, err := url.Parse(address)
+	return err == nil && repo.Scheme == "https" && repo.Hostname() != "" && repo.User == nil &&
+		repo.RawQuery == "" && !repo.ForceQuery && repo.Fragment == ""
+}
+
+func (s *Studio) previewRemote(plan *Plan) {
+	plan.Problems = append(plan.Problems, workerProblems(plan.Worker)...)
 	mode := plan.Worker.SourceMode
 	if mode == "" {
 		mode = p.SourceBundle
@@ -142,20 +234,13 @@ func (s *Studio) previewRemote(plan *Plan) {
 		if plan.Project.Source == standalonePipelineSource {
 			plan.Problems = append(plan.Problems, "独立流水线没有可打包的本地项目")
 		}
-	case p.AuthorizedDirectory:
-		if !p.ValidLabel(plan.Worker.Directory) {
-			plan.Problems = append(plan.Problems, "请选择 Agent 已授权的目录别名")
-		}
 	case p.GitCommit:
 		if plan.Worker.Repository == "" {
 			plan.Worker.Repository = plan.Project.Remote
 		}
-		repo, err := url.Parse(plan.Worker.Repository)
-		if err != nil || repo.Scheme != "https" || repo.Host == "" || repo.User != nil || repo.RawQuery != "" || repo.Fragment != "" || !gitObjectID.MatchString(plan.Project.Commit) {
+		if !validWorkerRepository(plan.Worker.Repository) || !gitObjectID.MatchString(plan.Project.Commit) {
 			plan.Problems = append(plan.Problems, "Git 模式要求无内嵌凭据的 HTTPS 仓库地址和有效提交")
 		}
-	default:
-		plan.Problems = append(plan.Problems, "未知的远程源码模式")
 	}
 	if plan.WorkflowSourceID != "" {
 		plan.Problems = append(plan.Problems, "关联工作流使用控制端制品，请选择本机执行")
@@ -254,7 +339,10 @@ func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan) err
 		return fmt.Errorf("执行引擎正在退出")
 	}
 	node, err := s.selectAgent(plan)
-	if err != nil || node.ID != plan.AgentID {
+	if err != nil {
+		return err
+	}
+	if node.ID != plan.AgentID {
 		return fmt.Errorf("执行节点状态已变化，请重新预览")
 	}
 	err = s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
@@ -284,7 +372,7 @@ func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan) err
 
 func queueAgentCommand(db modeler, agentID, taskID, kind, commandID string, data []byte) error {
 	_, err := db.Model("agent_command").Insert(gdb.Map{"id": commandID, "agent_id": agentID, "task_id": taskID,
-		"kind": kind, "payload": string(data)})
+		"kind": kind, "payload": string(data), "created_at": stamp()})
 	return err
 }
 

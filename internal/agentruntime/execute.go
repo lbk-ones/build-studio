@@ -24,14 +24,14 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 )
 
-func (r *Runtime) execute(parent context.Context, task *taskJournal, spec p.TaskSpec) {
+func (r *Runtime) execute(parent context.Context, owner *controller, task *taskJournal, spec p.TaskSpec) {
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(parent, time.Duration(spec.TimeoutSeconds)*time.Second)
 	defer cancel()
 	var artifacts []p.Artifact
 	err := r.record(task, p.TaskState, p.Event{State: p.Preparing})
 	if err == nil {
-		artifacts, err = r.runSteps(ctx, task, spec)
+		artifacts, err = r.runSteps(ctx, owner, task, spec)
 	}
 	outcome := p.Event{State: outcomeState(ctx, err), Artifacts: artifacts, DurationMS: time.Since(started).Milliseconds()}
 	if err != nil {
@@ -59,7 +59,7 @@ func outcomeState(ctx context.Context, err error) string {
 	return p.Succeeded
 }
 
-func (r *Runtime) runSteps(ctx context.Context, task *taskJournal, spec p.TaskSpec) ([]p.Artifact, error) {
+func (r *Runtime) runSteps(ctx context.Context, owner *controller, task *taskJournal, spec p.TaskSpec) ([]p.Artifact, error) {
 	platform := r.platform()
 	need := spec.Requirements
 	resources := r.resources()
@@ -67,7 +67,7 @@ func (r *Runtime) runSteps(ctx context.Context, task *taskJournal, spec p.TaskSp
 		resources.MemoryAvailable < need.MinMemory || resources.DiskAvailable < need.MinDisk {
 		return nil, fmt.Errorf("Agent does not meet task requirements")
 	}
-	dir, err := os.MkdirTemp(r.work, task.Key()+"-")
+	dir, err := os.MkdirTemp(owner.work, task.Key()+"-")
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (r *Runtime) runSteps(ctx context.Context, task *taskJournal, spec p.TaskSp
 	if err := os.Mkdir(artifactDir, 0700); err != nil {
 		return nil, err
 	}
-	if err := r.prepareWorkspace(ctx, task, spec.Workspace, workspace); err != nil {
+	if err := r.prepareWorkspace(ctx, owner, task, spec.Workspace, workspace); err != nil {
 		return nil, err
 	}
 	if spec.Workspace.Mode == p.GitCommit {
@@ -151,7 +151,7 @@ func scopedDir(root, relative string) (string, error) {
 	return resolved, nil
 }
 
-func (r *Runtime) prepareWorkspace(ctx context.Context, task *taskJournal, w p.Workspace, workspace string) error {
+func (r *Runtime) prepareWorkspace(ctx context.Context, owner *controller, task *taskJournal, w p.Workspace, workspace string) error {
 	switch w.Mode {
 	case p.EmptyWorkspace:
 		return nil
@@ -162,7 +162,7 @@ func (r *Runtime) prepareWorkspace(ctx context.Context, task *taskJournal, w p.W
 		if err := r.record(task, p.TransferProgress, p.Event{Data: w.Bundle.ID}); err != nil {
 			return err
 		}
-		file, err := r.incomingFile(*w.Bundle)
+		file, err := owner.incomingFile(*w.Bundle)
 		if err == nil {
 			err = agentwire.ExtractBundle(ctx, file, workspace)
 		}

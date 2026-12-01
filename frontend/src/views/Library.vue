@@ -2,12 +2,13 @@
 import { ref, watch } from 'vue'
 import { Box, Download, ExternalLink, TerminalSquare, Upload } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
-import { api, errorText, useStudio, type Component } from '../studio'
+import { api, copyText, errorText, useStudio, type AgentNode, type Component } from '../studio'
 import { useUpdate } from '../update'
 
 const props = defineProps<{ section: 'components' | 'settings' }>()
 const store = useStudio()
 const components = ref<Component[]>([])
+const agentNodes = ref<AgentNode[]>()
 const problem = ref('')
 const update = useUpdate()
 const autostart = ref<boolean>()
@@ -19,6 +20,23 @@ const environmentAction = ref<'import' | 'export'>()
 const environmentPassword = ref('')
 const environmentBusy = ref(false)
 const environmentProblem = ref('')
+const localDirectories = [
+  { label: '应用数据库', path: 'data/build-studio.db', description: '项目和流水线配置、执行记录、Agent 节点与加密凭据。' },
+  { label: '日志', path: 'logs', description: '应用日志 app.log，以及本机执行和 Agent 回传的任务日志。' },
+  { label: '制品', path: 'artifacts', description: '按项目和执行 ID 归档，包含 Agent 回传并校验后的制品。' },
+  { label: '项目工作区', path: 'workspaces', description: '从 Git 导入的托管项目。以本地目录导入的项目仍使用所选目录。' },
+  { label: '独立流水线工作区', path: 'pipeline-runs', description: '独立流水线在本机执行时，按每次执行分配工作区。' },
+  { label: '本机托管工具', path: 'tools', description: '在桌面端一键安装的工具版本。' },
+  { label: 'Agent 传输暂存', path: 'agent-gateway', description: 'transfers 暂存待发的源码和工具包，received 暂存拉取的制品。' },
+]
+const agentDirectories = [
+  { label: '配置文件', path: 'agent.json', description: '默认位于 Agent 数据根目录，可用 --config 指定文件。' },
+  { label: '任务工作区', path: 'workspaces/<节点 ID>/', description: '各控制端使用自己的子目录，任务正常收尾时清理临时工作区。可通过 workDir 指定绝对路径作为工作区根目录。' },
+  { label: '任务日志与制品暂存', path: 'controllers/<节点 ID>/journal/tasks/', description: '暂存任务状态、输出事件和待传制品，供所属控制端重连后恢复。' },
+  { label: '命令记录', path: 'controllers/<节点 ID>/journal/commands/', description: '保存命令处理结果，供重连时识别重复请求。' },
+  { label: '接收文件暂存', path: 'controllers/<节点 ID>/incoming/', description: '缓存桌面端上传的源码包和工具包，支持断点续传。' },
+  { label: '共享托管工具', path: 'toolchains/', description: '按工具和版本保存，同一 Agent 的所有控制端共用。' },
+]
 const scriptCommands: Partial<Record<string, { inline: string; file: string }>> = {
   'js-script': { inline: 'node - [参数…]', file: 'node "<脚本绝对路径>" [参数…]' },
   'python-script': { inline: 'python -u - [参数…]', file: 'python -u "<脚本绝对路径>" [参数…]' },
@@ -34,6 +52,7 @@ async function load() {
   problem.value = ''
   try {
     if (props.section === 'components') components.value = await api.Components() ?? []
+    else agentNodes.value = await api.Agents() ?? []
   } catch (reason) {
     problem.value = errorText(reason)
   }
@@ -92,6 +111,28 @@ async function openDataFolder() {
   }
 }
 
+function localPath(relative: string) {
+  const root = store.info?.dataDir
+  if (!root) return ''
+  const separator = store.info?.platform === 'windows' ? '\\' : '/'
+  return [root.replace(/[\\/]+$/, ''), ...relative.split('/')].join(separator)
+}
+
+async function copyLocalPath(relative: string) {
+  const path = localPath(relative)
+  if (!path) return
+  await copySetting(path, '路径已复制')
+}
+
+async function copySetting(value: string, notice: string) {
+  try {
+    await copyText(value)
+    store.tell(notice)
+  } catch (reason) {
+    problem.value = errorText(reason)
+  }
+}
+
 function openEnvironment(action: 'import' | 'export') {
   environmentPassword.value = ''
   environmentProblem.value = ''
@@ -140,10 +181,40 @@ async function transferEnvironment() {
       </article></section>
     </template>
     <template v-else>
-      <header class="page-heading"><div><h1>设置</h1><p>查看应用版本、更新和本地数据目录。</p></div></header>
+      <header class="page-heading"><div><h1>设置</h1><p>查看数据目录、备份和应用设置。</p></div></header>
       <section class="card settings-card">
-        <div class="card-heading"><div><h2>本地数据</h2><p>保存项目配置、执行记录、日志和制品。</p></div></div>
-        <div class="settings-row"><div><strong>数据目录</strong><code>{{ store.info?.dataDir ?? '—' }}</code></div><el-button @click="openDataFolder"><ExternalLink :size="15" />打开目录</el-button></div>
+        <div class="card-heading"><div><h2>桌面端目录</h2><p>下方路径基于这台桌面端的实际数据目录。</p></div></div>
+        <div class="settings-row"><div><strong>数据根目录</strong><code>{{ store.info?.dataDir ?? '—' }}</code><small>可在启动桌面端前设置 <code>BUILD_STUDIO_HOME</code>。</small></div><el-button @click="openDataFolder"><ExternalLink :size="15" />打开目录</el-button></div>
+        <details class="directory-details">
+          <summary>桌面端目录明细</summary>
+          <div v-for="item in localDirectories" :key="item.path" class="settings-row">
+            <div><strong>{{ item.label }}</strong><code>{{ localPath(item.path) || '—' }}</code><small>{{ item.description }}</small></div>
+            <el-button text :disabled="!store.info?.dataDir" :aria-label="'复制' + item.label + '路径'" @click="copyLocalPath(item.path)">复制路径</el-button>
+          </div>
+        </details>
+      </section>
+      <section class="card settings-card">
+        <div class="card-heading"><div><h2>远程 Agent</h2><p>每个已登记的 Agent 节点都有自己的固定 ID。在重连、改名、改地址或更换口令时沿用原 ID。</p></div></div>
+        <details v-if="agentNodes" class="directory-details" open>
+          <summary>本控制端的 Agent 节点 ID</summary>
+          <div v-if="!agentNodes.length" class="settings-row"><small>尚未登记 Agent。可在「远程 Agent」添加节点。</small></div>
+          <div v-for="node in agentNodes" :key="node.id" class="settings-row">
+            <div><strong>{{ node.name }}</strong><small>{{ node.address || '地址待配置' }}</small><code>{{ node.id }}</code></div>
+            <el-button text :aria-label="'复制 ' + node.name + ' 的节点 ID'" @click="copySetting(node.id, '节点 ID 已复制')">复制节点 ID</el-button>
+          </div>
+        </details>
+        <div class="settings-row"><div><strong>数据根目录</strong><small>默认在 Agent 运行账户的用户配置目录下，目录名为 <code>BuildStudioAgent</code>。可通过 <code>--home</code> 或 <code>BUILD_STUDIO_AGENT_HOME</code> 指定。</small></div></div>
+        <details class="directory-details">
+          <summary>Agent 目录明细</summary>
+          <div class="settings-row"><small>路径相对于 Agent 机器上的数据根目录。目录中的节点 ID 对应该控制端登记的 Agent。</small></div>
+          <div v-for="item in agentDirectories" :key="item.path" class="settings-row">
+            <div><strong>{{ item.label }}</strong><code>{{ item.path }}</code><small>{{ item.description }}</small></div>
+          </div>
+          <div class="settings-row"><div><strong>授权目录与旧版数据</strong><small><code>authorizedDirectories</code> 将别名映射到 Agent 机器上的绝对路径。旧版任务继续保存在 <code>journal/</code>，旧版接收缓存继续使用 <code>transfers/incoming/</code>，归原控制端管理。</small></div></div>
+        </details>
+      </section>
+      <section class="card settings-card">
+        <div class="card-heading"><div><h2>应用设置</h2></div></div>
         <div class="settings-row">
           <div><strong>环境配置备份</strong><small>使用加密 ZIP 在其他机器恢复流水线、标签、变量、凭证和自定义工具定义。</small></div>
           <div class="row-actions">
@@ -209,4 +280,5 @@ async function transferEnvironment() {
 
 <style scoped>
 .settings-row > .row-actions { display: flex; }
+.directory-details summary { padding: 13px 21px; border-top: 1px solid var(--line); cursor: pointer; font-size: 13px; font-weight: 650; }
 </style>

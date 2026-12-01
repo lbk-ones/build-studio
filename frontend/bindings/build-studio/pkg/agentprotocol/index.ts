@@ -7,5 +7,6 @@ export type {
     Platform,
     Requirements,
     Resources,
+    ToolInstallProgress,
     ToolRef
 } from "./models.js";

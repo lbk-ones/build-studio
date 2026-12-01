@@ -142,7 +142,7 @@ func (g *agentConnections) fetchAgentArtifacts(ctx context.Context, client *agen
 	return nil
 }
 
-func (g *agentConnections) uploadAgentFile(ctx context.Context, session *agentSession, commandID string, t p.Transfer) bool {
+func (g *agentConnections) uploadAgentFile(ctx context.Context, session *agentSession, agentID, commandID string, t p.Transfer, tool bool) bool {
 	session.workMu.Lock()
 	defer session.workMu.Unlock()
 	if session.staged == t.ID {
@@ -154,7 +154,15 @@ func (g *agentConnections) uploadAgentFile(ctx context.Context, session *agentSe
 		session.stageCommand, session.stageCancel = commandID, cancel
 		session.jobs.Go(func() {
 			defer cancel()
-			err := session.client.Upload(upload, t, filepath.Join(g.transferDir(t.ID), "content"))
+			var report agentwire.ToolProgress
+			if tool {
+				report = agentwire.ThrottleToolProgress(func(progress p.ToolInstallProgress) {
+					if err := g.studio.updateToolProgress(upload, agentID, commandID, progress, "PENDING", "SENT"); err != nil && upload.Err() == nil {
+						log.Printf("Agent 上传进度 %s: %v", commandID, err)
+					}
+				})
+			}
+			err := session.client.Upload(upload, t, filepath.Join(g.transferDir(t.ID), "content"), report)
 			session.workMu.Lock()
 			session.stageCommand, session.stageCancel = "", nil
 			if err == nil {

@@ -23,6 +23,18 @@ tasks:
     cmds:
       - task: "{{.GOOS}}:build"
 
+  build:agent:
+    summary: Builds the standalone Agent for GOOS and ARCH
+    vars:
+      TARGET_ARCH: '{{.ARCH | default ARCH}}'
+    env:
+      GOOS: '{{.GOOS}}'
+      GOARCH: '{{.TARGET_ARCH}}'
+      CGO_ENABLED: '0'
+    cmds:
+      - mkdir -p "{{.BIN_DIR}}"
+      - go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version={{.VERSION}}" -o "{{.BIN_DIR}}/buildstudio-agent-{{.GOOS}}-{{.TARGET_ARCH}}{{if eq .GOOS "windows"}}.exe{{end}}" ./cmd/buildstudio-agent
+
   package:
     summary: Packages a production build of the application
     cmds:

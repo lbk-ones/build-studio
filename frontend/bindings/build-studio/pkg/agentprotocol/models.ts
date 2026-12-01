@@ -5,6 +5,7 @@ export interface Capabilities {
     "platform": Platform;
     "resources": Resources;
     "toolchains": ToolRef[] | null;
+    "toolPresets"?: boolean;
     "executors": string[] | null;
     "plugins": ToolRef[] | null;
     "authorizedDirectories": string[] | null;
@@ -36,6 +37,12 @@ export interface Resources {
     "memoryTotal": number;
     "memoryAvailable": number;
     "diskAvailable": number;
+}
+
+export interface ToolInstallProgress {
+    "stage": string;
+    "bytes": number;
+    "total": number;
 }
 
 export interface ToolRef {

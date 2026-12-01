@@ -136,7 +136,25 @@ func (s *Studio) GenerateAgentPassword() string {
 	return rand.Text()
 }
 
+func (s *Studio) CreateAgentConfig() (string, error) {
+	config := struct {
+		Listen   string `json:"listen"`
+		AgentID  string `json:"agentId"`
+		Password string `json:"password"`
+	}{Listen: "127.0.0.1:18765", AgentID: p.ID(), Password: s.GenerateAgentPassword()}
+	data, err := json.MarshalIndent(config, "", "  ")
+	return string(data), err
+}
+
+func (s *Studio) AddAgent(request AgentNodeRequest) (AgentNode, error) {
+	return s.saveAgent(request, true)
+}
+
 func (s *Studio) SaveAgent(request AgentNodeRequest) (AgentNode, error) {
+	return s.saveAgent(request, false)
+}
+
+func (s *Studio) saveAgent(request AgentNodeRequest, adding bool) (AgentNode, error) {
 	var node AgentNode
 	name := strings.TrimSpace(request.Name)
 	capacity := request.MaxConcurrency
@@ -156,12 +174,12 @@ func (s *Studio) SaveAgent(request AgentNodeRequest) (AgentNode, error) {
 			return node, err
 		}
 	}
-	creating := request.ID == ""
-	nodeID := request.ID
-	if creating {
-		nodeID = p.ID()
-	} else if !p.ValidID(nodeID) {
-		return node, fmt.Errorf("无效的 Agent 标识")
+	nodeID := strings.TrimSpace(request.ID)
+	if !p.ValidID(nodeID) {
+		return node, fmt.Errorf("请输入 Agent 配置中的节点 ID（32 位小写十六进制字符）")
+	}
+	if adding && (address == "" || request.Password == "") {
+		return node, fmt.Errorf("请填写 Agent 地址和连接口令")
 	}
 	var sealed string
 	if request.Password != "" {
@@ -176,16 +194,15 @@ func (s *Studio) SaveAgent(request AgentNodeRequest) (AgentNode, error) {
 	}
 	err := s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
 		current, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", nodeID), "record")
-		if creating && errors.Is(err, errRecordMissing) {
+		switch {
+		case adding && errors.Is(err, errRecordMissing):
 			current = AgentNode{ID: nodeID}
-		} else if err != nil {
+		case err != nil:
 			return err
-		}
-		if current.Management == agentRevoked {
+		case adding && current.Management != agentRevoked:
+			return fmt.Errorf("此节点 ID 已登记，请编辑已有节点")
+		case !adding && current.Management == agentRevoked:
 			return fmt.Errorf("节点已移除")
-		}
-		if creating && (address == "" || sealed == "") {
-			return fmt.Errorf("请填写 Agent 地址和连接口令")
 		}
 		if address != "" && sealed == "" {
 			row, err := tx.Model("agent_connection").Where("agent_id", nodeID).One()
@@ -387,7 +404,7 @@ func (g *agentConnections) session(parent context.Context, agentID string, link 
 		session.jobs.Wait()
 	}()
 	info := p.SessionInfo{SessionID: p.ID(), ProtocolVersion: p.Version, HeartbeatInterval: 15,
-		ServerTime: time.Now().UTC(), MaxConcurrency: node.MaxConcurrency}
+		ServerTime: time.Now().UTC(), MaxConcurrency: node.MaxConcurrency, RetryWhenBusy: true, ToolProgress: true}
 	if err := agentwire.Send(connect, ws, p.Welcome, msg.CorrelationID, info); err != nil {
 		return err
 	}

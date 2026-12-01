@@ -52,7 +52,9 @@ func run() error {
 	}
 	config.SuperviseProcesses = true
 	if password, ok := os.LookupEnv("BUILD_STUDIO_AGENT_PASSWORD"); ok {
-		config.Password = password
+		if config.AgentID != "" {
+			config.Password = password
+		}
 		if err := os.Unsetenv("BUILD_STUDIO_AGENT_PASSWORD"); err != nil {
 			return err
 		}

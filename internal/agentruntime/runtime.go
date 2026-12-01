@@ -23,6 +23,7 @@ type Config struct {
 	Listen             string            `json:"listen"`
 	AgentID            string            `json:"agentId"`
 	Password           string            `json:"password"`
+	Controllers        map[string]string `json:"controllers"`
 	WorkDir            string            `json:"workDir"`
 	MaxConcurrency     int               `json:"maxConcurrency"`
 	Directories        map[string]string `json:"authorizedDirectories"`
@@ -31,22 +32,20 @@ type Config struct {
 }
 
 type Runtime struct {
-	config     Config
-	root       string
-	work       string
-	version    string
-	transferMu sync.Mutex
-	secrets    []string
-	mu         sync.Mutex
-	wg         sync.WaitGroup
-	tasks      map[string]*taskJournal
-	running    map[string]context.CancelFunc
-	operations map[string]bool
-	inUse      map[p.ToolRef]int
-	release    func()
-	cpuTotal   uint64
-	cpuIdle    uint64
-	cpuUsage   float64
+	config      Config
+	root        string
+	work        string
+	version     string
+	secrets     []string
+	mu          sync.Mutex
+	wg          sync.WaitGroup
+	controllers map[string]*controller
+	running     int
+	inUse       map[p.ToolRef]int
+	release     func()
+	cpuTotal    uint64
+	cpuIdle     uint64
+	cpuUsage    float64
 }
 
 func Open(root, version string, config Config) (*Runtime, error) {
@@ -57,8 +56,9 @@ func Open(root, version string, config Config) (*Runtime, error) {
 	if _, _, err := net.SplitHostPort(config.Listen); err != nil {
 		return nil, fmt.Errorf("listen must be a host:port address")
 	}
-	if !p.ValidID(config.AgentID) || !agentwire.ValidPassword(config.Password) {
-		return nil, fmt.Errorf("a valid agentId and connection password are required")
+	passwords, err := controllerPasswords(config)
+	if err != nil {
+		return nil, err
 	}
 	work := config.WorkDir
 	if work == "" {
@@ -85,20 +85,20 @@ func Open(root, version string, config Config) (*Runtime, error) {
 			}
 		}
 	}
-	for _, dir := range []string{root, work, filepath.Join(root, "journal", "tasks"),
-		filepath.Join(root, "journal", "commands"), filepath.Join(root, "toolchains"), filepath.Join(root, "transfers", "incoming")} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
-			return nil, err
-		}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
 	}
 	locked, err := lockRoot(filepath.Join(root, "agent.lock"))
 	if err != nil {
 		return nil, err
 	}
 	r := &Runtime{
-		config: config, root: root, work: work, version: version, secrets: []string{config.Password},
-		tasks: make(map[string]*taskJournal), running: make(map[string]context.CancelFunc),
-		operations: make(map[string]bool), inUse: make(map[p.ToolRef]int), release: locked,
+		config: config, root: root, work: work, version: version, controllers: make(map[string]*controller),
+		inUse: make(map[p.ToolRef]int), release: locked,
+	}
+	if err := r.openControllers(passwords); err != nil {
+		r.Close()
+		return nil, err
 	}
 	for _, key := range config.RedactEnv {
 		if value := os.Getenv(key); value != "" {
@@ -106,10 +106,6 @@ func Open(root, version string, config Config) (*Runtime, error) {
 		}
 	}
 	slices.SortFunc(r.secrets, func(a, b string) int { return len(b) - len(a) })
-	if err := r.recoverTasks(); err != nil {
-		r.Close()
-		return nil, err
-	}
 	return r, nil
 }
 
@@ -123,11 +119,11 @@ func (r *Runtime) platform() p.Platform {
 	return p.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host}
 }
 
-func (r *Runtime) session(parent context.Context, ws *websocket.Conn) error {
+func (r *Runtime) session(parent context.Context, owner *controller, ws *websocket.Conn) error {
 	connect, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
-	hello := p.Handshake{AgentID: r.config.AgentID, AgentVersion: r.version, Platform: r.platform(),
-		ProtocolVersions: []int{p.Version}, ActiveTasks: r.taskStatuses(true), LastEventSequences: map[string]uint64{}}
+	hello := p.Handshake{AgentID: owner.id, AgentVersion: r.version, Platform: r.platform(),
+		ProtocolVersions: []int{p.Version}, ActiveTasks: r.taskStatuses(owner), LastEventSequences: map[string]uint64{}}
 	if err := agentwire.Send(connect, ws, p.Hello, "", hello); err != nil {
 		return err
 	}
@@ -144,7 +140,7 @@ func (r *Runtime) session(parent context.Context, ws *websocket.Conn) error {
 	if err := agentwire.Send(connect, ws, p.CapabilitiesReport, "", r.capabilities()); err != nil {
 		return err
 	}
-	if err := agentwire.Send(connect, ws, p.Resume, "", p.ResumeRequest{ActiveTasks: r.taskStatuses(true)}); err != nil {
+	if err := agentwire.Send(connect, ws, p.Resume, "", p.ResumeRequest{ActiveTasks: r.taskStatuses(owner)}); err != nil {
 		return err
 	}
 	response, err = agentwire.Read(connect, ws)
@@ -155,9 +151,9 @@ func (r *Runtime) session(parent context.Context, ws *websocket.Conn) error {
 	if err != nil || response.Type != p.ResumeResult {
 		return serverError(response)
 	}
-	for _, status := range r.taskStatuses(true) {
+	for _, status := range r.taskStatuses(owner) {
 		if seq := resume.LastEventSequences[status.Key()]; seq > 0 {
-			if err := r.acknowledge(p.Cursor{TaskRef: status.TaskRef, ThroughSequence: seq}); err != nil {
+			if err := r.acknowledge(owner, p.Cursor{TaskRef: status.TaskRef, ThroughSequence: seq}); err != nil {
 				return err
 			}
 		}
@@ -167,7 +163,7 @@ func (r *Runtime) session(parent context.Context, ws *websocket.Conn) error {
 	go func() {
 		defer close(done)
 		defer stop()
-		r.report(ctx, ws, time.Duration(welcome.HeartbeatInterval)*time.Second, capacity)
+		r.report(ctx, owner, ws, time.Duration(welcome.HeartbeatInterval)*time.Second, capacity)
 	}()
 	defer func() { stop(); <-done }()
 	var prepared struct {
@@ -187,7 +183,7 @@ func (r *Runtime) session(parent context.Context, ws *websocket.Conn) error {
 			if decodeErr != nil {
 				return decodeErr
 			}
-			err = r.acknowledge(cursor)
+			err = r.acknowledge(owner, cursor)
 		case p.TransferPrepare:
 			transfer, decodeErr := p.Decode[p.Transfer](msg)
 			if decodeErr != nil || !agentwire.ValidTransfer(transfer, "download") || !p.ValidID(msg.CorrelationID) {
@@ -201,16 +197,16 @@ func (r *Runtime) session(parent context.Context, ws *websocket.Conn) error {
 				return fmt.Errorf("missing or mismatched source transfer preparation")
 			}
 			prepared.command = ""
-			err = r.assign(parent, ctx, ws, msg, capacity)
+			err = r.assign(parent, ctx, owner, ws, msg, capacity, welcome.RetryWhenBusy)
 		case p.ToolInstall, p.ToolUpdate:
 			spec, decodeErr := p.Decode[p.ToolSpec](msg)
 			if decodeErr != nil || spec.Package != nil && (prepared.command != msg.CorrelationID || *spec.Package != prepared.file) {
 				return fmt.Errorf("missing or mismatched tool transfer preparation")
 			}
 			prepared.command = ""
-			err = r.command(parent, ctx, ws, msg)
+			err = r.command(parent, ctx, owner, ws, msg, welcome.ToolProgress)
 		case p.TaskCancel, p.TaskQuery, p.ToolInspect, p.ToolRemove:
-			err = r.command(parent, ctx, ws, msg)
+			err = r.command(parent, ctx, owner, ws, msg, false)
 		case p.AgentError:
 			return serverError(msg)
 		default:
@@ -230,7 +226,7 @@ func serverError(msg p.Envelope) error {
 	return fmt.Errorf("unexpected desktop message %q", msg.Type)
 }
 
-func (r *Runtime) report(ctx context.Context, ws *websocket.Conn, interval time.Duration, capacity int) {
+func (r *Runtime) report(ctx context.Context, owner *controller, ws *websocket.Conn, interval time.Duration, capacity int) {
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	flush := time.NewTicker(100 * time.Millisecond)
@@ -244,7 +240,7 @@ func (r *Runtime) report(ctx context.Context, ws *websocket.Conn, interval time.
 			return
 		case <-tick.C:
 			r.mu.Lock()
-			running := len(r.running)
+			running := len(owner.running)
 			r.mu.Unlock()
 			if err := agentwire.Send(ctx, ws, p.Heartbeat, "", p.Health{
 				Resources: r.resources(), RunningTasks: running, MaxConcurrency: capacity,
@@ -260,7 +256,7 @@ func (r *Runtime) report(ctx context.Context, ws *websocket.Conn, interval time.
 			}
 		case <-flush.C:
 			for range 32 {
-				kind, payload, key, seq, err := r.pending(sent)
+				kind, payload, key, seq, err := r.pending(owner, sent)
 				if err != nil {
 					log.Printf("Agent journal: %v", err)
 					return

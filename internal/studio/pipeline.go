@@ -112,6 +112,17 @@ func (s *Studio) normalizePipeline(p *Pipeline) error {
 	if len(p.Stages) == 0 {
 		return fmt.Errorf("请添加至少一个阶段")
 	}
+	if p.Worker != nil {
+		if problems := workerProblems(*p.Worker); len(problems) > 0 {
+			return errors.New(problems[0])
+		}
+		if !p.Worker.remote() {
+			p.Worker = nil
+		} else {
+			worker := p.Worker.forExecution()
+			p.Worker = &worker
+		}
+	}
 	p.RequiredParams = slices.Compact(slices.Sorted(slices.Values(p.RequiredParams)))
 	for _, key := range p.RequiredParams {
 		if _, ok := p.Params[key]; !ok || !globalVariableName.MatchString(key) {
@@ -303,6 +314,9 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		if err != nil {
 			return plan, err
 		}
+		if request.Worker == nil && plan.WorkflowSourceID == "" && plan.Pipeline.Worker != nil {
+			plan.Worker = *plan.Pipeline.Worker
+		}
 		if request.ProjectID == "" {
 			// 保留每条流水线独立的执行编号和制品命名空间，无需登记项目。
 			plan.Project = Project{
@@ -319,6 +333,7 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 		merge(plan.Params, plan.Pipeline.Params)
 		merge(plan.Params, plan.Project.Params)
 	}
+	plan.Worker = plan.Worker.forExecution()
 	// 请求参数最后合并，覆盖流水线、项目或历史快照提供的同名参数。
 	merge(plan.Params, request.Params)
 	var git gitVariables

@@ -200,10 +200,11 @@ func (c *Client) Download(ctx context.Context, task p.TaskRef, t p.Transfer, fil
 	return os.Rename(part, file)
 }
 
-func (c *Client) Upload(ctx context.Context, t p.Transfer, filename string) error {
+func (c *Client) Upload(ctx context.Context, t p.Transfer, filename string, report ToolProgress) error {
 	if !ValidTransfer(t, "download") {
 		return fmt.Errorf("invalid incoming transfer manifest")
 	}
+	report.Step(p.ToolUploading, 0, t.Size)
 	data, err := json.Marshal(t)
 	if err != nil {
 		return err
@@ -226,8 +227,12 @@ func (c *Client) Upload(ctx context.Context, t p.Transfer, filename string) erro
 		}
 		defer response.Body.Close()
 		return json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(&state)
-	}); err != nil || state.Complete {
+	}); err != nil {
 		return err
+	}
+	if state.Complete {
+		report.Step(p.ToolUploading, t.Size, t.Size)
+		return nil
 	}
 	file, err := os.Open(filename)
 	if err != nil {
@@ -235,9 +240,14 @@ func (c *Client) Upload(ctx context.Context, t p.Transfer, filename string) erro
 	}
 	defer file.Close()
 	received := make(map[int]bool, len(state.Received))
+	var uploaded int64
 	for _, index := range state.Received {
-		received[index] = true
+		if index >= 0 && int64(index) < (t.Size+t.ChunkSize-1)/t.ChunkSize && !received[index] {
+			received[index] = true
+			uploaded += min(t.ChunkSize, t.Size-int64(index)*t.ChunkSize)
+		}
 	}
+	report.Step(p.ToolUploading, uploaded, t.Size)
 	for offset := int64(0); offset < t.Size; offset += t.ChunkSize {
 		index := int(offset / t.ChunkSize)
 		if received[index] {
@@ -257,7 +267,10 @@ func (c *Client) Upload(ctx context.Context, t p.Transfer, filename string) erro
 		}); err != nil {
 			return err
 		}
+		uploaded += int64(len(buf))
+		report.Step(p.ToolUploading, uploaded, t.Size)
 	}
+	report.Step(p.ToolUploadVerify, 0, 0)
 	return retryTransfer(ctx, UploadCompletionTimeout, func(request context.Context) error {
 		response, err := c.transferRequest(request, http.MethodPost, base+"/complete", t.Token, nil, nil)
 		if err != nil {
