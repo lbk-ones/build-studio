@@ -93,15 +93,6 @@ func main() {
 		log.Fatalf("启动 Build Studio v%s 失败: %v", desktop.Version, err)
 	}
 	defer core.Close()
-	if address := os.Getenv("BUILD_STUDIO_AGENT_LISTEN"); address != "" {
-		host := os.Getenv("BUILD_STUDIO_AGENT_HOST")
-		if host == "" {
-			host = "localhost"
-		}
-		if err := core.StartAgentGateway(address, host); err != nil {
-			log.Printf("启动 Agent 网关失败: %v", err)
-		}
-	}
 	if err := desktop.ConfigureUpdater(app); err != nil {
 		log.Printf("初始化更新器: %v", err)
 	}
