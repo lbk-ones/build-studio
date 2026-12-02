@@ -19,10 +19,11 @@ import (
 // job 保存一次构建的后台执行状态。plan 是入队时确认的计划快照，run 随执行进度更新。
 // ctx 和 cancel 贯穿排队与执行阶段，使引擎可以通过同一个取消信号处理两类任务。
 type job struct {
-	run    Execution
-	plan   Plan
-	ctx    context.Context
-	cancel context.CancelFunc
+	run     Execution
+	plan    Plan
+	ctx     context.Context
+	cancel  context.CancelFunc
+	timeout time.Duration
 }
 
 // Start 使用用户确认时的构建变量重新生成计划，校验通过后将执行记录落库并入队。
@@ -71,9 +72,10 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 			Status: Queued,
 		})
 	}
+	timeoutMinutes := s.BuildTimeoutMinutes()
 	if plan.Worker.remote() {
 		run.AgentID, run.AgentName = plan.AgentID, plan.AgentName
-		if err := s.startRemote(ctx, &run, plan); err != nil {
+		if err := s.startRemote(ctx, &run, plan, timeoutMinutes*60); err != nil {
 			return Execution{}, err
 		}
 		return run, nil
@@ -90,10 +92,11 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 	}
 	jobCtx, cancel := context.WithCancel(context.Background())
 	j := &job{
-		run:    run,
-		plan:   plan,
-		ctx:    jobCtx,
-		cancel: cancel,
+		run:     run,
+		plan:    plan,
+		ctx:     jobCtx,
+		cancel:  cancel,
+		timeout: time.Duration(timeoutMinutes) * time.Minute,
 	}
 	// 复制步骤切片，避免后台写入步骤状态时同时修改调用方拿到的执行记录。
 	j.run.Steps = append([]StepResult{}, run.Steps...)
@@ -120,7 +123,7 @@ func (s *Studio) Cancel(id string) error {
 }
 
 // pump 扫描等候队列，清理已取消的任务，并在容量允许时启动可以执行的任务。
-// 调用方必须持有 s.mu。全局最多同时执行两个任务，同一工作目录最多执行一个任务。
+// 调用方必须持有 s.mu。并发数由本机构建设置决定，同一工作目录最多执行一个任务。
 // 扫描会越过暂时无法启动的任务，允许其他目录的后续任务使用剩余容量。
 func (s *Studio) pump() {
 	waiting := s.queue[:0]
@@ -135,7 +138,7 @@ func (s *Studio) pump() {
 			}
 			s.update(j.run)
 			delete(s.jobs, j.run.ID)
-		case len(s.active) < 2 && !s.active[key]:
+		case len(s.active) < s.buildConcurrency && !s.active[key]:
 			// 启动前登记目录占用。后台返回后先释放容量和任务索引，再调度下一批。
 			s.active[key] = true
 			s.wg.Go(func() {
@@ -157,7 +160,7 @@ func (s *Studio) pump() {
 }
 
 // execute 运行单个任务，依次完成执行前检查、步骤执行和最终状态写入。
-// 任务使用一小时的整体时限。各步骤继承任务的取消信号和截止时间，可另设更短的时限。
+// 任务使用提交时的整体时限。各步骤继承取消信号和截止时间，可另设更短的时限。
 func (s *Studio) execute(j *job) {
 	run := &j.run
 	run.StartedAt, run.Status = stamp(), Preparing
@@ -166,7 +169,7 @@ func (s *Studio) execute(j *job) {
 	if failure == nil {
 		defer output.Close()
 	}
-	ctx, cancel := context.WithTimeout(j.ctx, time.Hour)
+	ctx, cancel := context.WithTimeout(j.ctx, j.timeout)
 	defer cancel()
 	if failure == nil && ctx.Err() == nil && run.StandaloneDir != "" {
 		failure = s.createPipelineWorkDir(run.ID)

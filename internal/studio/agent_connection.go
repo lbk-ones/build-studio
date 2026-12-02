@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"build-studio/internal/agentruntime"
 	"build-studio/internal/agentwire"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/coder/websocket"
@@ -137,11 +138,16 @@ func (s *Studio) GenerateAgentPassword() string {
 }
 
 func (s *Studio) CreateAgentConfig() (string, error) {
-	config := struct {
-		Listen   string `json:"listen"`
-		AgentID  string `json:"agentId"`
-		Password string `json:"password"`
-	}{Listen: "127.0.0.1:18765", AgentID: p.ID(), Password: s.GenerateAgentPassword()}
+	config := agentruntime.Config{
+		Listen:         "0.0.0.0:18765",
+		AgentID:        p.ID(),
+		Password:       s.GenerateAgentPassword(),
+		Controllers:    map[string]string{},
+		MaxConcurrency: 10,
+		Directories:    map[string]string{},
+		RedactEnv:      []string{},
+		SystemTools:    []string{},
+	}
 	data, err := json.MarshalIndent(config, "", "  ")
 	return string(data), err
 }

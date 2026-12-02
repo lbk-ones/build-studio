@@ -10,16 +10,31 @@ const props = defineProps<{
   step: StepDraft
   path: string
   tools: Tool[]
+  localBuild: boolean
+  localToolNames: ReadonlySet<string>
+  agentToolNames?: ReadonlySet<string> | null
   credentials: Credential[]
   toolsLoading: boolean
   toolsProblem: string
   post?: boolean
 }>()
+const emit = defineEmits<{ 'tool-menu-open': [] }>()
 
 const step = props.step
+const showToolStatus = computed(() => props.localBuild || props.agentToolNames !== undefined)
 const toolsByName = computed(() => new Map(props.tools.map(tool => [tool.name, tool])))
 const selectedTool = computed(() =>
   step.selectedTool ?? (step.toolVersion || toolsByName.value.has(step.command) ? step.command : ''))
+const toolOptions = computed(() => {
+  const options = props.tools.map(tool => ({
+    name: tool.name,
+    label: tool.label === tool.name ? tool.label : `${tool.label} · ${tool.name}`,
+  }))
+  if (selectedTool.value && !toolsByName.value.has(selectedTool.value)) {
+    options.unshift({ name: selectedTool.value, label: selectedTool.value })
+  }
+  return options
+})
 
 function selectTool(name: string) {
   step.selectedTool = name
@@ -51,10 +66,22 @@ function updateStepSetting(key: string, value: string) {
         </el-select>
       </el-form-item>
       <el-form-item v-else label="工具链">
-        <el-select :model-value="selectedTool" aria-label="工具链" filterable :loading="toolsLoading" @update:model-value="selectTool($event)">
+        <el-select :model-value="selectedTool" aria-label="工具链" filterable :loading="toolsLoading"
+          @visible-change="open => { if (open) emit('tool-menu-open') }" @update:model-value="selectTool($event)">
           <el-option value="" label="自定义命令" />
-          <el-option v-if="selectedTool && !toolsByName.has(selectedTool)" :value="selectedTool" :label="selectedTool" />
-          <el-option v-for="tool in tools" :key="tool.name" :value="tool.name" :label="tool.label === tool.name ? tool.label : `${tool.label} · ${tool.name}`" />
+          <el-option v-for="tool in toolOptions" :key="tool.name" :value="tool.name" :label="tool.label"
+            :class="{ 'tool-option-with-status': showToolStatus }">
+            <span>{{ tool.label }}</span>
+            <div v-if="showToolStatus" class="tool-option-status">
+              <el-tag :type="localToolNames.has(tool.name) ? 'success' : 'danger'" size="small" effect="dark">
+                本机{{ localToolNames.has(tool.name) ? '可用' : '未检测到' }}
+              </el-tag>
+              <el-tag v-if="agentToolNames === null" type="info" size="small" effect="dark">Agent 状态未知</el-tag>
+              <el-tag v-else-if="agentToolNames" :type="agentToolNames.has(tool.name) ? 'success' : 'danger'" size="small" effect="dark">
+                Agent {{ agentToolNames.has(tool.name) ? '可用' : '未检测到' }}
+              </el-tag>
+            </div>
+          </el-option>
         </el-select>
       </el-form-item>
       <el-form-item v-if="scriptTools[step.component] || selectedTool" :label="step.component === 'taskfile' || !scriptTools[step.component] ? '工具版本' : '解释器版本'">
@@ -123,3 +150,8 @@ function updateStepSetting(key: string, value: string) {
     <el-form-item v-if="!post"><el-checkbox v-model="step.always">前序失败后仍执行</el-checkbox></el-form-item>
   </div>
 </template>
+
+<style scoped>
+.tool-option-with-status.ep-select-dropdown__item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; height: auto; line-height: 1.5; padding-block: 7px; white-space: normal; }
+.tool-option-status { display: flex; flex-wrap: wrap; gap: 4px; }
+</style>

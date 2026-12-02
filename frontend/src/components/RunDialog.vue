@@ -71,7 +71,6 @@ async function preview(loadDefaults = false) {
 
 onMounted(() => {
   void preview(true)
-  if (!workflow) void api.Agents().then(all => { nodes.value = all ?? [] }).catch(reason => { problem.value = errorText(reason) })
   if (canChoosePipeline) void api.Pipelines().then(all => { pipelines.value = all ?? [] }).catch(reason => { problem.value = errorText(reason) })
 })
 
@@ -105,7 +104,7 @@ async function start() {
           <el-option v-for="p in pipelines" :key="p.id" :value="p.id" :label="p.name" />
         </el-select>
       </el-form-item>
-      <WorkerSelectionFields v-if="!workflow" :model-value="worker" :nodes="nodes" :standalone="standalone"
+      <WorkerSelectionFields v-if="!workflow" :model-value="worker" v-model:nodes="nodes" :standalone="standalone"
         :inherit-label="historical ? '沿用历史执行节点' : '使用流水线配置'" :inherited="(worker.mode ? plan?.pipeline.worker : plan?.worker) ?? undefined"
         :repository="plan?.project.remote" online-only label="执行节点" @update:model-value="updateWorker" />
       <template v-if="plan">

@@ -114,6 +114,10 @@ var tools = []Tool{
 		Label:      "Docker",
 		VersionArg: []string{"--version"},
 	},
+	{Name: "kubectl", Label: "kubectl", VersionArg: []string{"version", "--client"}},
+	{Name: "helm", Label: "Helm", VersionArg: []string{"version", "--short"}},
+	{Name: "kustomize", Label: "Kustomize", VersionArg: []string{"version"}},
+	{Name: "kind", Label: "kind", VersionArg: []string{"version"}},
 }
 
 var templates = makeTemplates()

@@ -28,7 +28,7 @@ type installedTool struct {
 }
 
 var defaultTools = []string{"act", "bash", "cargo", "cmake", "docker", "dotnet", "flutter", "git", "go", "gradle",
-	"groovy", "java", "javac", "make", "mvn", "node", "npm", "npx", "pnpm", "powershell", "pwsh", "python", "python3", "rustc", "task",
+	"groovy", "helm", "java", "javac", "kind", "kubectl", "kustomize", "make", "mvn", "node", "npm", "npx", "pnpm", "powershell", "pwsh", "python", "python3", "rustc", "task",
 	"wails", "wails3", "yarn"}
 
 func (r *Runtime) capabilities() p.Capabilities {

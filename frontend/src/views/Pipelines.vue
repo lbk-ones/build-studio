@@ -31,9 +31,9 @@ type StageDraft = Omit<Stage, 'steps'> & { steps: StepDraft[] }
 type PipelineDraft = Omit<Pipeline, 'stages' | 'worker'> & { stages: StageDraft[]; worker: WorkerSelection }
 type OutlineEntry = StageDraft | StepDraft
 const form = ref<FormInstance>()
+const workerFields = ref<InstanceType<typeof WorkerSelectionFields>>()
 const draft = ref<PipelineDraft>()
 const agentNodes = ref<AgentNode[]>([])
-const agentProblem = ref('')
 const projectSource = ref<Project>()
 const newProjectName = ref('')
 const activeSection = ref<OutlineEntry>()
@@ -65,6 +65,16 @@ const pageProblem = ref('')
 const editorProblem = ref('')
 const removalProblem = ref('')
 const tools = ref<Tool[]>([])
+const localToolNames = computed(() => new Set(tools.value
+  .filter(tool => tool.path || tool.versions?.some(version => version.available))
+  .map(tool => tool.name)))
+const agentToolNames = computed(() => {
+  const worker = draft.value?.worker
+  if (worker?.mode !== 'agent' || !worker.agentId) return undefined
+  const agent = agentNodes.value.find(node => node.id === worker.agentId)
+  if (agent?.connection !== 'ONLINE' || !agent.capabilities.toolchains) return null
+  return new Set(agent.capabilities.toolchains.map(tool => tool.name))
+})
 const executionTools = computed(() => {
   const worker = draft.value?.worker
   if (!worker?.mode || worker.mode === 'local') return tools.value
@@ -92,6 +102,10 @@ const executionTools = computed(() => {
 })
 const toolsLoading = ref(false)
 const toolsProblem = ref('')
+
+function refreshSelectedAgentTools() {
+  if (draft.value?.worker.mode === 'agent' && draft.value.worker.agentId) void workerFields.value?.refreshNodes()
+}
 const credentials = ref<Credential[]>([])
 const components = ref<Component[]>([])
 const shortcutIcons = { 'git-vcs': GitBranch, ssh: Server, 'shell-script': FileTerminal, process: Terminal, archive: Archive }
@@ -319,8 +333,6 @@ function edit(p?: Pipeline, copy = false) {
   params.value = pairText(draft.value?.params, draft.value?.paramComments)
   void loadTools()
   void loadReferences()
-  agentProblem.value = ''
-  void api.Agents().then(nodes => { agentNodes.value = nodes ?? [] }).catch(reason => { agentProblem.value = errorText(reason) })
 }
 
 function closeEditor() {
@@ -625,13 +637,15 @@ async function remove() {
           <el-form-item label="名称" prop="name" :rules="requiredField('名称')"><el-input v-model="draft.name" /></el-form-item>
           <el-form-item label="描述"><el-input v-model="draft.description" /></el-form-item>
         </div>
-        <el-form-item label="环境标签" prop="tagId" :rules="requiredField('环境标签')">
-          <el-select v-model="draft.tagId" aria-label="环境标签">
-            <el-option v-for="tag in tags" :key="tag.id" :value="tag.id" :label="`${tag.name} (${tag.code})`" />
-          </el-select>
-        </el-form-item>
-        <WorkerSelectionFields v-model="draft.worker" :nodes="agentNodes" label="默认执行节点" />
-        <div v-if="agentProblem" class="inline-error" role="alert">{{ agentProblem }}</div>
+        <WorkerSelectionFields ref="workerFields" v-model="draft.worker" v-model:nodes="agentNodes" label="默认执行节点" agent-prop="worker.agentId">
+          <template #before-mode>
+            <el-form-item label="环境标签" prop="tagId" :rules="requiredField('环境标签')">
+              <el-select v-model="draft.tagId" aria-label="环境标签">
+                <el-option v-for="tag in tags" :key="tag.id" :value="tag.id" :label="`${tag.name} (${tag.code})`" />
+              </el-select>
+            </el-form-item>
+          </template>
+        </WorkerSelectionFields>
         <el-form-item label="默认参数" for="pipeline-parameters">
           <ReferenceInput id="pipeline-parameters" v-model="params" type="textarea" :autosize="{ minRows: 5, maxRows: 12 }" resize="none"
             spellcheck="false" placeholder="名称=值，每行一项" />
@@ -671,7 +685,8 @@ async function remove() {
             <el-button class="icon-button destructive" type="danger" text title="删除步骤" aria-label="删除步骤" @click="removeStep(stage, i)"><Trash2 :size="16" /></el-button>
           </div>
           <PipelineStepFields :step="step" :path="`stages.${si}.steps.${i}`" :tools="executionTools"
-            :credentials="credentials" :tools-loading="toolsLoading" :tools-problem="toolsProblem" />
+            :local-build="draft.worker.mode === 'local'" :local-tool-names="localToolNames" :agent-tool-names="agentToolNames" :credentials="credentials"
+            :tools-loading="toolsLoading" :tools-problem="toolsProblem" @tool-menu-open="refreshSelectedAgentTools" />
           <details class="step-post">
             <summary>{{ step.post ? 'Post · ' + step.post.name : 'Post' }}</summary>
             <div v-if="step.post" class="editor-step form-stack">
@@ -690,7 +705,8 @@ async function remove() {
                 <el-button class="icon-button destructive" type="danger" text title="移除 Post" aria-label="移除 Post" @click="step.post = undefined"><Trash2 :size="16" /></el-button>
               </div>
               <PipelineStepFields :key="outlineKey(step.post)" :step="step.post" :path="`stages.${si}.steps.${i}.post`" :tools="executionTools"
-                :credentials="credentials" :tools-loading="toolsLoading" :tools-problem="toolsProblem" post />
+                :local-build="draft.worker.mode === 'local'" :local-tool-names="localToolNames" :agent-tool-names="agentToolNames" :credentials="credentials"
+                :tools-loading="toolsLoading" :tools-problem="toolsProblem" post @tool-menu-open="refreshSelectedAgentTools" />
             </div>
             <div v-else class="post-empty">
               <small>主步骤开始后，其 Post 会在主流程结束时执行。</small>

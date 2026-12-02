@@ -131,6 +131,7 @@ func (s *Studio) ImportEnvironment(ctx context.Context, path, password string) e
 	}
 	s.settingsMu.Lock()
 	quitOnClose := s.quitOnClose
+	var buildConcurrency, buildTimeoutMinutes int
 	err = s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
 		for _, table := range environmentTables {
 			count := strings.Count(table.columns, ",") + 1
@@ -167,10 +168,17 @@ func (s *Studio) ImportEnvironment(ctx context.Context, path, password string) e
 			return err
 		}
 		quitOnClose = setting.Bool()
-		return nil
+		buildConcurrency, err = buildConcurrencySetting.read(tx)
+		if err != nil {
+			return err
+		}
+		buildTimeoutMinutes, err = buildTimeoutSetting.read(tx)
+		return err
 	})
 	if err == nil {
 		s.quitOnClose = quitOnClose
+		s.buildTimeoutMinutes = buildTimeoutMinutes
+		s.applyBuildConcurrency(buildConcurrency)
 	}
 	s.settingsMu.Unlock()
 	if err == nil {

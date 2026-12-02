@@ -278,7 +278,14 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID}
+	if err := s.SetBuildTimeoutMinutes(ctx, 17); err != nil {
+		t.Fatal(err)
+	}
 	run := startAgentTest(t, ctx, s, request)
+	spec, err := readJSON[p.TaskSpec](s.db.Model("agent_command").Where("task_id", run.ID).Where("kind", p.TaskAssign), "payload")
+	if err != nil || spec.TimeoutSeconds != 17*60 {
+		t.Fatalf("remote build timeout = %d seconds, want %d: %v", spec.TimeoutSeconds, 17*60, err)
+	}
 	waitAgent(t, ctx, func() bool {
 		page, _ := s.ReadLog(run.ID, 0)
 		return strings.Contains(page.Text, "remote-build ***")
@@ -498,9 +505,21 @@ func TestAgentConfigCreationAndRegistration(t *testing.T) {
 	if err := json.Unmarshal([]byte(template), &config); err != nil {
 		t.Fatal(err)
 	}
-	if !p.ValidID(config.AgentID) || config.Password == "" || config.Listen == "" {
-		t.Fatal("configuration template did not include complete credentials and a listen address")
+	if !p.ValidID(config.AgentID) || config.Password == "" || config.Listen != "0.0.0.0:18765" {
+		t.Fatal("configuration template should include credentials and listen on 0.0.0.0:18765 by default")
 	}
+	if config.MaxConcurrency != 10 || config.Controllers == nil || config.Directories == nil || config.RedactEnv == nil || config.SystemTools == nil {
+		t.Fatal("configuration template should include all options and default to 10 concurrent builds")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(template), &fields); err != nil || string(fields["workDir"]) != `""` {
+		t.Fatalf("expected an explicit empty workDir in generated configuration: %v", err)
+	}
+	agent, err := agentruntime.Open(t.TempDir(), "config-test", config)
+	if err != nil {
+		t.Fatalf("Agent rejected the generated configuration: %v", err)
+	}
+	agent.Close()
 	if nodes, err := s.Agents(); err != nil || len(nodes) != 0 {
 		t.Fatalf("creating a template created a registered node: %d, %v", len(nodes), err)
 	}

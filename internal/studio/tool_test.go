@@ -8,6 +8,29 @@ import (
 	"testing"
 )
 
+func TestCheckKubernetesToolsUsesClientVersionCommands(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, tool := range []struct{ name, args string }{
+		{"kubectl", "version --client"},
+		{"helm", "version --short"},
+		{"kustomize", "version"},
+		{"kind", "version"},
+	} {
+		path := testToolScript(t, tool.name, `printf '%s\n' "$*"`, `echo %~1 %~2`)
+		if err := s.SetTool(tool.name, path); err != nil {
+			t.Fatal(err)
+		}
+		checked, err := s.CheckTool(t.Context(), tool.name)
+		if err != nil || checked.Version != tool.args {
+			t.Errorf("check %s = %q, %v, want %q", tool.name, checked.Version, err, tool.args)
+		}
+	}
+}
+
 func TestProjectToolVersionsReachChildProcesses(t *testing.T) {
 	s, err := Open(t.TempDir(), nil)
 	if err != nil {

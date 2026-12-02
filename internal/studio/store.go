@@ -136,6 +136,13 @@ func openStore(root string) (gdb.DB, error) {
 		if _, err := tx.Exec(schema); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`
+			INSERT INTO app_setting (key, value) VALUES (?, ?), (?, ?)
+			ON CONFLICT(key) DO NOTHING
+		`, buildConcurrencySetting.key, buildConcurrencySetting.defaultValue,
+			buildTimeoutSetting.key, buildTimeoutSetting.defaultValue); err != nil {
+			return err
+		}
 		if version.Int() < 4 {
 			if _, err := tx.Exec(`
 				INSERT OR IGNORE INTO pipeline_tag (id, name, code) VALUES

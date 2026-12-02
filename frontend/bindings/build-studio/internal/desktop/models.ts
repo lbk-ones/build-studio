@@ -13,6 +13,8 @@ export interface DesktopInfo {
     "updatesEnabled": boolean;
     "autostartSupported": boolean;
     "quitOnClose": boolean;
+    "buildConcurrency": number;
+    "buildTimeoutMinutes": number;
 }
 
 export interface UpdateInfo {

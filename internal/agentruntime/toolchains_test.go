@@ -11,6 +11,34 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
+func TestCapabilitiesDetectKubernetesToolsOnPath(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	names := []string{"kubectl", "helm", "kustomize", "kind"}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(bin, name+suffix), nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agent := &Runtime{root: t.TempDir()}
+	reported := agent.capabilities().Toolchains
+	for _, name := range names {
+		if !slices.Contains(reported, p.ToolRef{Name: name}) {
+			t.Errorf("Agent did not detect %s: %+v", name, reported)
+		}
+	}
+	if err := os.Remove(filepath.Join(bin, "helm"+suffix)); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(agent.capabilities().Toolchains, p.ToolRef{Name: "helm"}) {
+		t.Fatal("Agent reported Helm after removing it from PATH")
+	}
+}
+
 func TestResolveManagedToolAndBundledCommand(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	agent := &Runtime{root: t.TempDir()}

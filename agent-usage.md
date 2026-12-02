@@ -13,15 +13,20 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 如需设置版本或交叉构建，使用 `task build:agent GOOS=linux ARCH=arm64 VERSION=0.1.0`。Windows 可执行文件使用 `.exe` 扩展名。
 
 1. 配置新 Agent 时，在桌面端「远程 Agent」点击「创建节点」，复制包含固定 `agentId` 和随机 `password` 的 JSON 模板。生成模板只准备配置。已有 Agent 直接使用原配置。
-2. 在远程机器保存模板为 `agent.json`，把 `listen` 设为 Agent 主机上桌面端可达的内网地址。同机联调可使用 `127.0.0.1:18765`。默认数据目录位于运行用户配置目录的 `BuildStudioAgent` 下，也可用 `--home` 指定绝对路径。
+2. 在远程机器保存模板为 `agent.json`。`listen` 默认是 `0.0.0.0:18765`，监听所有 IPv4 网卡。只供本机访问时可改为 `127.0.0.1:18765`。默认数据目录位于运行用户配置目录的 `BuildStudioAgent` 下，也可用 `--home` 指定绝对路径。
 3. 启动 `buildstudio-agent --home <绝对路径>`。回到桌面端点击「添加节点」，填写 Agent 地址（例如 `http://192.168.1.10:18765`）、原节点 ID 和口令，保存后点击「测试连接」。HTTP 和 WebSocket 共用监听端口与 Basic 凭据。把明文 HTTP 连接部署在受信内网或 VPN 中。
 
 ```json
 {
-  "listen": "192.168.1.10:18765",
+  "listen": "0.0.0.0:18765",
   "agentId": "0123456789abcdef0123456789abcdef",
   "password": "从创建节点的 JSON 模板复制",
-  "maxConcurrency": 2
+  "controllers": {},
+  "workDir": "",
+  "maxConcurrency": 10,
+  "authorizedDirectories": {},
+  "redactEnv": [],
+  "systemTools": []
 }
 ```
 

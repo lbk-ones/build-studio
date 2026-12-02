@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { Box, Download, ExternalLink, TerminalSquare, Upload } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { api, copyText, errorText, useStudio, type AgentNode, type Component } from '../studio'
@@ -16,6 +16,21 @@ const autostartBusy = ref(false)
 const autostartProblem = ref('')
 const closeSettingBusy = ref(false)
 const closeSettingProblem = ref('')
+const buildSettings = [
+  {
+    key: 'buildConcurrency', label: '构建并发', max: 64, unit: '', save: api.SetBuildConcurrency,
+    note: '本控制端同时运行的本机构建上限，默认 2。同一工作目录一次只运行 1 个构建。降低上限后，已运行的构建会继续，排队任务等待空位。远程任务使用 Agent 的并发设置。',
+  },
+  {
+    key: 'buildTimeoutMinutes', label: '单次构建超时', max: 1440, unit: '分钟', save: api.SetBuildTimeoutMinutes,
+    note: '本机和 Agent 构建的整体时限，默认 60 分钟，从开始执行时计时。保存后用于新提交的构建，已提交的任务沿用原时限。',
+  },
+] as const
+type BuildSetting = typeof buildSettings[number]
+type BuildSettingKey = BuildSetting['key']
+const buildValues = reactive<Partial<Record<BuildSettingKey, number>>>({})
+const savingBuildSetting = ref<BuildSettingKey>()
+const buildProblems = reactive<Partial<Record<BuildSettingKey, string>>>({})
 const environmentAction = ref<'import' | 'export'>()
 const environmentPassword = ref('')
 const environmentBusy = ref(false)
@@ -100,6 +115,32 @@ async function setQuitOnClose(enabled: boolean) {
     closeSettingProblem.value = errorText(reason)
   } finally {
     closeSettingBusy.value = false
+  }
+}
+
+watch(() => store.info, info => {
+  for (const setting of buildSettings) buildValues[setting.key] = info?.[setting.key]
+}, { immediate: true })
+
+function canSaveBuildSetting(setting: BuildSetting) {
+  const value = buildValues[setting.key]
+  return !savingBuildSetting.value && store.info !== undefined && value !== undefined && Number.isInteger(value) &&
+    value >= 1 && value <= setting.max && value !== store.info[setting.key]
+}
+
+async function saveBuildSetting(setting: BuildSetting) {
+  const value = buildValues[setting.key]
+  if (value === undefined || !canSaveBuildSetting(setting)) return
+  savingBuildSetting.value = setting.key
+  buildProblems[setting.key] = ''
+  try {
+    await setting.save(value)
+    if (store.info) store.info[setting.key] = value
+    store.tell(setting.label + '已保存')
+  } catch (reason) {
+    buildProblems[setting.key] = errorText(reason)
+  } finally {
+    savingBuildSetting.value = undefined
   }
 }
 
@@ -253,8 +294,20 @@ async function transferEnvironment() {
             <el-button v-if="autostart === undefined" :disabled="autostartBusy" @click="loadAutostart">重试</el-button>
           </div>
         </template>
-        <div class="settings-row"><strong>构建并发</strong><span>全局 2 · 每个工作目录 1</span></div>
-        <div class="settings-row"><strong>单次构建超时</strong><span>60 分钟</span></div>
+        <div v-for="setting in buildSettings" :key="setting.key" class="settings-row">
+          <div>
+            <strong>{{ setting.label }}</strong>
+            <small :id="setting.key + '-note'">{{ setting.note }}</small>
+            <div v-if="buildProblems[setting.key]" class="inline-error" role="alert">{{ buildProblems[setting.key] }}</div>
+          </div>
+          <form class="row-actions" @submit.prevent="saveBuildSetting(setting)">
+            <el-input-number v-model="buildValues[setting.key]" class="build-setting-number" :aria-label="setting.label"
+              :aria-describedby="setting.key + '-note'" :min="1" :max="setting.max" :precision="0" :disabled="!store.info || !!savingBuildSetting">
+              <template v-if="setting.unit" #suffix>{{ setting.unit }}</template>
+            </el-input-number>
+            <el-button native-type="submit" :loading="savingBuildSetting === setting.key" :disabled="!canSaveBuildSetting(setting)">保存</el-button>
+          </form>
+        </div>
       </section>
     </template>
   </div>
@@ -280,5 +333,6 @@ async function transferEnvironment() {
 
 <style scoped>
 .settings-row > .row-actions { display: flex; }
+.build-setting-number { width: 170px; }
 .directory-details summary { padding: 13px 21px; border-top: 1px solid var(--line); cursor: pointer; font-size: 13px; font-weight: 650; }
 </style>

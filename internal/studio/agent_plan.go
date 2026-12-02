@@ -270,10 +270,10 @@ func remoteStep(step Step) error {
 	return fmt.Errorf("组件 %s 需要在本机执行", step.Component)
 }
 
-func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan) error {
+func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan, timeoutSeconds int) error {
 	spec := p.TaskSpec{
 		TaskRef: p.TaskRef{TaskID: run.ID, Attempt: 1}, CommandID: p.ID(), ExecutionID: run.ID, SpecVersion: p.Version,
-		Requirements: plan.Worker.Requirements, TimeoutSeconds: 3600, Toolchains: remoteToolRefs(plan), Steps: []p.Step{},
+		Requirements: plan.Worker.Requirements, TimeoutSeconds: timeoutSeconds, Toolchains: remoteToolRefs(plan), Steps: []p.Step{},
 		Workspace: p.Workspace{Mode: plan.Worker.SourceMode, Repository: plan.Worker.Repository, Commit: plan.Project.Commit},
 	}
 	for i, step := range plan.Steps {

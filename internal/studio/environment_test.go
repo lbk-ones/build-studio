@@ -48,6 +48,12 @@ func TestEnvironmentBackupRestoresCredentialsAndKeepsProjects(t *testing.T) {
 	if err := source.SetQuitOnClose(ctx, true); err != nil {
 		t.Fatal(err)
 	}
+	if err := source.SetBuildConcurrency(ctx, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.SetBuildTimeoutMinutes(ctx, 90); err != nil {
+		t.Fatal(err)
+	}
 	const password = "backup-test-password"
 	path := filepath.Join(t.TempDir(), "settings.zip")
 	if err := source.ExportEnvironment(ctx, path, password); err != nil {
@@ -60,6 +66,12 @@ func TestEnvironmentBackupRestoresCredentialsAndKeepsProjects(t *testing.T) {
 		if err := target.ImportEnvironment(ctx, path, password); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if limit := target.BuildConcurrency(); limit != 4 {
+		t.Fatalf("imported build concurrency = %d, want 4", limit)
+	}
+	if minutes := target.BuildTimeoutMinutes(); minutes != 90 {
+		t.Fatalf("imported build timeout = %d minutes, want 90", minutes)
 	}
 	projects, err := target.Projects()
 	if err != nil || len(projects) != 1 || projects[0].ID != local.ID {

@@ -17,13 +17,15 @@ import (
 // DesktopInfo 是前端读取的桌面运行信息，包含平台、实际数据目录、托盘能力和应用版本。
 // 字段通过 JSON 传给界面，平台值使用 Go 的操作系统标识。
 type DesktopInfo struct {
-	Platform           string `json:"platform"`
-	DataDir            string `json:"dataDir"`
-	Tray               bool   `json:"tray"`
-	Version            string `json:"version"`
-	UpdatesEnabled     bool   `json:"updatesEnabled"`
-	AutostartSupported bool   `json:"autostartSupported"`
-	QuitOnClose        bool   `json:"quitOnClose"`
+	Platform            string `json:"platform"`
+	DataDir             string `json:"dataDir"`
+	Tray                bool   `json:"tray"`
+	Version             string `json:"version"`
+	UpdatesEnabled      bool   `json:"updatesEnabled"`
+	AutostartSupported  bool   `json:"autostartSupported"`
+	QuitOnClose         bool   `json:"quitOnClose"`
+	BuildConcurrency    int    `json:"buildConcurrency"`
+	BuildTimeoutMinutes int    `json:"buildTimeoutMinutes"`
 }
 
 // Service 是注册到 Wails 的桌面服务。项目、流水线和执行请求交由 Studio 处理，
@@ -53,19 +55,31 @@ func New(core *studio.Studio, app *application.App, window *application.WebviewW
 // Info 返回当前平台、构建引擎使用的数据目录、系统托盘开关和应用版本。
 func (s *Service) Info() DesktopInfo {
 	return DesktopInfo{
-		Platform:           runtime.GOOS,
-		DataDir:            s.core.Root(),
-		Tray:               s.tray,
-		Version:            Version,
-		UpdatesEnabled:     isReleaseBuild(),
-		AutostartSupported: runtime.GOOS == "windows" && isReleaseBuild(),
-		QuitOnClose:        s.core.QuitOnClose(),
+		Platform:            runtime.GOOS,
+		DataDir:             s.core.Root(),
+		Tray:                s.tray,
+		Version:             Version,
+		UpdatesEnabled:      isReleaseBuild(),
+		AutostartSupported:  runtime.GOOS == "windows" && isReleaseBuild(),
+		QuitOnClose:         s.core.QuitOnClose(),
+		BuildConcurrency:    s.core.BuildConcurrency(),
+		BuildTimeoutMinutes: s.core.BuildTimeoutMinutes(),
 	}
 }
 
 // SetQuitOnClose 保存当前工作区的窗口关闭行为。
 func (s *Service) SetQuitOnClose(ctx context.Context, enabled bool) error {
 	return s.core.SetQuitOnClose(ctx, enabled)
+}
+
+// SetBuildConcurrency 保存控制端可以同时运行的本机构建数量。
+func (s *Service) SetBuildConcurrency(ctx context.Context, limit int) error {
+	return s.core.SetBuildConcurrency(ctx, limit)
+}
+
+// SetBuildTimeoutMinutes 保存新提交构建的整体时限，单位为分钟。
+func (s *Service) SetBuildTimeoutMinutes(ctx context.Context, minutes int) error {
+	return s.core.SetBuildTimeoutMinutes(ctx, minutes)
 }
 
 // PickFolder 在主窗口上打开原生目录选择框，供导入本地项目时选择一个目录。

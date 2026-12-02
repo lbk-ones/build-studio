@@ -434,6 +434,20 @@ export function SetAutostart(enabled: boolean): $CancellablePromise<void> {
 }
 
 /**
+ * SetBuildConcurrency 保存控制端可以同时运行的本机构建数量。
+ */
+export function SetBuildConcurrency(limit: number): $CancellablePromise<void> {
+    return $Call.ByID(2224163027, limit);
+}
+
+/**
+ * SetBuildTimeoutMinutes 保存新提交构建的整体时限，单位为分钟。
+ */
+export function SetBuildTimeoutMinutes(minutes: number): $CancellablePromise<void> {
+    return $Call.ByID(1696827420, minutes);
+}
+
+/**
  * SetQuitOnClose 保存当前工作区的窗口关闭行为。
  */
 export function SetQuitOnClose(enabled: boolean): $CancellablePromise<void> {

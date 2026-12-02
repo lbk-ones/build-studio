@@ -13,22 +13,24 @@ import (
 )
 
 type Studio struct {
-	db              gdb.DB
-	artifactMu      sync.Mutex
-	settingsMu      sync.RWMutex
-	quitOnClose     bool
-	desktopNotifier func(string, string)
-	root            string
-	notify          func()
-	mu              sync.Mutex
-	queue           []*job
-	jobs            map[string]*job
-	active          map[string]bool
-	toolInstalls    map[string]context.CancelFunc
-	closed          bool
-	restarting      bool
-	wg              sync.WaitGroup
-	agents          *agentConnections
+	db                  gdb.DB
+	artifactMu          sync.Mutex
+	settingsMu          sync.RWMutex
+	quitOnClose         bool
+	buildTimeoutMinutes int
+	desktopNotifier     func(string, string)
+	root                string
+	notify              func()
+	mu                  sync.Mutex
+	buildConcurrency    int
+	queue               []*job
+	jobs                map[string]*job
+	active              map[string]bool
+	toolInstalls        map[string]context.CancelFunc
+	closed              bool
+	restarting          bool
+	wg                  sync.WaitGroup
+	agents              *agentConnections
 }
 
 func Open(root string, notify func()) (*Studio, error) {
@@ -45,14 +47,26 @@ func Open(root string, notify func()) (*Studio, error) {
 		db.Close(context.Background())
 		return nil, fmt.Errorf("读取窗口关闭设置: %w", err)
 	}
+	buildConcurrency, err := buildConcurrencySetting.read(db)
+	if err != nil {
+		db.Close(context.Background())
+		return nil, fmt.Errorf("读取构建并发设置: %w", err)
+	}
+	buildTimeoutMinutes, err := buildTimeoutSetting.read(db)
+	if err != nil {
+		db.Close(context.Background())
+		return nil, fmt.Errorf("读取单次构建超时设置: %w", err)
+	}
 	s := &Studio{
-		db:           db,
-		quitOnClose:  quitOnClose.Bool(),
-		root:         root,
-		notify:       notify,
-		jobs:         make(map[string]*job),
-		active:       make(map[string]bool),
-		toolInstalls: make(map[string]context.CancelFunc),
+		db:                  db,
+		quitOnClose:         quitOnClose.Bool(),
+		buildConcurrency:    buildConcurrency,
+		buildTimeoutMinutes: buildTimeoutMinutes,
+		root:                root,
+		notify:              notify,
+		jobs:                make(map[string]*job),
+		active:              make(map[string]bool),
+		toolInstalls:        make(map[string]context.CancelFunc),
 	}
 	s.agents = newAgentConnections(s)
 	if err := s.recoverArtifactTrash(); err != nil {

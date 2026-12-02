@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Events } from '@wailsio/runtime'
-import { Plus, RefreshCw, Server } from 'lucide-vue-next'
+import { Download, Plus, RefreshCw, Server } from 'lucide-vue-next'
+import AgentDownloadDialog from '../components/AgentDownloadDialog.vue'
 import Modal from '../components/Modal.vue'
 import Status from '../components/Status.vue'
 import { api, copyText, errorText, formatBytes, formatTime, useStudio, type AgentNode, type AgentOperation, type AgentToolPreset, type Execution } from '../studio'
@@ -21,6 +22,7 @@ const executionPage = ref(1)
 const executionTotal = ref(0)
 const clearingHistory = ref<AgentNode>()
 const createdConfig = ref('')
+const downloadOpen = ref(false)
 const editingOpen = ref(false)
 const editing = ref({ id: '', agentId: '', name: '', tags: '', max: 1, enabled: true, address: '', password: '' })
 const removing = ref<AgentNode>()
@@ -241,6 +243,7 @@ function clearOperations() {
       <div><h1>远程 Agent</h1><p>创建节点生成配置，添加节点登记已配置的 Agent。</p></div>
       <div class="row-actions">
         <el-button :disabled="busy" @click="refresh"><RefreshCw :size="15" />刷新</el-button>
+        <el-button @click="downloadOpen = true"><Download :size="15" />下载 Agent</el-button>
         <el-button :disabled="busy" @click="createNode">创建节点</el-button>
         <el-button type="primary" :disabled="busy" @click="edit()"><Plus :size="16" />添加节点</el-button>
       </div>
@@ -341,6 +344,8 @@ function clearOperations() {
       </div>
     </div>
 
+    <AgentDownloadDialog v-if="downloadOpen" :platform="selected?.capabilities.platform.os || store.info?.platform"
+      :arch="selected?.capabilities.platform.arch" @close="downloadOpen = false" />
     <Modal v-if="editingOpen" :title="editing.id ? '编辑节点' : '添加节点'" :busy="busy" @close="closeEdit">
       <el-form label-position="top" class="form-stack" :disabled="busy" @submit.prevent="save">
         <p v-if="!editing.id" class="muted">登记已经配置好的 Agent。填写可访问的地址，用配置中的节点 ID 和口令进行 Basic 认证。</p>
@@ -362,13 +367,31 @@ function clearOperations() {
     </Modal>
     <Modal v-if="createdConfig" title="创建节点 · Agent 配置模板" @close="createdConfig = ''; problem = ''">
       <div class="form-stack">
-        <p>保存到 Agent 机器上的 <code>agent.json</code>。跨机器连接时，将 <code>listen</code> 改为桌面端可访问的内网地址。</p>
-        <el-input :model-value="createdConfig" type="textarea" :rows="5" readonly aria-label="Agent JSON 配置模板" />
-        <small>此操作只生成配置。启动 Agent 后，通过「添加节点」登记同一组 ID 和口令。请保留已使用的 <code>agentId</code>。</small>
-        <small>为已有 Agent 增加控制端时，在原配置的 <code>controllers</code> 中以 <code>agentId</code> 为键、<code>password</code> 为值，沿用原监听地址。</small>
+        <p>将 JSON 保存到 Agent 机器上的 <code>agent.json</code>。启动 Agent 后，在桌面端通过「添加节点」登记地址、节点 ID 和口令。</p>
+        <el-input :model-value="createdConfig" type="textarea" :autosize="{ minRows: 8, maxRows: 12 }" readonly aria-label="Agent JSON 配置模板" />
+        <dl class="agent-config-fields" aria-label="Agent 配置参数说明">
+          <dt><code>listen</code></dt>
+          <dd>Agent 的监听地址和端口。默认 <code>0.0.0.0:18765</code>，监听所有 IPv4 网卡。桌面端连接时填写服务器的实际 IP 和端口。</dd>
+          <dt><code>agentId</code></dt>
+          <dd>与顶层口令配对的节点 ID。桌面端登记时填写相同值，更新已有节点时保留原 ID。</dd>
+          <dt><code>password</code></dt>
+          <dd>与顶层节点 ID 配对的连接口令。模板随机生成，桌面端登记时填写同一个口令。</dd>
+          <dt><code>controllers</code></dt>
+          <dd>额外控制端的凭据。键是各控制端生成的节点 ID，值是对应的连接口令。每组 ID 和口令都必须唯一。只有一个控制端时可保留 <code>{}</code>。</dd>
+          <dt><code>workDir</code></dt>
+          <dd>任务工作区的根目录。有自定义目录时填写 Agent 机器上的绝对路径，留空时使用数据目录下的 <code>workspaces</code>。</dd>
+          <dt><code>maxConcurrency</code></dt>
+          <dd>Agent 同时运行的构建总数，所有控制端共享。可设为 1 至 64，模板默认 10。桌面端可为本控制端另设上限。</dd>
+          <dt><code>authorizedDirectories</code></dt>
+          <dd>允许复制到任务工作区的目录。键是目录别名，值是 Agent 机器上的绝对路径。没有授权目录时保留 <code>{}</code>。</dd>
+          <dt><code>redactEnv</code></dt>
+          <dd>需要在日志中脱敏的环境变量名，例如 <code>["DEPLOY_TOKEN"]</code>。Agent 会遮盖日志中出现的对应变量值。</dd>
+          <dt><code>systemTools</code></dt>
+          <dd>额外从 Agent 的 <code>PATH</code> 探测的命令名，例如 <code>["terraform"]</code>。保留 <code>[]</code> 时只探测内置命令。</dd>
+        </dl>
         <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
-        <div class="dialog-actions"><el-button type="primary" @click="copyAgentConfig">复制 JSON 模板</el-button></div>
       </div>
+      <template #footer><div class="row-actions dialog-footer-actions"><el-button type="primary" @click="copyAgentConfig">复制 JSON 模板</el-button></div></template>
     </Modal>
     <Modal v-if="removing" title="移除 Agent" :busy="busy" @close="removing = undefined">
       <p>移除 {{ removing.name }} 将删除桌面端保存的地址和口令。</p>
@@ -439,6 +462,9 @@ function clearOperations() {
 </template>
 
 <style scoped>
+.agent-config-fields { display: grid; grid-template-columns: minmax(0, 155px) minmax(0, 1fr); gap: 10px 12px; margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.agent-config-fields dt { font-weight: 600; }
+.agent-config-fields dd { margin: 0; color: var(--ep-text-color-secondary); }
 .agent-grid { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .agent-panel { border: 1px solid var(--ep-border-color); border-radius: 12px; background: var(--ep-bg-color); padding: 16px; }
 .agent-details { display: grid; gap: 16px; }
