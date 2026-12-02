@@ -12,7 +12,9 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
-// Each controller owns its own execution journals and transfer cache.
+// controller 保存一个通过 Basic 认证的节点身份及其独立的运行状态。
+// work 是任务工作目录，journal 存放任务和命令日志，incoming 存放接收中的文件。
+// transferMu 协调传输，tasks、running 和 operations 分别记录任务、取消函数和工具链操作进度。
 type controller struct {
 	id           string
 	passwordHash [32]byte
@@ -25,6 +27,8 @@ type controller struct {
 	operations   map[string]p.ToolInstallProgress
 }
 
+// controllerPasswords 合并 config 的顶层凭据和 controllers 映射。
+// 返回以节点 ID 为键的口令表，节点 ID 和口令都必须唯一。
 func controllerPasswords(config Config) (map[string]string, error) {
 	passwords := make(map[string]string, len(config.Controllers)+1)
 	if config.AgentID != "" || config.Password != "" {
@@ -52,6 +56,7 @@ func controllerPasswords(config Config) (map[string]string, error) {
 	return passwords, nil
 }
 
+// openControllers 根据 passwords 中的节点 ID 和口令初始化各身份的目录，并恢复已落盘的任务。
 func (r *Runtime) openControllers(passwords map[string]string) error {
 	legacy, err := r.legacyOwner()
 	if err != nil {
@@ -65,6 +70,7 @@ func (r *Runtime) openControllers(passwords map[string]string) error {
 			incoming: filepath.Join(root, "incoming"), tasks: make(map[string]*taskJournal),
 			running: make(map[string]context.CancelFunc), operations: make(map[string]p.ToolInstallProgress),
 		}
+		// 历史所有者继续使用原有日志和接收目录，保留任务记录和传输状态。
 		if id == legacy {
 			owner.journal = filepath.Join(r.root, "journal")
 			owner.incoming = filepath.Join(r.root, "transfers", "incoming")
@@ -83,6 +89,8 @@ func (r *Runtime) openControllers(passwords map[string]string) error {
 	return nil
 }
 
+// legacyOwner 返回旧目录所属的节点 ID。首次发现历史数据时，使用顶层 agentId 并持久化归属。
+// 没有历史数据时返回空字符串，后续启动优先读取已保存的归属。
 func (r *Runtime) legacyOwner() (string, error) {
 	path := filepath.Join(r.root, "legacy-controller.json")
 	var id string
@@ -111,4 +119,5 @@ func (r *Runtime) legacyOwner() (string, error) {
 	return "", nil
 }
 
+// taskDir 返回当前身份的任务日志目录。
 func (c *controller) taskDir() string { return filepath.Join(c.journal, "tasks") }

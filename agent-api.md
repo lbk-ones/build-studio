@@ -23,6 +23,12 @@ BuildStudio 桌面端 ── HTTP / WebSocket ──▶ 远程 Agent
 
 同一连接承载双向控制消息。Agent 发送 `agent.hello`，桌面端校验节点 ID 与协议版本后发送 `agent.welcome`。掉线后由桌面端重连，Agent 通过 `agent.resume` 恢复事件同步。一个 Agent 可为不同节点 ID 同时维持会话。同一身份的新连接只替换该身份的旧连接。任务、日志确认、命令和 HTTP 文件根据握手认证的节点 ID 归属控制端。明文 HTTP 和 WebSocket 部署在受信内网或 VPN。
 
+### **1.2 多控制端配置与目录**
+
+Agent 可通过 `controllers` 映射配置多个身份，键为节点 ID，值为连接口令。顶层 `agentId` 和 `password` 也可定义一个身份。两处配置合并后，节点 ID 和口令都必须唯一。控制端添加节点时，填写分配给自己的节点 ID 和口令。
+
+每个身份使用工作目录下的节点 ID 子目录。任务和命令日志位于数据目录的 `controllers/<节点 ID>/journal`，接收中的文件位于 `controllers/<节点 ID>/incoming`。从单身份版本升级且存在历史日志或传输时，首次启动须保留原有顶层凭据。Agent 将旧目录归属记录到 `legacy-controller.json`，该身份继续使用原有目录。
+
 ## **二、统一消息格式**
 
 所有 WebSocket 消息使用统一 Envelope。
