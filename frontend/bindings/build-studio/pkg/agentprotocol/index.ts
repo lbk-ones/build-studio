@@ -7,6 +7,8 @@ export type {
     Platform,
     Requirements,
     Resources,
+    ShellEvent,
+    ShellPolicy,
     ToolInstallProgress,
     ToolRef
 } from "./models.js";

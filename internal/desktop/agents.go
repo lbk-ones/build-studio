@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"build-studio/internal/studio"
+	p "build-studio/pkg/agentprotocol"
 )
 
 func (s *Service) Agents() ([]studio.AgentNode, error) { return s.core.Agents() }
@@ -21,6 +22,26 @@ func (s *Service) CreateAgentConfig() (string, error) { return s.core.CreateAgen
 func (s *Service) DeleteAgent(id string) error { return s.core.DeleteAgent(id) }
 
 func (s *Service) TestAgent(ctx context.Context, id string) error { return s.core.TestAgent(ctx, id) }
+
+func (s *Service) AgentSSHCredentials(id string) ([]studio.Credential, error) {
+	return s.core.AgentSSHCredentials(id)
+}
+
+func (s *Service) AgentSSHOpen(ctx context.Context, id, credentialID, revision, fingerprint string, cols, rows int, filesOnly bool) (studio.SSHConnection, error) {
+	return s.core.AgentSSHOpen(ctx, id, credentialID, revision, fingerprint, cols, rows, filesOnly)
+}
+
+func (s *Service) StartAgentShell(ctx context.Context, id, name string) (string, error) {
+	return s.core.StartAgentShell(ctx, id, name)
+}
+
+func (s *Service) ReadAgentShell(ctx context.Context, id, runID string) (p.ShellEvent, error) {
+	return s.core.ReadAgentShell(ctx, id, runID)
+}
+
+func (s *Service) StopAgentShell(ctx context.Context, id, runID string) error {
+	return s.core.StopAgentShell(ctx, id, runID)
+}
 
 func (s *Service) InspectAgentTools(id string) error { return s.core.InspectAgentTools(id) }
 

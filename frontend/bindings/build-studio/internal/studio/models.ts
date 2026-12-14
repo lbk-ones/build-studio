@@ -5,6 +5,18 @@
 // @ts-ignore: Unused imports
 import * as agentprotocol$0 from "../../pkg/agentprotocol/models.js";
 
+/**
+ * AgentCertificate 只包含公钥证书和展示信息。私钥只写入用户选择的目录。
+ */
+export interface AgentCertificate {
+    "host": string;
+    "certificatePath": string;
+    "keyPath": string;
+    "fingerprint": string;
+    "expiresAt": string;
+    "pem": string;
+}
+
 export interface AgentExecutionPage {
     "page": number;
     "total": number;
@@ -12,6 +24,7 @@ export interface AgentExecutionPage {
 }
 
 export interface AgentNode {
+    "tlsCertificate"?: AgentCertificate | null;
     "id": string;
     "name": string;
     "tags": string[] | null;
@@ -27,6 +40,7 @@ export interface AgentNode {
 }
 
 export interface AgentNodeRequest {
+    "tlsCertificate"?: string | null;
     "id": string;
     "name": string;
     "tags": string[] | null;
@@ -814,6 +828,31 @@ export interface RunRequest {
      * Approval 是预览返回的确认令牌，启动执行时用于校验配置与预览一致。
      */
     "approval": string;
+}
+
+export interface SSHConnection {
+    "id": string;
+    "fingerprint": string;
+}
+
+export interface SSHDirectory {
+    "path": string;
+    "entries": SSHEntry[] | null;
+}
+
+export interface SSHEntry {
+    "name": string;
+    "size": number;
+    "modified": number;
+    "mode": string;
+    "directory": boolean;
+    "link": boolean;
+}
+
+export interface SSHOutput {
+    "data": string;
+    "closed": boolean;
+    "error": string;
 }
 
 /**

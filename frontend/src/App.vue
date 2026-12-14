@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Events, Window } from '@wailsio/runtime'
+import { ElTooltip, type ElTooltipProps } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { Activity, Box, Braces, CheckCircle2, ChevronRight, CircleAlert, Cpu, FolderGit2, GitFork, KeyRound,
-  LayoutDashboard, Minus, Package, Server, Settings, Square, Copy, X } from 'lucide-vue-next'
+  LayoutDashboard, Minus, Package, PanelLeftClose, PanelLeftOpen, Server, Settings, Square, SquareTerminal,
+  Terminal, Copy, X } from 'lucide-vue-next'
 import { api, errorText, useStudio } from './studio'
 import { useUpdate } from './update'
 import ImportDialog from './components/ImportDialog.vue'
@@ -22,24 +24,51 @@ const mac = computed(() => store.info ? store.info.platform === 'darwin' : /Mac/
 const closeToTray = computed(() => store.info?.tray && !store.info.quitOnClose)
 const closeLabel = computed(() => closeToTray.value ? '隐藏到托盘' : '关闭窗口')
 const groups = [
-  { name: '工作空间', items: [
+  { id: 'workspace', name: '工作空间', items: [
     { path: '/', name: '工作台', icon: LayoutDashboard },
     { path: '/projects', name: '项目管理', icon: FolderGit2 },
     { path: '/pipelines', name: '流水线', icon: GitFork },
     { path: '/parameters', name: '参数和变量', icon: Braces },
     { path: '/components', name: '组件库', icon: Box },
     { path: '/tools', name: '工具链', icon: Cpu },
-    { path: '/agents', name: '远程 Agent', icon: Server },
     { path: '/credentials', name: '凭证管理', icon: KeyRound },
   ] },
-  { name: '构建交付', items: [
+  { id: 'remote', name: '远程运维', items: [
+    { path: '/agents', name: '远程 Agent', icon: Server },
+    { path: '/agent-shell', name: 'Agent Shell', icon: Terminal },
+    { path: '/ssh-shell', name: 'SSH 终端', icon: SquareTerminal },
+  ] },
+  { id: 'delivery', name: '构建交付', items: [
     { path: '/executions', name: '执行中心', icon: Activity },
     { path: '/artifacts', name: '制品管理', icon: Package },
   ] },
 ]
 
+const navKey = 'build-studio.navigation'
+const compact = ref(false)
+const folded = ref<string[]>([])
+const toggleLabel = computed(() => compact.value ? '展开侧栏' : '收窄侧栏')
+const navTip = {
+  placement: 'right', showAfter: 180, hideAfter: 0, trigger: ['hover', 'focus'], triggerKeys: [],
+} satisfies Partial<ElTooltipProps>
+try {
+  const saved = JSON.parse(localStorage.getItem(navKey) || '{}')
+  compact.value = saved?.compact === true
+  if (Array.isArray(saved?.folded)) folded.value = groups.map(g => g.id).filter(id => saved.folded.includes(id))
+} catch { /* Use the defaults when storage is unavailable or invalid. */ }
+
+watch([compact, folded], ([compact, folded]) => {
+  try {
+    localStorage.setItem(navKey, JSON.stringify({ compact, folded }))
+  } catch { /* The navigation remains usable without persistent storage. */ }
+})
+
+function toggleGroup(id: string) {
+  folded.value = folded.value.includes(id) ? folded.value.filter(key => key !== id) : [...folded.value, id]
+}
+
 function selected(path: string) {
-  return path === '/' ? route.path === path : route.path.startsWith(path)
+  return route.path === path || route.path.startsWith(path + '/')
 }
 
 function windowState() {
@@ -85,10 +114,10 @@ async function quit(action: string) {
 
 <template>
   <el-config-provider namespace="ep" :locale="zhCn" :empty-values="emptyValues">
-    <div class="desktop" :class="{ 'platform-mac': mac }">
+    <div class="desktop" :class="{ 'platform-mac': mac, 'compact-nav': compact }">
       <header class="titlebar">
         <div v-if="!mac" class="title-brand">
-          <img src="/mark.svg" alt=""><span>Build Studio</span>
+          <img src="/mark.svg" :alt="compact ? 'Build Studio' : ''"><span v-if="!compact">Build Studio</span>
         </div>
         <div class="title-drag" @dblclick="!mac && toggleMaximise()">
           <span v-if="mac" class="mac-title">Build Studio</span>
@@ -106,23 +135,46 @@ async function quit(action: string) {
       <div class="workspace">
         <aside class="sidebar">
           <div class="sidebar-brand">
-            <img src="/mark.svg" alt="">
-            <div><strong>Build Studio</strong><small>本地构建工作区</small></div>
+            <template v-if="!compact">
+              <img src="/mark.svg" alt="">
+              <div><strong>Build Studio</strong><small>本地构建工作区</small></div>
+            </template>
+            <button type="button" class="nav-toggle" :title="toggleLabel" :aria-label="toggleLabel"
+                    aria-controls="navigation" :aria-expanded="!compact" @click="compact = !compact">
+              <PanelLeftOpen v-if="compact" :size="18" /><PanelLeftClose v-else :size="18" />
+            </button>
           </div>
-          <nav class="navigation" aria-label="主导航">
-            <section v-for="group in groups" :key="group.name" class="nav-section">
-              <div class="nav-heading">{{ group.name }}</div>
-              <RouterLink v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item" :class="{ selected: selected(item.path) }">
-                <component :is="item.icon" :size="17" :stroke-width="1.8" /><span>{{ item.name }}</span>
-                <span v-if="item.path === '/executions' && store.overview?.running" class="nav-count">{{ store.overview.running }}</span>
-              </RouterLink>
+          <nav id="navigation" class="navigation" aria-label="主导航">
+            <section v-for="group in groups" :key="group.id" class="nav-section" :aria-label="group.name">
+              <button v-if="!compact" type="button" class="nav-heading" :aria-expanded="!folded.includes(group.id)"
+                      :aria-controls="'nav-' + group.id" @click="toggleGroup(group.id)">
+                {{ group.name }}<ChevronRight :size="14" />
+              </button>
+              <div v-show="compact || !folded.includes(group.id)" :id="'nav-' + group.id" class="nav-links">
+                <ElTooltip v-for="item in group.items" :key="item.path" v-bind="navTip" :content="item.name" :disabled="!compact">
+                  <RouterLink :to="item.path" class="nav-item" :class="{ selected: selected(item.path) }" :aria-label="item.name">
+                    <component :is="item.icon" :size="17" :stroke-width="1.8" /><span v-if="!compact">{{ item.name }}</span>
+                    <span v-if="item.path === '/executions' && store.overview?.running" class="nav-count">{{ store.overview.running }}</span>
+                  </RouterLink>
+                </ElTooltip>
+              </div>
             </section>
           </nav>
-          <div class="sidebar-bottom"><RouterLink to="/settings" class="nav-item" :class="{ selected: selected('/settings') }"><Settings :size="17" />设置</RouterLink></div>
+          <div class="sidebar-bottom">
+            <ElTooltip v-bind="navTip" content="设置" :disabled="!compact">
+              <RouterLink to="/settings" class="nav-item" :class="{ selected: selected('/settings') }" aria-label="设置">
+                <Settings :size="17" /><span v-if="!compact">设置</span>
+              </RouterLink>
+            </ElTooltip>
+          </div>
         </aside>
         <main class="main-area">
           <div v-if="store.error" class="inline-error app-error" role="alert"><CircleAlert :size="17" />{{ store.error }}<el-button type="primary" text @click="store.refresh()">重试</el-button></div>
-          <RouterView />
+          <RouterView v-slot="{ Component }">
+            <KeepAlive include="AgentShell,SshShell">
+              <component :is="Component" />
+            </KeepAlive>
+          </RouterView>
         </main>
       </div>
 
@@ -137,8 +189,8 @@ async function quit(action: string) {
     <RunDialog v-if="store.runRequest" />
     <UpdateDialog />
     <Modal v-if="closeRequest" title="仍有任务在运行" @close="closeRequest = false">
-      <p v-if="closeToTray" class="muted">隐藏到托盘后，构建和工具安装会继续运行。</p>
-      <p v-else class="muted">退出会取消本机构建和工具安装。远程任务会继续执行，Agent 重连后会同步日志与状态。</p>
+      <p v-if="closeToTray" class="muted">隐藏到托盘后，构建、工具安装和远程会话会继续运行。</p>
+      <p v-else class="muted">退出会取消本机构建和工具安装，停止 Agent Shell 命令，并断开 SSH 会话和文件传输。远程构建会继续执行，Agent 重连后会同步日志与状态。</p>
       <div class="dialog-actions">
         <el-button @click="closeRequest = false">返回</el-button>
         <el-button v-if="store.info?.tray" :type="closeToTray ? 'primary' : 'default'" @click="quit('tray')">隐藏到托盘</el-button>

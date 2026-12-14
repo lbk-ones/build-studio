@@ -54,6 +54,30 @@ func dialStep(ctx context.Context, network, address string) (net.Conn, error) {
 // connectSSH 使用保存的密码或私钥建立 SSH 连接，并按已配置的指纹或本机 known_hosts 验证服务器。
 // 握手受十五秒上限和步骤截止时间共同约束，握手后恢复步骤的连接截止时间。
 func connectSSH(ctx context.Context, item Credential, secret credentialSecret) (*ssh.Client, error) {
+	verify, err := sshHostVerifier(item)
+	if err != nil {
+		return nil, fmt.Errorf("请在 SSH 凭证中填写主机指纹，或配置本机 known_hosts")
+	}
+	return dialSSH(ctx, item, secret, verify)
+}
+
+func sshHostVerifier(item Credential) (ssh.HostKeyCallback, error) {
+	if item.HostKey != "" {
+		return func(_ string, _ net.Addr, serverKey ssh.PublicKey) error {
+			if ssh.FingerprintSHA256(serverKey) != item.HostKey {
+				return fmt.Errorf("SSH 主机指纹与凭证不匹配")
+			}
+			return nil
+		}, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return knownhosts.New(filepath.Join(home, ".ssh", "known_hosts"))
+}
+
+func dialSSH(ctx context.Context, item Credential, secret credentialSecret, verify ssh.HostKeyCallback) (*ssh.Client, error) {
 	_, address, err := endpoint(item.Host, "22")
 	if err != nil {
 		return nil, err
@@ -65,24 +89,6 @@ func connectSSH(ctx context.Context, item Credential, secret credentialSecret) (
 			return nil, err
 		}
 		auth = ssh.PublicKeys(signer)
-	}
-	var verify ssh.HostKeyCallback
-	if item.HostKey != "" {
-		verify = func(_ string, _ net.Addr, serverKey ssh.PublicKey) error {
-			if ssh.FingerprintSHA256(serverKey) != item.HostKey {
-				return fmt.Errorf("SSH 主机指纹与凭证不匹配")
-			}
-			return nil
-		}
-	} else {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, err
-		}
-		verify, err = knownhosts.New(filepath.Join(home, ".ssh", "known_hosts"))
-		if err != nil {
-			return nil, fmt.Errorf("请在 SSH 凭证中填写主机指纹，或配置本机 known_hosts")
-		}
 	}
 	conn, err := dialStep(ctx, "tcp", address)
 	if err != nil {

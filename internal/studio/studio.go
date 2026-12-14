@@ -31,6 +31,7 @@ type Studio struct {
 	restarting          bool
 	wg                  sync.WaitGroup
 	agents              *agentConnections
+	sshSessions         map[string]*sshSession
 }
 
 func Open(root string, notify func()) (*Studio, error) {
@@ -67,6 +68,7 @@ func Open(root string, notify func()) (*Studio, error) {
 		jobs:                make(map[string]*job),
 		active:              make(map[string]bool),
 		toolInstalls:        make(map[string]context.CancelFunc),
+		sshSessions:         make(map[string]*sshSession),
 	}
 	s.agents = newAgentConnections(s)
 	if err := s.recoverArtifactTrash(); err != nil {
@@ -85,7 +87,7 @@ func Open(root string, notify func()) (*Studio, error) {
 	return s, nil
 }
 
-// Close 停止接收任务，取消所有构建与工具安装，并处理仍留在队列中的任务。
+// Close 停止接收任务，取消所有构建与工具安装，断开 SSH 连接，并处理仍留在队列中的任务。
 // 等待后台工作完成后关闭数据库，确保收尾过程仍能保存执行状态。
 func (s *Studio) Close() {
 	s.mu.Lock()
@@ -95,6 +97,9 @@ func (s *Studio) Close() {
 	}
 	for _, cancel := range s.toolInstalls {
 		cancel()
+	}
+	for _, session := range s.sshSessions {
+		session.cancel()
 	}
 	s.pump()
 	s.mu.Unlock()
@@ -108,12 +113,20 @@ func (s *Studio) Close() {
 func (s *Studio) Busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.jobs) > 0 || len(s.toolInstalls) > 0
+	return len(s.jobs) > 0 || len(s.toolInstalls) > 0 || len(s.sshSessions) > 0 || s.agents.shellBusy()
 }
 
 // RestartWhenIdle reserves the idle engine until the updater hands off to the new process.
 func (s *Studio) RestartWhenIdle(restart func() error) error {
 	s.mu.Lock()
+	if len(s.sshSessions) != 0 {
+		s.mu.Unlock()
+		return fmt.Errorf("请先断开 SSH 会话，再重启更新")
+	}
+	if s.agents.shellBusy() {
+		s.mu.Unlock()
+		return fmt.Errorf("请等待 Agent Shell 命令完成后再重启更新")
+	}
 	if s.closed || s.restarting || len(s.jobs) != 0 || len(s.toolInstalls) != 0 {
 		s.mu.Unlock()
 		return fmt.Errorf("请等待构建和工具安装完成后再重启更新")

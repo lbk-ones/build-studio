@@ -35,6 +35,10 @@ func (r *Runtime) capabilities() p.Capabilities {
 	result := p.Capabilities{Platform: r.platform(), Resources: r.resources(), Executors: []string{"process", "archive"},
 		Plugins: []p.ToolRef{}, MaxConcurrency: r.config.MaxConcurrency,
 		AuthorizedDirectories: slices.Sorted(maps.Keys(r.config.Directories)), Toolchains: []p.ToolRef{}, ToolPresets: true}
+	result.Shell = &p.ShellPolicy{Enabled: r.config.Shell.Enabled, AllowlistEnabled: &r.config.Shell.AllowlistEnabled}
+	if r.config.Shell.Enabled && r.config.Shell.AllowlistEnabled {
+		result.Shell.Commands = slices.Sorted(maps.Keys(r.config.Shell.Allowlist))
+	}
 	names := append(slices.Clone(defaultTools), r.config.SystemTools...)
 	slices.Sort(names)
 	for _, name := range slices.Compact(names) {

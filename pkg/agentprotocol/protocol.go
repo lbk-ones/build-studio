@@ -27,6 +27,9 @@ const (
 	Heartbeat          = "agent.heartbeat"
 	Ping               = "agent.ping"
 	Pong               = "agent.pong"
+	ShellRun           = "shell.run"
+	ShellCancel        = "shell.cancel"
+	ShellUpdate        = "shell.update"
 	Resume             = "agent.resume"
 	ResumeResult       = "agent.resume.result"
 	AgentError         = "agent.error"
@@ -202,14 +205,37 @@ type ToolRef struct {
 
 // Capabilities 描述 Agent 可用的执行器、工具和授权目录。
 type Capabilities struct {
-	Platform              Platform  `json:"platform"`
-	Resources             Resources `json:"resources"`
-	Toolchains            []ToolRef `json:"toolchains"`
-	ToolPresets           bool      `json:"toolPresets,omitempty"`
-	Executors             []string  `json:"executors"`
-	Plugins               []ToolRef `json:"plugins"`
-	AuthorizedDirectories []string  `json:"authorizedDirectories"`
-	MaxConcurrency        int       `json:"maxConcurrency"`
+	Shell                 *ShellPolicy `json:"shell,omitempty"`
+	Platform              Platform     `json:"platform"`
+	Resources             Resources    `json:"resources"`
+	Toolchains            []ToolRef    `json:"toolchains"`
+	ToolPresets           bool         `json:"toolPresets,omitempty"`
+	Executors             []string     `json:"executors"`
+	Plugins               []ToolRef    `json:"plugins"`
+	AuthorizedDirectories []string     `json:"authorizedDirectories"`
+	MaxConcurrency        int          `json:"maxConcurrency"`
+}
+
+// ShellPolicy 只公开命令别名，程序路径和参数由节点保管。
+type ShellPolicy struct {
+	Enabled bool `json:"enabled"`
+	// 未上报此字段的旧版 Agent 只支持白名单。只有明确的 false 才使用 SSH。
+	AllowlistEnabled *bool    `json:"allowlistEnabled,omitempty"`
+	Commands         []string `json:"commands"`
+}
+
+const ShellOutputLimit = 4 << 20
+
+type ShellRequest struct {
+	Name string `json:"name"`
+}
+
+// ShellEvent 的输出和终态按连接内顺序传递，不落入构建日志和重发队列。
+type ShellEvent struct {
+	State    string `json:"state"`
+	Data     string `json:"data,omitempty"`
+	ExitCode *int   `json:"exitCode,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 // Requirements 定义任务要求的系统、架构和最低可用资源，空值表示没有要求。

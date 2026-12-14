@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -55,7 +56,7 @@ func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
 				}
 				mu.Unlock()
 			}()
-			if err := r.session(ctx, owner, ws); err != nil && ctx.Err() == nil &&
+			if err := r.session(ctx, owner, ws, req.TLS != nil); err != nil && ctx.Err() == nil &&
 				websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 				log.Printf("Agent session %s: %v", owner.id, err)
 			}
@@ -95,7 +96,13 @@ func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
 	}()
 	var cleanup sync.WaitGroup
 	cleanup.Go(func() { r.maintainIncoming(ctx) })
-	err := server.Serve(listener)
+	var err error
+	if r.config.TLSCertFile != "" {
+		server.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13}
+		err = server.ServeTLS(listener, r.config.TLSCertFile, r.config.TLSKeyFile)
+	} else {
+		err = server.Serve(listener)
+	}
 	mu.Lock()
 	cancel()
 	mu.Unlock()

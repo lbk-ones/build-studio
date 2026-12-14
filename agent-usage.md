@@ -19,6 +19,9 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 ```json
 {
   "listen": "0.0.0.0:18765",
+  "tlsCertFile": "",
+  "tlsKeyFile": "",
+  "shell": { "enabled": false, "allowlistEnabled": false, "allowlist": {} },
   "agentId": "0123456789abcdef0123456789abcdef",
   "password": "从创建节点的 JSON 模板复制",
   "controllers": {},
@@ -38,9 +41,71 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 
 Agent 以启动它的账户权限执行构建。长期运行时为该账户单独配置数据目录、工具和工作区权限。工作区按任务分目录，源码和文件传输路径受工作区限制。命令与脚本本身拥有运行账户的系统权限。控制端已保存的业务凭据仍由本机组件读取，远程任务支持无需控制端凭据的构建。
 
+### 为节点生成证书
+
+若服务器已有覆盖访问域名或 IP 且受桌面系统信任的 HTTPS 证书，直接使用该证书即可。需要自签名证书时，按以下步骤配置。
+
+1. 打开「远程运维 → 远程 Agent → 生成证书」，也可以先点击节点卡片再生成，此时会预填节点地址。填写桌面端实际访问的域名、IP 或完整地址，点击「生成并保存」并选择本机目录。不要填写监听地址 `0.0.0.0`。
+2. 在新建的独立子目录中找到 `server.crt` 和 `server.key`，通过安全通道将两者传到 Agent 主机。限制私钥文件的访问权限，只让运行 Agent 的账户和必要的管理员读取。将服务器上的两个绝对路径分别填入 `agent.json` 的 `tlsCertFile` 和 `tlsKeyFile`，然后在空闲时重启 Agent。
+3. 在生成结果中点击「用于此节点」或「用于添加节点」，核对 HTTPS 地址和端口后保存，也可以在节点编辑表单中点击「选择证书」导入 `server.crt`。其他控制端只需分发公开证书，核对指纹并分别绑定。保存后可从节点详情中测试连接。
+
+生成的证书针对单个主机，有效期一年。绑定只影响当前节点，连接会校验主机名、有效期和证书本身。更新证书时请同步更换各控制端的绑定。改用系统信任的证书时，在编辑节点中选择「恢复系统信任」并保存。
+
+### Agent Shell
+
+「远程运维 → Agent Shell」根据服务器上 `agent.json` 的两个独立开关显示交互终端或白名单命令。总开关和白名单开关都默认关闭。
+
+| `shell.enabled` | `shell.allowlistEnabled` | 点击节点卡片后 |
+| --- | --- | --- |
+| `false` | 任意 | 不开放 Agent Shell |
+| `true` | `false` 或省略 | 选择该主机的 SSH 凭证登录。按 SSH 账户权限交互执行命令，无需配置白名单 |
+| `true` | `true` | 只能执行 `shell.allowlist` 中的命令，空名单拒绝全部命令 |
+
+**升级提示** 旧版 Agent 没有上报白名单开关时，桌面端会按白名单模式处理。升级 Agent 前，如需保留已有白名单行为，请在原 `shell` 对象中加上 `"allowlistEnabled": true`。新版 Agent 不会根据名单内容自动开启白名单。
+
+#### SSH 交互模式
+
+请在服务器开启 SSH 服务，并在「凭证管理」中为节点添加 SSH / SFTP 凭证。主机名或 IP 要和控制端登记的 Agent 地址相同，端口填写实际 SSH 端口。例如 Agent 地址为 `https://builder.example.com:18765`，SSH 地址可以是 `builder.example.com:22`。此模式由桌面端直接连接 SSH 服务，Agent 口令不能替代 SSH 凭证，SSH 登录信息也不会传给 Agent。
+
+将以下配置合并到原文件，修改证书路径并重启 Agent。控制端使用 HTTPS 地址登记节点。进入「Agent Shell」后点击对应的节点和凭证卡片即可连接。返回列表会保留会话。Agent 断开或切换到白名单模式时，本入口的 SSH 会话会断开。独立「SSH 终端」中的会话不受这两个开关控制。
+
+```json
+{
+  "tlsCertFile": "/etc/buildstudio/tls/server.crt",
+  "tlsKeyFile": "/etc/buildstudio/tls/server.key",
+  "shell": { "enabled": true, "allowlistEnabled": false }
+}
+```
+
+#### 白名单模式
+
+1. 在服务器上更新 Agent，把下面的字段合并到原有的 `agent.json`。保留原有身份、工作目录和其他配置。证书和私钥使用 PEM 格式，可按上面的步骤生成并绑定证书。
+2. 按服务器上的实际路径填写白名单。键是命令别名，值的第一项是程序绝对路径，其余项是各自独立的固定参数。Windows 可用 `"hostname": ["C:/Windows/System32/hostname.exe"]`。不要将口令写入别名或参数。
+3. 在空闲时重启 Agent。启用 TLS 后原端口只接受 HTTPS 和 WSS。所有控制端都要将节点地址改为 HTTPS，如 `https://builder.example.com:18765`。如果旧口令曾经通过明文网络传输，建议同时轮换口令。
+4. 在「Agent Shell」中点击可用节点的卡片，或从「远程 Agent」的节点详情直接进入。选择命令或输入别名，按 Enter 执行。Tab 补全唯一匹配项，上下方向键可查找本次页面内的历史命令。返回列表不会中止运行中的命令，重新打开该节点可继续查看输出。
+
+```json
+{
+  "tlsCertFile": "/etc/buildstudio/tls/server.crt",
+  "tlsKeyFile": "/etc/buildstudio/tls/server.key",
+  "shell": {
+    "enabled": true,
+    "allowlistEnabled": true,
+    "allowlist": {
+      "uptime": ["/usr/bin/uptime"],
+      "disk": ["/bin/df", "-h"]
+    }
+  }
+}
+```
+
+Agent 启用 Shell 时必须配置 TLS 证书对。连接使用 TLS 1.3 会话密钥对请求和实时输出进行对称加密。空白名单拒绝所有命令，最多配置 256 个别名。别名区分大小写，以英文字母或数字开头，可包含字母、数字、点、下划线、短横线，最长 80 个字符。桌面端只发送别名，节点按完整名称查表，不接受追加参数。多个控制端共用同一白名单。
+
+每次运行都使用独立临时目录，占用一个节点并发名额。命令按 Agent 账户权限运行，白名单只约束这个入口，不改变已有构建任务的权限。请用低权限专用账户，只配置可信且不需要交互的程序。Agent 会对口令及 `redactEnv` 中的值脱敏。命令最长运行 2 分钟，合并输出超过 4 MiB 会停止。界面保留最近一段文本，可复制本次完整接收的输出。停止命令、断开控制连接或退出程序会结束对应进程树，重连不重发。服务日志会记录控制端 ID、命令别名、执行 ID 和状态，不记录命令输出。
+
 ### 一个 Agent 配置多个控制端
 
-节点 ID 按控制端登记的 Agent 节点分配，在「设置 → 远程 Agent」可查看。编辑节点或重连会沿用原 ID。移除后可用原 ID 重新添加，继续关联原执行历史。
+节点 ID 按控制端登记的 Agent 节点分配，在「远程运维 → 远程 Agent」可查看。编辑节点或重连会沿用原 ID。移除后可用原 ID 重新添加，继续关联原执行历史。
 
 在每个控制端的「远程 Agent」点击「创建节点」，分别生成节点 ID 和连接口令。把各组 ID 和口令登记在 Agent 的 `controllers` 对象里。启动 Agent 后，在各控制端通过「添加节点」登记同一个 Agent 地址与各自的 ID 和口令。下例适用于新建 Agent，节点 ID 和口令使用各控制端实际生成的值。
 

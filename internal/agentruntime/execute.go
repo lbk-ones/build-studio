@@ -273,6 +273,8 @@ type taskOutput struct {
 	task         *taskJournal
 	step, stream string
 	buffer       []byte
+	// 临时命令复用跨分片脱敏和 UTF-8 拼接，输出仅发送到当前会话。
+	emit func(string) error
 }
 
 func (w *taskOutput) Write(data []byte) (int, error) {
@@ -323,7 +325,13 @@ func (w *taskOutput) flush(final bool) error {
 			cut++
 		}
 		line := strings.ToValidUTF8(w.r.redact(string(w.buffer[:cut])), "�")
-		if err := w.r.record(w.task, p.TaskLogBatch, p.Event{StepID: w.step, Stream: w.stream, Data: line}); err != nil {
+		var err error
+		if w.emit != nil {
+			err = w.emit(line)
+		} else {
+			err = w.r.record(w.task, p.TaskLogBatch, p.Event{StepID: w.step, Stream: w.stream, Data: line})
+		}
+		if err != nil {
 			return err
 		}
 		w.buffer = w.buffer[cut:]

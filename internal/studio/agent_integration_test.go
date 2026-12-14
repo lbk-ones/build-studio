@@ -515,6 +515,11 @@ func TestAgentConfigCreationAndRegistration(t *testing.T) {
 	if err := json.Unmarshal([]byte(template), &fields); err != nil || string(fields["workDir"]) != `""` {
 		t.Fatalf("expected an explicit empty workDir in generated configuration: %v", err)
 	}
+	var shell map[string]json.RawMessage
+	if err := json.Unmarshal(fields["shell"], &shell); err != nil || string(shell["enabled"]) != "false" ||
+		string(shell["allowlistEnabled"]) != "false" || string(shell["allowlist"]) != "{}" {
+		t.Fatal("expected explicit, independent Shell and allowlist switches, both off by default")
+	}
 	agent, err := agentruntime.Open(t.TempDir(), "config-test", config)
 	if err != nil {
 		t.Fatalf("Agent rejected the generated configuration: %v", err)

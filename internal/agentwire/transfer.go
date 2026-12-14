@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	p "build-studio/pkg/agentprotocol"
@@ -54,13 +57,45 @@ func ValidPassword(value string) bool {
 }
 
 func NewClient(endpoint, agentID, password string) *Client {
+	return NewClientWithCertificate(endpoint, agentID, password, nil)
+}
+
+// NewClientWithCertificate 为该节点的 WebSocket 以及 HTTP 传输创建独立的 TLS 配置。
+// 未指定证书时由系统验证。指定后仍验证主机名和有效期，并要求服务端出示这张证书。
+func NewClientWithCertificate(endpoint, agentID, password string, certificate *x509.Certificate) *Client {
+	var config *tls.Config
+	if certificate != nil {
+		roots := x509.NewCertPool()
+		roots.AddCert(certificate)
+		config = &tls.Config{
+			RootCAs: roots,
+			VerifyConnection: func(state tls.ConnectionState) error {
+				if len(state.PeerCertificates) == 0 || !state.PeerCertificates[0].Equal(certificate) {
+					return fmt.Errorf("Agent 服务器证书与节点绑定的证书不一致")
+				}
+				return nil
+			},
+		}
+	}
 	return &Client{endpoint: endpoint, agentID: agentID, password: password, http: &http.Client{
-		Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, IdleConnTimeout: time.Minute},
+		Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, IdleConnTimeout: time.Minute, TLSClientConfig: config},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+// Secure 使用规范化的地址，Dial 禁止跳转且始终验证服务器证书。
+func (c *Client) Secure() bool { return strings.HasPrefix(c.endpoint, "https://") }
+
+// Hostname 只取控制端登记的地址，不采用节点上报的主机名。
+func (c *Client) Hostname() string {
+	u, err := url.Parse(c.endpoint)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
 
 func (c *Client) Dial(ctx context.Context) (*websocket.Conn, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+p.WebSocketPath, nil)

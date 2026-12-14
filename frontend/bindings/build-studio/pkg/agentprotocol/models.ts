@@ -5,6 +5,7 @@
  * Capabilities 描述 Agent 可用的执行器、工具和授权目录。
  */
 export interface Capabilities {
+    "shell"?: ShellPolicy | null;
     "platform": Platform;
     "resources": Resources;
     "toolchains": ToolRef[] | null;
@@ -52,6 +53,29 @@ export interface Resources {
     "memoryTotal": number;
     "memoryAvailable": number;
     "diskAvailable": number;
+}
+
+/**
+ * ShellEvent 的输出和终态按连接内顺序传递，不落入构建日志和重发队列。
+ */
+export interface ShellEvent {
+    "state": string;
+    "data"?: string;
+    "exitCode"?: number | null;
+    "error"?: string;
+}
+
+/**
+ * ShellPolicy 只公开命令别名，程序路径和参数由节点保管。
+ */
+export interface ShellPolicy {
+    "enabled": boolean;
+
+    /**
+     * 未上报此字段的旧版 Agent 只支持白名单。只有明确的 false 才使用 SSH。
+     */
+    "allowlistEnabled"?: boolean | null;
+    "commands": string[] | null;
 }
 
 /**

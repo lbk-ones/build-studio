@@ -111,6 +111,8 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 		return fmt.Errorf("Agent 会话已替换")
 	}
 	switch msg.Type {
+	case p.ShellUpdate:
+		return g.shellUpdate(session, msg)
 	case p.Resume:
 		request, err := p.Decode[p.ResumeRequest](msg)
 		if err != nil {
@@ -142,6 +144,7 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 		g.studio.changed()
 	case p.Heartbeat, p.CapabilitiesReport, p.ToolReport:
 		session.last.Store(time.Now().Unix())
+		var policy *p.ShellPolicy
 		err := g.studio.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
 			node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
 			if err != nil || node.Management != agentEnabled {
@@ -152,6 +155,7 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 				node.Health, err = p.Decode[p.Health](msg)
 			} else {
 				node.Capabilities, err = p.Decode[p.Capabilities](msg)
+				policy = node.Capabilities.Shell
 				node.Health.Resources = node.Capabilities.Resources
 			}
 			if err != nil {
@@ -161,6 +165,11 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 		})
 		if err != nil {
 			return err
+		}
+		if msg.Type != p.Heartbeat {
+			g.mu.Lock()
+			session.setShellPolicy(ctx, policy)
+			g.mu.Unlock()
 		}
 		g.studio.changed()
 	case p.Pong:

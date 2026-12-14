@@ -1,17 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Events } from '@wailsio/runtime'
-import { Download, Plus, RefreshCw, Server } from 'lucide-vue-next'
+import { ArrowLeft, Download, FileKey2, Plus, RefreshCw, Server, Terminal } from 'lucide-vue-next'
+import AgentCards from '../components/AgentCards.vue'
+import AgentCertificateDialog from '../components/AgentCertificateDialog.vue'
 import AgentDownloadDialog from '../components/AgentDownloadDialog.vue'
 import Modal from '../components/Modal.vue'
 import Status from '../components/Status.vue'
-import { api, copyText, errorText, formatBytes, formatTime, useStudio, type AgentNode, type AgentOperation, type AgentToolPreset, type Execution } from '../studio'
+import { returnToPath } from '../router'
+import { api, copyText, errorText, formatBytes, formatTime, useStudio, type AgentCertificate, type AgentNode, type AgentOperation, type AgentToolPreset, type Execution } from '../studio'
 
 const store = useStudio()
-const nodes = ref<AgentNode[]>([])
+const router = useRouter()
+const route = useRoute()
+const nodes = shallowRef<AgentNode[]>([])
+const loading = ref(false)
+const loadError = ref('')
 const problem = ref('')
 const busy = ref(false)
-const selectedID = ref('')
+const selectedID = computed(() => typeof route.query.agent === 'string' ? route.query.agent : '')
 const selected = computed(() => nodes.value.find(node => node.id === selectedID.value))
 const operations = ref<AgentOperation[]>([])
 const executions = ref<Execution[]>([])
@@ -24,6 +32,8 @@ const clearingHistory = ref<AgentNode>()
 const createdConfig = ref('')
 const downloadOpen = ref(false)
 const editingOpen = ref(false)
+const certificateOpen = ref(false)
+const certificate = shallowRef<AgentCertificate>()
 const editing = ref({ id: '', agentId: '', name: '', tags: '', max: 1, enabled: true, address: '', password: '' })
 const removing = ref<AgentNode>()
 const removingTool = ref<{ agentID: string; name: string; version: string }>()
@@ -65,13 +75,30 @@ const displayedOperations = computed(() => operations.value.map(row => {
 let refreshTimer: ReturnType<typeof setTimeout>
 let unsubscribe: (() => void) | undefined
 let historyRequest = 0
+let nodeRequest = 0
+
+function openNode(id: string) {
+  const target = { path: '/agents', query: { agent: id } }
+  if (selectedID.value) void router.replace(target)
+  else void router.push(target)
+}
 
 async function refresh() {
+  const request = ++nodeRequest
+  loading.value = true
   try {
-    nodes.value = await api.Agents() ?? []
-    if (!selected.value) selectedID.value = nodes.value[0]?.id ?? ''
-    await loadOperations()
-  } catch (reason) { problem.value = errorText(reason) }
+    const items = await api.Agents() ?? []
+    if (request !== nodeRequest) return
+    loadError.value = ''
+    const previous = selected.value?.id
+    nodes.value = items
+    if (selectedID.value && !selected.value) void router.replace('/agents')
+    if (previous && previous === selected.value?.id) await loadOperations()
+  } catch (reason) {
+    if (request === nodeRequest) loadError.value = errorText(reason)
+  } finally {
+    if (request === nodeRequest) loading.value = false
+  }
 }
 
 async function loadOperations() {
@@ -93,12 +120,12 @@ async function loadOperations() {
   }
 }
 
-watch(selectedID, () => {
+watch(() => selected.value?.id, id => {
   operations.value = []
   executions.value = []
   operationPage.value = executionPage.value = 1
   operationTotal.value = executionTotal.value = 0
-  void loadOperations()
+  if (id) void loadOperations()
 })
 onMounted(() => {
   void refresh()
@@ -108,6 +135,8 @@ onMounted(() => {
   })
 })
 onUnmounted(() => {
+  ++nodeRequest
+  ++historyRequest
   unsubscribe?.()
   clearTimeout(refreshTimer)
 })
@@ -126,6 +155,7 @@ async function perform(action: () => Promise<unknown>, notice?: string) {
 
 function edit(node?: AgentNode) {
   problem.value = ''
+  certificate.value = node?.tlsCertificate ?? undefined
   editing.value = { id: node?.id ?? '', agentId: node?.id ?? '', name: node?.name ?? '', tags: node?.tags?.join(', ') ?? '',
     max: node?.maxConcurrency ?? 1, enabled: node?.management !== 'DISABLED', address: node?.address ?? '', password: '' }
   editingOpen.value = true
@@ -133,7 +163,31 @@ function edit(node?: AgentNode) {
 
 function closeEdit() {
   editing.value.password = ''
+  certificate.value = undefined
   editingOpen.value = false
+}
+
+function useCertificate(value: AgentCertificate, address = '') {
+  certificateOpen.value = false
+  if (!editingOpen.value) edit(selected.value)
+  const form = editing.value
+  // 绑定证书只升级协议，不能用证书中的主机覆盖已保存口令的连接目标。
+  if (form.address.trim()) {
+    const original = form.address.trim()
+    form.address = /^https?:\/\//i.test(original) ? original.replace(/^http:/i, 'https:') : address || original
+  } else form.address = address
+  problem.value = ''
+  certificate.value = value
+}
+
+async function pickCertificate() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    const value = await api.PickAgentCertificate()
+    if (value) useCertificate(value)
+  } catch (reason) { problem.value = errorText(reason) }
+  finally { busy.value = false }
 }
 
 function createNode() {
@@ -157,9 +211,10 @@ function save() {
   void perform(async () => {
     const saveNode = node.id ? api.SaveAgent : api.AddAgent
     const saved = await saveNode({ id: node.id || node.agentId, name: node.name, tags: [...new Set(node.tags.split(/[,，\s]+/).filter(Boolean))],
-      maxConcurrency: node.max, enabled: node.enabled, address: node.address, password: node.password })
-    selectedID.value = saved.id
+      maxConcurrency: node.max, enabled: node.enabled, address: node.address, password: node.password,
+      tlsCertificate: certificate.value?.pem ?? '' })
     closeEdit()
+    openNode(saved.id)
   }, node.id ? '节点已保存' : '节点已添加')
 }
 
@@ -240,38 +295,50 @@ function clearOperations() {
 <template>
   <section class="page agent-page">
     <header class="page-heading">
-      <div><h1>远程 Agent</h1><p>创建节点生成配置，添加节点登记已配置的 Agent。</p></div>
+      <div><h1>远程 Agent</h1><p v-if="!selected">管理构建节点，查看资源和工具链。</p></div>
       <div class="row-actions">
-        <el-button :disabled="busy" @click="refresh"><RefreshCw :size="15" />刷新</el-button>
+        <el-button v-if="selected" class="icon-button" title="刷新" aria-label="刷新" :loading="loading" :disabled="busy" @click="refresh"><RefreshCw v-if="!loading" :size="15" /></el-button>
         <el-button @click="downloadOpen = true"><Download :size="15" />下载 Agent</el-button>
-        <el-button :disabled="busy" @click="createNode">创建节点</el-button>
-        <el-button type="primary" :disabled="busy" @click="edit()"><Plus :size="16" />添加节点</el-button>
+        <el-button :disabled="busy" @click="certificateOpen = true"><FileKey2 :size="15" />生成证书</el-button>
+        <el-button v-if="selected" :disabled="busy" @click="returnToPath(router, '/agents')"><ArrowLeft :size="15" />返回列表</el-button>
+        <template v-else>
+          <el-button :disabled="busy" @click="createNode">创建节点</el-button>
+          <el-button type="primary" :disabled="busy" @click="edit()"><Plus :size="16" />添加节点</el-button>
+        </template>
       </div>
     </header>
     <div v-if="problem && !editingOpen && !createdConfig && !installing && !removing && !removingTool && !clearingHistory" class="inline-error" role="alert">{{ problem }}</div>
-    <div class="agent-grid">
-      <section class="agent-panel" aria-label="Agent 节点">
-        <div v-if="!nodes.length" class="empty-state compact">还没有远程节点</div>
-        <button v-for="node in nodes" :key="node.id" type="button" class="agent-node" :class="{ active: node.id === selectedID }" @click="selectedID = node.id">
+    <div v-if="loadError" class="inline-error" role="alert">{{ loadError }}</div>
+    <AgentCards :hidden="!!selected" :nodes="nodes" :loading="loading" :failed="!!loadError" :disabled="busy" @open="openNode" @refresh="refresh">
+      <template #empty>
+        <p>创建节点可生成 agent.json 配置。已有运行中的 Agent 时，可直接添加节点。</p>
+        <el-button type="primary" :disabled="busy" @click="edit()"><Plus :size="15" />添加节点</el-button>
+      </template>
+    </AgentCards>
+    <div v-if="selected" class="agent-grid">
+      <section class="agent-panel agent-sidebar" aria-label="Agent 节点">
+        <button v-for="node in nodes" :key="node.id" type="button" class="agent-node" :class="{ active: node.id === selectedID }" @click="openNode(node.id)">
           <Server :size="17" />
-          <span><strong>{{ node.name }}</strong><small>{{ node.capabilities.platform.os || '待上报' }} {{ node.capabilities.platform.arch }}</small></span>
+          <span><strong class="truncate" :title="node.name">{{ node.name }}</strong><small>{{ node.capabilities.platform.os || '待上报' }} {{ node.capabilities.platform.arch }}</small></span>
           <el-tag size="small" :type="node.connection === 'ONLINE' ? 'success' : 'info'">{{ node.connection === 'ONLINE' ? '在线' : '离线' }}</el-tag>
         </button>
       </section>
-      <div v-if="selected" class="agent-details">
+      <div class="agent-details">
         <section class="agent-panel">
           <header class="agent-heading">
             <div><h2>{{ selected.name }}</h2><small>最近心跳 {{ formatTime(selected.lastSeen) }}</small></div>
             <el-tag>{{ selected.management === 'ENABLED' && !selected.address ? '待配置' : management[selected.management] }}</el-tag>
           </header>
           <div class="row-actions agent-actions">
+            <RouterLink class="button" :to="{ path: '/agent-shell', query: { agent: selectedID } }"><Terminal :size="15" />Agent Shell</RouterLink>
             <el-button :disabled="busy" @click="edit(selected)">编辑</el-button>
             <el-button :disabled="busy || selected.management !== 'ENABLED' || !selected.address" @click="perform(() => api.TestAgent(selectedID), '节点连接正常')">测试连接</el-button>
             <el-button type="danger" plain :disabled="busy" @click="removing = selected">移除</el-button>
           </div>
           <div v-if="selected.connectionError" class="inline-error" role="alert">{{ selected.connectionError }}</div>
           <dl class="agent-metrics">
-            <div><dt>Agent 地址</dt><dd>{{ selected.address || "待配置" }}</dd></div>
+            <div class="node-address"><dt>Agent 地址</dt><dd>{{ selected.address || "待配置" }}</dd></div>
+            <div v-if="selected.tlsCertificate"><dt>绑定证书有效期至</dt><dd :title="selected.tlsCertificate.fingerprint">{{ new Date(selected.tlsCertificate.expiresAt).toLocaleDateString('zh-CN') }}</dd></div>
             <div><dt>节点 ID</dt><dd><el-button link @click="copyText(selectedID)">复制节点 ID</el-button></dd></div>
             <div><dt>任务</dt><dd>{{ selected.health.runningTasks }} / {{ selected.health.maxConcurrency || selected.maxConcurrency }}</dd></div>
             <div><dt>CPU</dt><dd>{{ selected.health.resources.cpuCount || '—' }} 核 · {{ selected.health.resources.cpuUsage.toFixed(1) }}%</dd></div>
@@ -350,7 +417,23 @@ function clearOperations() {
       <el-form label-position="top" class="form-stack" :disabled="busy" @submit.prevent="save">
         <p v-if="!editing.id" class="muted">登记已经配置好的 Agent。填写可访问的地址，用配置中的节点 ID 和口令进行 Basic 认证。</p>
         <el-form-item label="节点名称"><el-input v-model="editing.name" /></el-form-item>
-        <el-form-item label="Agent 地址"><el-input v-model="editing.address" placeholder="http://192.168.1.10:18765" /></el-form-item>
+        <el-form-item label="Agent 地址"><el-input v-model="editing.address" placeholder="https://agent.example.com:18765" />
+          <small>Agent Shell 需要 HTTPS。普通 HTTP 会以明文传输连接口令。</small>
+        </el-form-item>
+        <el-form-item label="HTTPS 服务器证书">
+          <div class="certificate-field">
+            <div v-if="certificate" class="certificate-info">
+              <strong>{{ certificate.host }}</strong> · 有效期至 {{ new Date(certificate.expiresAt).toLocaleDateString('zh-CN') }}
+              <code>{{ certificate.fingerprint }}</code>
+            </div>
+            <small v-else>默认使用系统信任。自签名证书请选择服务器的公开证书 server.crt。</small>
+            <div class="row-actions">
+              <el-button size="small" @click="pickCertificate">{{ certificate ? '更换证书' : '选择证书' }}</el-button>
+              <el-button size="small" @click="certificateOpen = true"><FileKey2 :size="14" />生成证书</el-button>
+              <el-button v-if="certificate" link type="primary" @click="certificate = undefined">恢复系统信任</el-button>
+            </div>
+          </div>
+        </el-form-item>
         <el-form-item label="节点 ID（agentId）">
           <el-input v-model="editing.agentId" :readonly="!!editing.id" placeholder="输入 Agent 配置中的节点 ID" />
           <small v-if="editing.id">节点 ID 固定，用于 Basic 认证和任务归属。</small>
@@ -365,30 +448,39 @@ function clearOperations() {
         <div class="dialog-actions"><el-button @click="closeEdit">取消</el-button><el-button native-type="submit" type="primary" :loading="busy">保存</el-button></div>
       </el-form>
     </Modal>
-    <Modal v-if="createdConfig" title="创建节点 · Agent 配置模板" @close="createdConfig = ''; problem = ''">
+    <AgentCertificateDialog v-if="certificateOpen" :address="editingOpen ? editing.address : selected?.address ?? ''"
+      :for-node="editingOpen || !!selected" @close="certificateOpen = false" @apply="useCertificate" />
+    <Modal v-if="createdConfig" title="创建节点" width="min(760px, calc(100vw - 40px))" @close="createdConfig = ''; problem = ''">
       <div class="form-stack">
-        <p>将 JSON 保存到 Agent 机器上的 <code>agent.json</code>。启动 Agent 后，在桌面端通过「添加节点」登记地址、节点 ID 和口令。</p>
-        <el-input :model-value="createdConfig" type="textarea" :autosize="{ minRows: 8, maxRows: 12 }" readonly aria-label="Agent JSON 配置模板" />
+        <p>在服务器上将模板保存为 <code>agent.json</code>。启动 Agent 后，在「添加节点」中填写地址、节点 ID 和口令。</p>
+        <el-input class="agent-config-json" :model-value="createdConfig" type="textarea" :autosize="{ minRows: 8, maxRows: 12 }" readonly aria-label="Agent JSON 配置模板" />
         <dl class="agent-config-fields" aria-label="Agent 配置参数说明">
           <dt><code>listen</code></dt>
-          <dd>Agent 的监听地址和端口。默认 <code>0.0.0.0:18765</code>，监听所有 IPv4 网卡。桌面端连接时填写服务器的实际 IP 和端口。</dd>
-          <dt><code>agentId</code></dt>
-          <dd>与顶层口令配对的节点 ID。桌面端登记时填写相同值，更新已有节点时保留原 ID。</dd>
-          <dt><code>password</code></dt>
-          <dd>与顶层节点 ID 配对的连接口令。模板随机生成，桌面端登记时填写同一个口令。</dd>
-          <dt><code>controllers</code></dt>
-          <dd>额外控制端的凭据。键是各控制端生成的节点 ID，值是对应的连接口令。每组 ID 和口令都必须唯一。只有一个控制端时可保留 <code>{}</code>。</dd>
+          <dd>Agent 的监听地址。添加节点时填 Agent 的实际 IP 和端口。</dd>
+          <dt><code>agentId</code> / <code>password</code></dt>
+          <dd>节点 ID 和连接口令，添加节点时原样填写。</dd>
           <dt><code>workDir</code></dt>
-          <dd>任务工作区的根目录。有自定义目录时填写 Agent 机器上的绝对路径，留空时使用数据目录下的 <code>workspaces</code>。</dd>
+          <dd>任务工作目录，留空使用数据目录下的 <code>workspaces</code>。</dd>
           <dt><code>maxConcurrency</code></dt>
-          <dd>Agent 同时运行的构建总数，所有控制端共享。可设为 1 至 64，模板默认 10。桌面端可为本控制端另设上限。</dd>
+          <dd>所有控制端共用的构建并发上限，模板值为 10。</dd>
           <dt><code>authorizedDirectories</code></dt>
-          <dd>允许复制到任务工作区的目录。键是目录别名，值是 Agent 机器上的绝对路径。没有授权目录时保留 <code>{}</code>。</dd>
+          <dd>允许任务复制的目录，键为别名，值为 Agent 上的绝对路径。</dd>
           <dt><code>redactEnv</code></dt>
-          <dd>需要在日志中脱敏的环境变量名，例如 <code>["DEPLOY_TOKEN"]</code>。Agent 会遮盖日志中出现的对应变量值。</dd>
+          <dd>需要在日志中隐藏其值的环境变量名。</dd>
           <dt><code>systemTools</code></dt>
-          <dd>额外从 Agent 的 <code>PATH</code> 探测的命令名，例如 <code>["terraform"]</code>。保留 <code>[]</code> 时只探测内置命令。</dd>
+          <dd>要从 Agent 的 <code>PATH</code> 额外检测的命令名。</dd>
+          <dt><code>tlsCertFile</code> / <code>tlsKeyFile</code></dt>
+          <dd>可从「生成证书」获得这两个文件，传到服务器后填入各自的绝对路径以启用 HTTPS。</dd>
+          <dt><code>shell.enabled</code></dt>
+          <dd>Agent Shell 总开关，默认关闭。启用时需配置 HTTPS。</dd>
+          <dt><code>shell.allowlistEnabled</code></dt>
+          <dd>默认关闭，使用同一主机的 SSH 凭证登录。开启后只运行 <code>shell.allowlist</code> 中的命令，空名单禁止执行。</dd>
         </dl>
+        <p class="agent-controllers-hint">
+          <strong><code>controllers</code>（额外控制端）</strong><br />
+          控制端就是连接 Agent 的 Build Studio 桌面端。只有一个桌面端时保留 <code>{}</code>。
+          多个桌面端共用时，把其他桌面端生成的凭据填在这里，键填 <code>agentId</code>，值填 <code>password</code>。ID 和口令各自都不能重复。
+        </p>
         <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
       </div>
       <template #footer><div class="row-actions dialog-footer-actions"><el-button type="primary" @click="copyAgentConfig">复制 JSON 模板</el-button></div></template>
@@ -462,22 +554,33 @@ function clearOperations() {
 </template>
 
 <style scoped>
-.agent-config-fields { display: grid; grid-template-columns: minmax(0, 155px) minmax(0, 1fr); gap: 10px 12px; margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.agent-page { gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.page-heading .row-actions { flex-wrap: wrap; justify-content: flex-end; }
+.page-heading h1 { white-space: nowrap; }
+.certificate-field { display: grid; width: 100%; gap: 9px; line-height: 1.55; }
+.certificate-info { border-radius: 8px; background: var(--canvas); padding: 10px 12px; font-size: 12px; overflow-wrap: anywhere; }
+.certificate-info code { display: block; font-size: 11px; }
+.agent-config-json :deep(textarea) { font: 13px/1.6 'Cascadia Mono', Consolas, monospace; }
+.agent-config-fields { display: grid; grid-template-columns: min(32%, 200px) minmax(0, 1fr); gap: 10px 16px; margin: 0; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .agent-config-fields dt { font-weight: 600; }
 .agent-config-fields dd { margin: 0; color: var(--ep-text-color-secondary); }
+.agent-controllers-hint { margin: 0; padding-top: 10px; border-top: 1px solid var(--ep-border-color); font-size: 13px; line-height: 1.5; }
 .agent-grid { display: grid; grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); gap: 16px; align-items: start; }
-.agent-panel { border: 1px solid var(--ep-border-color); border-radius: 12px; background: var(--ep-bg-color); padding: 16px; }
-.agent-details { display: grid; gap: 16px; }
+.agent-panel { min-width: 0; border: 1px solid var(--ep-border-color); border-radius: 12px; background: var(--ep-bg-color); padding: 16px; }
+.agent-details { display: grid; gap: 16px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.agent-sidebar { padding: 7px; max-height: calc(100vh - 185px); overflow-y: auto; position: sticky; top: 14px; }
 .agent-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.agent-heading h2 { margin: 0; font-size: 17px; }
+.agent-heading h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
 .agent-node { appearance: none; width: 100%; border: 0; background: transparent; color: inherit; padding: 10px 8px; border-radius: 8px; display: flex; gap: 8px; align-items: center; cursor: pointer; text-align: left; }
 .agent-node.active { background: var(--ep-color-primary-light-9); }
 .agent-node span:nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.agent-node small { display: block; margin-top: 4px; }
+.agent-node strong { display: block; font-size: 13px; }
+.agent-node small { display: block; margin-top: 4px; font-size: 11px; }
 .agent-actions, .agent-tools { margin: 12px 0; flex-wrap: wrap; }
 .agent-pagination { justify-content: flex-end; margin-top: 12px; }
 .agent-operation-progress { display: grid; gap: 3px; }
 .agent-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 12px 16px; overflow-wrap: anywhere; }
+.node-address { grid-column: span 2; }
 .agent-metrics dt, small { color: var(--ep-text-color-secondary); }
 .agent-metrics dd { margin: 5px 0 0; }
 .install-mode-hint { display: block; width: 100%; }

@@ -10,6 +10,8 @@ const Library = () => import('./views/Library.vue')
 const Toolchain = () => import('./views/Toolchain.vue')
 const Credentials = () => import('./views/Credentials.vue')
 const Agents = () => import('./views/Agents.vue')
+const AgentShell = () => import('./views/AgentShell.vue')
+const SshShell = () => import('./views/SshShell.vue')
 
 export function returnToPath(router: Router, path: string) {
   const previous = router.options.history.state.back
@@ -30,6 +32,8 @@ export default createRouter({
     { path: '/components', component: Library, props: { section: 'components' }, meta: { title: '组件库' } },
     { path: '/tools', component: Toolchain, meta: { title: '工具链' } },
     { path: '/agents', component: Agents, meta: { title: '远程 Agent' } },
+    { path: '/agent-shell', component: AgentShell, meta: { title: 'Agent Shell' } },
+    { path: '/ssh-shell', component: SshShell, meta: { title: 'SSH 终端' } },
     { path: '/credentials', component: Credentials, meta: { title: '凭证管理' } },
     { path: '/executions/:id?', component: Executions, meta: { title: '执行中心' } },
     { path: '/artifacts', component: Artifacts, meta: { title: '制品管理' } },

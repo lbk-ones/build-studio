@@ -21,6 +21,9 @@ import (
 type Config struct {
 	SuperviseProcesses bool              `json:"-"`
 	Listen             string            `json:"listen"`
+	TLSCertFile        string            `json:"tlsCertFile"`
+	TLSKeyFile         string            `json:"tlsKeyFile"`
+	Shell              ShellConfig       `json:"shell"`
 	AgentID            string            `json:"agentId"`
 	Password           string            `json:"password"`
 	Controllers        map[string]string `json:"controllers"`
@@ -55,6 +58,9 @@ func Open(root, version string, config Config) (*Runtime, error) {
 	}
 	if _, _, err := net.SplitHostPort(config.Listen); err != nil {
 		return nil, fmt.Errorf("listen must be a host:port address")
+	}
+	if err := config.validateShell(); err != nil {
+		return nil, err
 	}
 	passwords, err := controllerPasswords(config)
 	if err != nil {
@@ -119,7 +125,7 @@ func (r *Runtime) platform() p.Platform {
 	return p.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host}
 }
 
-func (r *Runtime) session(parent context.Context, owner *controller, ws *websocket.Conn) error {
+func (r *Runtime) session(parent context.Context, owner *controller, ws *websocket.Conn, secure bool) error {
 	connect, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	hello := p.Handshake{AgentID: owner.id, AgentVersion: r.version, Platform: r.platform(),
@@ -176,6 +182,8 @@ func (r *Runtime) session(parent context.Context, owner *controller, ws *websock
 			return err
 		}
 		switch msg.Type {
+		case p.ShellRun, p.ShellCancel:
+			err = r.shellCommand(ctx, owner, ws, msg, secure, capacity)
 		case p.Ping:
 			err = agentwire.Send(ctx, ws, p.Pong, msg.CorrelationID, struct{}{})
 		case p.EventAck:

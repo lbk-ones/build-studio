@@ -14,6 +14,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as studio$0 from "../studio/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as agentprotocol$0 from "../../pkg/agentprotocol/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -43,6 +46,14 @@ export function AgentExecutions(id: string, page: number): $CancellablePromise<s
 
 export function AgentOperations(id: string, page: number): $CancellablePromise<studio$0.AgentOperationPage> {
     return $Call.ByID(3159402983, id, page);
+}
+
+export function AgentSSHCredentials(id: string): $CancellablePromise<studio$0.Credential[] | null> {
+    return $Call.ByID(3936344877, id);
+}
+
+export function AgentSSHOpen(id: string, credentialID: string, revision: string, fingerprint: string, cols: number, rows: number, filesOnly: boolean): $CancellablePromise<studio$0.SSHConnection> {
+    return $Call.ByID(4141310805, id, credentialID, revision, fingerprint, cols, rows, filesOnly);
 }
 
 export function AgentToolPresets(id: string): $CancellablePromise<studio$0.AgentToolPreset[] | null> {
@@ -232,6 +243,13 @@ export function ExportLog(id: string): $CancellablePromise<void> {
 }
 
 /**
+ * GenerateAgentCertificate 在用户选择的目录下生成独立的 Agent 证书目录。
+ */
+export function GenerateAgentCertificate(host: string): $CancellablePromise<studio$0.AgentCertificate | null> {
+    return $Call.ByID(3741061479, host);
+}
+
+/**
  * GlobalVariables 返回工作区的默认变量、自定义变量及其原始值。
  */
 export function GlobalVariables(): $CancellablePromise<studio$0.GlobalVariable[] | null> {
@@ -310,6 +328,13 @@ export function Overview(): $CancellablePromise<studio$0.Overview> {
 }
 
 /**
+ * PickAgentCertificate 只导入服务器的公钥证书。
+ */
+export function PickAgentCertificate(): $CancellablePromise<studio$0.AgentCertificate | null> {
+    return $Call.ByID(2067623769);
+}
+
+/**
  * PickFolder 在主窗口上打开原生目录选择框，供导入本地项目时选择一个目录。
  * 返回选择的路径或对话框错误，后续由 Import 校验目录并登记项目。
  */
@@ -365,6 +390,10 @@ export function Quit(action: string): $CancellablePromise<void> {
     return $Call.ByID(3076610595, action);
 }
 
+export function ReadAgentShell(id: string, runID: string): $CancellablePromise<agentprotocol$0.ShellEvent> {
+    return $Call.ByID(978826309, id, runID);
+}
+
 /**
  * ReadLog 从指定字节偏移读取一页执行日志。前端可使用返回的 Offset 继续读取新增内容。
  */
@@ -382,6 +411,57 @@ export function RestartForUpdate(): $CancellablePromise<void> {
 
 export function RestorePipelineVersion(pipelineID: string, version: number, currentVersion: number): $CancellablePromise<studio$0.Pipeline> {
     return $Call.ByID(575121476, pipelineID, version, currentVersion);
+}
+
+export function SSHCancelTransfer(id: string): $CancellablePromise<void> {
+    return $Call.ByID(158439959, id);
+}
+
+export function SSHClose(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1844164314, id);
+}
+
+export function SSHDownload(id: string, remote: string): $CancellablePromise<boolean> {
+    return $Call.ByID(2217045206, id, remote);
+}
+
+export function SSHList(id: string, directory: string): $CancellablePromise<studio$0.SSHDirectory> {
+    return $Call.ByID(1351791674, id, directory);
+}
+
+export function SSHMkdir(id: string, path: string): $CancellablePromise<void> {
+    return $Call.ByID(3422359341, id, path);
+}
+
+export function SSHOpen(credentialID: string, revision: string, confirmedFingerprint: string, cols: number, rows: number, filesOnly: boolean): $CancellablePromise<studio$0.SSHConnection> {
+    return $Call.ByID(867715822, credentialID, revision, confirmedFingerprint, cols, rows, filesOnly);
+}
+
+export function SSHRead(id: string): $CancellablePromise<studio$0.SSHOutput> {
+    return $Call.ByID(930234982, id);
+}
+
+export function SSHRemove(id: string, path: string): $CancellablePromise<void> {
+    return $Call.ByID(3036853962, id, path);
+}
+
+export function SSHRename(id: string, path: string, newPath: string): $CancellablePromise<void> {
+    return $Call.ByID(519982120, id, path, newPath);
+}
+
+export function SSHResize(id: string, cols: number, rows: number): $CancellablePromise<void> {
+    return $Call.ByID(4129166690, id, cols, rows);
+}
+
+/**
+ * 只有原生文件对话框能指定本机读写路径，前端仅传递会话标识和远程路径。
+ */
+export function SSHUpload(id: string, directory: string): $CancellablePromise<boolean> {
+    return $Call.ByID(823398915, id, directory);
+}
+
+export function SSHWrite(id: string, data: string): $CancellablePromise<void> {
+    return $Call.ByID(1149996201, id, data);
 }
 
 export function SaveAgent(request: studio$0.AgentNodeRequest): $CancellablePromise<studio$0.AgentNode> {
@@ -473,6 +553,14 @@ export function SetToolVersion(name: string, version: string): $CancellablePromi
  */
 export function Start(r: studio$0.RunRequest): $CancellablePromise<studio$0.Execution> {
     return $Call.ByID(1541965960, r);
+}
+
+export function StartAgentShell(id: string, name: string): $CancellablePromise<string> {
+    return $Call.ByID(1251434069, id, name);
+}
+
+export function StopAgentShell(id: string, runID: string): $CancellablePromise<void> {
+    return $Call.ByID(980505089, id, runID);
 }
 
 export function TestAgent(id: string): $CancellablePromise<void> {

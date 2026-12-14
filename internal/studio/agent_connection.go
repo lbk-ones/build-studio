@@ -22,21 +22,23 @@ import (
 )
 
 type AgentNode struct {
-	ID              string         `json:"id"`
-	Name            string         `json:"name"`
-	Tags            []string       `json:"tags"`
-	MaxConcurrency  int            `json:"maxConcurrency"`
-	Management      string         `json:"management"`
-	Connection      string         `json:"connection"`
-	Address         string         `json:"address"`
-	ConnectionError string         `json:"connectionError,omitempty"`
-	Version         string         `json:"version"`
-	LastSeen        string         `json:"lastSeen"`
-	Capabilities    p.Capabilities `json:"capabilities"`
-	Health          p.Health       `json:"health"`
+	TLSCertificate  *AgentCertificate `json:"tlsCertificate,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	Tags            []string          `json:"tags"`
+	MaxConcurrency  int               `json:"maxConcurrency"`
+	Management      string            `json:"management"`
+	Connection      string            `json:"connection"`
+	Address         string            `json:"address"`
+	ConnectionError string            `json:"connectionError,omitempty"`
+	Version         string            `json:"version"`
+	LastSeen        string            `json:"lastSeen"`
+	Capabilities    p.Capabilities    `json:"capabilities"`
+	Health          p.Health          `json:"health"`
 }
 
 type AgentNodeRequest struct {
+	TLSCertificate *string  `json:"tlsCertificate,omitempty"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Tags           []string `json:"tags"`
@@ -60,6 +62,9 @@ type agentSession struct {
 	cancel       context.CancelFunc
 	ready        bool
 	probes       map[string]chan struct{}
+	shellPolicy  *p.ShellPolicy
+	sshScope     *agentSSHScope
+	shell        *agentShellRun
 	jobs         sync.WaitGroup
 	workMu       sync.Mutex
 	stageCommand string
@@ -140,6 +145,7 @@ func (s *Studio) GenerateAgentPassword() string {
 func (s *Studio) CreateAgentConfig() (string, error) {
 	config := agentruntime.Config{
 		Listen:         "0.0.0.0:18765",
+		Shell:          agentruntime.ShellConfig{Allowlist: map[string][]string{}},
 		AgentID:        p.ID(),
 		Password:       s.GenerateAgentPassword(),
 		Controllers:    map[string]string{},
@@ -219,6 +225,20 @@ func (s *Studio) saveAgent(request AgentNodeRequest, adding bool) (AgentNode, er
 				return fmt.Errorf("请填写 Agent 连接口令")
 			}
 		}
+		// 省略时保留原绑定。明确传空字符串时恢复系统信任，重新登记已移除的节点不沿用旧证书。
+		if adding || request.TLSCertificate != nil {
+			current.TLSCertificate = nil
+		}
+		if request.TLSCertificate != nil && *request.TLSCertificate != "" {
+			current.TLSCertificate = &AgentCertificate{PEM: *request.TLSCertificate}
+		}
+		certificate, err := current.TLSCertificate.forEndpoint(address)
+		if err != nil {
+			return err
+		}
+		if certificate != nil {
+			current.TLSCertificate = agentCertificateInfo(certificate)
+		}
 		current.Name, current.Tags, current.MaxConcurrency, current.Address = name, request.Tags, capacity, address
 		current.Management = agentPending
 		if !request.Enabled {
@@ -268,6 +288,7 @@ func (s *Studio) DeleteAgent(agentID string) error {
 			return fmt.Errorf("节点仍有未结束的任务")
 		}
 		node.Management = agentRevoked
+		node.TLSCertificate = nil
 		if _, err := tx.Model("agent_connection").Where("agent_id", agentID).Delete(); err != nil {
 			return err
 		}
@@ -321,6 +342,11 @@ func (g *agentConnections) reportConnection(nodeID string, link *agentLink, prob
 }
 
 func (g *agentConnections) connect(ctx context.Context, node AgentNode, link *agentLink) {
+	certificate, err := node.TLSCertificate.forEndpoint(node.Address)
+	if err != nil {
+		g.reportConnection(node.ID, link, err.Error())
+		return
+	}
 	row, err := g.studio.db.Model("agent_connection").Where("agent_id", node.ID).One()
 	if err != nil || row.IsEmpty() {
 		g.reportConnection(node.ID, link, "请设置 Agent 连接口令")
@@ -336,7 +362,7 @@ func (g *agentConnections) connect(ctx context.Context, node AgentNode, link *ag
 		g.reportConnection(node.ID, link, "无法读取 Agent 口令，请重新设置")
 		return
 	}
-	client := agentwire.NewClient(node.Address, node.ID, string(secret))
+	client := agentwire.NewClientWithCertificate(node.Address, node.ID, string(secret), certificate)
 	clear(secret)
 	defer client.Close()
 	delay := time.Second
@@ -404,6 +430,9 @@ func (g *agentConnections) session(parent context.Context, agentID string, link 
 		g.mu.Lock()
 		if g.sessions[agentID] == session {
 			delete(g.sessions, agentID)
+		}
+		if session.shell != nil {
+			session.shell.signal()
 		}
 		g.mu.Unlock()
 		g.studio.changed()

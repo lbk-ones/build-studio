@@ -1,0 +1,369 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import { ArrowLeft, ArrowRight, Fingerprint, FolderOpen, KeyRound, Terminal, X } from 'lucide-vue-next'
+import Modal from '../components/Modal.vue'
+import RemoteCardGrid, { type RemoteCardItem } from '../components/RemoteCardGrid.vue'
+import RemoteListToolbar from '../components/RemoteListToolbar.vue'
+import { api, errorText, useStudio, type AgentNode, type Credential } from '../studio'
+
+const props = withDefaults(defineProps<{ agent?: AgentNode, shown?: boolean }>(), { shown: true })
+const emit = defineEmits<{ sessionsChanged: [open: boolean] }>()
+const agentHost = computed(() => props.agent ? new URL(props.agent.address).hostname : '')
+
+const SshTerminal = defineAsyncComponent(() => import('../components/SshTerminal.vue'))
+const SftpBrowser = defineAsyncComponent(() => import('../components/SftpBrowser.vue'))
+
+type Session = {
+  id: string
+  credential: Credential
+  filesOnly: boolean
+  filesOpen: boolean
+  filesLoaded: boolean
+  fingerprint: string
+  ended: string
+}
+
+const store = useStudio()
+const route = useRoute()
+const credentials = shallowRef<Credential[]>([])
+const selectedID = ref('')
+const filter = ref('')
+const connectedOnly = ref(false)
+const sessions = ref<Session[]>([])
+const current = ref('')
+const closing = ref<Session>()
+const trust = shallowRef<{ credential: Credential; fingerprint: string; filesOnly: boolean; replaceID: string }>()
+const loading = ref(false)
+const connecting = shallowRef<ReturnType<typeof api.SSHOpen>>()
+const problem = ref('')
+const tabs = ref<HTMLElement>()
+let loadVersion = 0
+let openVersion = 0
+let active = false
+
+const connectionCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { credential, ended } of sessions.value) {
+    if (!ended) counts.set(credential.id, (counts.get(credential.id) ?? 0) + 1)
+  }
+  return counts
+})
+const connectedCount = computed(() => credentials.value.filter(item => connectionCounts.value.has(item.id)).length)
+const cards = computed<RemoteCardItem[]>(() => {
+  const query = filter.value.trim().toLowerCase()
+  const items: RemoteCardItem[] = []
+  for (const item of credentials.value) {
+    const count = connectionCounts.value.get(item.id) ?? 0
+    if (connectedOnly.value && !count) continue
+    const address = item.username + '@' + item.host
+    if (query && !item.name.toLowerCase().includes(query) && !address.toLowerCase().includes(query)) continue
+    const pending = !!connecting.value && item.id === selectedID.value
+    let status = item.auth === 'key' ? '私钥认证' : '密码认证'
+    if (pending) status = '连接中'
+    else if (count) status = count === 1 ? '已连接' : count + ' 个会话'
+    const card: RemoteCardItem = {
+      id: item.id, name: item.name, address, busy: pending, status,
+      tone: pending ? 'primary' : count ? 'success' : 'neutral',
+      detail: item.hostKey ? '已指定主机指纹' : 'known_hosts',
+    }
+    if (!props.agent && item.id === route.query.credential) items.unshift(card)
+    else items.push(card)
+  }
+  return items
+})
+
+async function load() {
+  const version = ++loadVersion
+  loading.value = true
+  problem.value = ''
+  try {
+    const result = await (props.agent ? api.AgentSSHCredentials(props.agent.id) : api.Credentials())
+    if (version !== loadVersion) return
+    credentials.value = (result ?? []).filter(c => c.kind === 'ssh')
+    if (!credentials.value.some(c => c.id === selectedID.value)) selectedID.value = ''
+  } catch (error) {
+    if (version === loadVersion) problem.value = errorText(error)
+  } finally {
+    if (version === loadVersion) loading.value = false
+  }
+}
+
+function showChooser() {
+  cancelOpen()
+  current.value = ''
+  void load()
+}
+
+function openList() {
+  selectedID.value = typeof route.query.credential === 'string' ? route.query.credential : ''
+  connectedOnly.value = false
+  filter.value = ''
+  showChooser()
+}
+
+onActivated(() => {
+  if (props.agent) return
+  active = true
+  openList()
+})
+watch(() => props.shown, shown => {
+  if (!props.agent) return
+  if (!shown) {
+    closing.value = undefined
+    cancelOpen()
+  } else if (!current.value) void load()
+}, { immediate: true })
+watch(() => sessions.value.length > 0, open => emit('sessionsChanged', open))
+watch(() => route.query.credential, () => {
+  if (active && route.path === '/ssh-shell') openList()
+})
+watch(current, async () => {
+  await nextTick()
+  tabs.value?.querySelector('.is-current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+})
+
+function cancelOpen() {
+  openVersion++
+  void connecting.value?.cancel().catch(error => store.tell(errorText(error)))
+  connecting.value = undefined
+  trust.value = undefined
+}
+
+function openCard(id: string, filesOnly = false) {
+  if (loading.value || connecting.value) return
+  const credential = credentials.value.find(item => item.id === id)
+  if (credential) void connect(credential, filesOnly)
+}
+
+async function connect(credential: Credential, filesOnly: boolean, fingerprint = '', replaceID = '') {
+  if (connecting.value) return
+  const version = ++openVersion
+  selectedID.value = credential.id
+  trust.value = undefined
+  problem.value = ''
+  try {
+    connecting.value = props.agent
+      ? api.AgentSSHOpen(props.agent.id, credential.id, credential.revision, fingerprint, 100, 30, filesOnly)
+      : api.SSHOpen(credential.id, credential.revision, fingerprint, 100, 30, filesOnly)
+    const result = await connecting.value
+    // A user may have left the chooser while the server was still authenticating.
+    if (version !== openVersion) {
+      if (result.id) await api.SSHClose(result.id)
+      return
+    }
+    if (!result.id) {
+      trust.value = { credential, filesOnly, fingerprint: result.fingerprint, replaceID }
+      return
+    }
+    const index = sessions.value.findIndex(item => item.id === replaceID)
+    const tab = { ...result, credential, filesOnly, filesOpen: filesOnly, filesLoaded: filesOnly, ended: '' }
+    if (index === -1) sessions.value.push(tab)
+    else sessions.value[index] = tab
+    current.value = result.id
+    if (filesOnly) void watchFiles(result.id)
+  } catch (error) {
+    if (version === openVersion) problem.value = errorText(error)
+  } finally {
+    if (version === openVersion) connecting.value = undefined
+  }
+}
+
+function closeSession(session: Session) {
+  closing.value = undefined
+  const index = sessions.value.findIndex(item => item.id === session.id)
+  if (index < 0) return
+  sessions.value.splice(index, 1)
+  if (current.value === session.id) {
+    current.value = (sessions.value[index] ?? sessions.value.at(-1))?.id ?? ''
+  }
+  if (!session.ended) void api.SSHClose(session.id).catch(error => store.tell(errorText(error)))
+}
+
+function ended(session: Session, message = '') {
+  session.ended = message || '远程会话已结束'
+  session.filesOpen = false
+  session.filesLoaded = false
+  void api.SSHClose(session.id).catch(() => {})
+}
+
+async function watchFiles(id: string) {
+  const session = sessions.value.find(item => item.id === id)
+  if (!session) return
+  try {
+    while (sessions.value.includes(session)) {
+      const output = await api.SSHRead(id)
+      if (output.closed) {
+        if (sessions.value.includes(session)) ended(session, output.error)
+        return
+      }
+    }
+  } catch (error) {
+    if (sessions.value.includes(session)) ended(session, errorText(error))
+  }
+}
+
+async function reconnect(session: Session) {
+  const version = ++openVersion
+  current.value = ''
+  connectedOnly.value = false
+  filter.value = ''
+  selectedID.value = session.credential.id
+  await load()
+  if (version !== openVersion || current.value || problem.value || loading.value || connecting.value) return
+  if (!credentials.value.some(c => c.id === session.credential.id && c.revision === session.credential.revision)) {
+    problem.value = '凭证已变更，请重新选择要连接的主机。'
+    return
+  }
+  await connect(session.credential, session.filesOnly, '', session.id)
+}
+
+onDeactivated(() => {
+  active = false
+  cancelOpen()
+})
+onBeforeUnmount(() => {
+  if (props.agent && sessions.value.length) emit('sessionsChanged', false)
+  loadVersion++
+  cancelOpen()
+  for (const session of sessions.value.splice(0)) {
+    if (!session.ended) void api.SSHClose(session.id).catch(() => {})
+  }
+})
+</script>
+
+<template>
+  <div v-show="shown" class="ssh-page" :class="{ page: !agent, embedded: agent, 'session-open': current }">
+    <header :class="agent ? 'agent-heading' : 'page-heading'">
+      <div v-if="agent" class="agent-identity">
+        <span><Terminal :size="14" />SSH 交互</span>
+        <strong class="truncate" :title="agent.name">{{ agent.name }}</strong>
+        <code class="truncate" :title="agentHost">{{ agentHost }}</code>
+      </div>
+      <div v-else><h1>SSH 终端</h1><p v-if="!current">使用本地 SSH 凭证连接服务器，打开交互终端或管理远程文件。</p></div>
+      <div class="row-actions">
+        <RouterLink class="button" to="/credentials"><KeyRound :size="15" />凭证管理</RouterLink>
+        <el-button v-if="current" @click="showChooser"><ArrowLeft :size="15" />{{ agent ? '选择凭证' : '返回列表' }}</el-button>
+      </div>
+    </header>
+    <div v-if="sessions.length" ref="tabs" class="sessions" aria-label="SSH 会话">
+      <div v-for="session in sessions" :key="session.id" class="session" :class="{ 'is-current': current === session.id }">
+        <button :title="session.credential.username + '@' + session.credential.host" :aria-pressed="current === session.id"
+          @click="cancelOpen(); current = session.id">
+          <component :is="session.filesOnly ? FolderOpen : Terminal" :size="15" />
+          <span class="truncate">{{ session.credential.name }}</span>
+          <small v-if="session.ended">已断开</small>
+        </button>
+        <button title="关闭会话" aria-label="关闭会话" @click="session.ended ? closeSession(session) : closing = session"><X :size="14" /></button>
+      </div>
+    </div>
+
+    <template v-if="!current">
+      <div v-if="problem" role="alert" class="inline-error">{{ problem }}</div>
+      <section v-if="!credentials.length" class="card empty-state">
+        <span class="empty-icon"><KeyRound :size="24" /></span>
+        <strong>{{ loading ? '正在读取凭证…' : problem ? '无法读取凭证' : agent ? '没有匹配此节点的 SSH 凭证' : '还没有 SSH 凭证' }}</strong>
+        <template v-if="!loading">
+          <el-button v-if="problem" @click="load">重新读取</el-button>
+          <template v-else>
+            <p v-if="agent">白名单已关闭。请为 <code>{{ agentHost }}</code> 添加 SSH / SFTP 凭证，端口填 SSH 服务端口。</p>
+            <p v-else>先在凭证管理中添加 SSH / SFTP 类型的主机和登录信息。</p>
+            <RouterLink class="button" to="/credentials">前往凭证管理<ArrowRight :size="14" /></RouterLink>
+          </template>
+        </template>
+      </section>
+      <template v-else>
+        <p v-if="agent" class="agent-hint">白名单已关闭。选择此主机的 SSH 凭证登录，命令权限由登录账户决定。</p>
+        <RemoteListToolbar v-model:query="filter" v-model:filtered="connectedOnly" :label="agent ? '匹配凭证' : '全部凭证'" filter-label="已连接"
+          :count="credentials.length" :filter-count="connectedCount" placeholder="搜索名称、用户或主机"
+          :loading="loading" :disabled="!!connecting" @refresh="load" />
+        <RemoteCardGrid v-if="cards.length" :items="cards" kind="ssh" action="连接终端" :selected="selectedID"
+          :disabled="loading || !!connecting" @open="openCard">
+          <template #actions="{ id }">
+            <el-button v-if="connecting && selectedID === id" text size="small" @click="cancelOpen">取消</el-button>
+            <el-button v-else text size="small" :disabled="loading || !!connecting" @click="openCard(id, true)">
+              <FolderOpen :size="14" />仅文件
+            </el-button>
+          </template>
+        </RemoteCardGrid>
+        <div v-else class="card empty-state">
+          <p>{{ connectedOnly && !connectedCount ? '还没有已连接的凭证' : '没有匹配的 SSH 凭证' }}</p>
+          <el-button text type="primary" @click="filter = ''; connectedOnly = false">显示全部凭证</el-button>
+        </div>
+      </template>
+    </template>
+
+    <div v-for="session in sessions" v-show="current === session.id" :key="session.id" class="panes"
+      :class="{ split: !session.filesOnly && session.filesOpen }">
+      <SshTerminal v-if="!session.filesOnly" :id="session.id" :visible="shown && current === session.id"
+        :target="session.credential.username + '@' + session.credential.host" :fingerprint="session.fingerprint"
+        :files-open="session.filesOpen" @files="session.filesLoaded = true; session.filesOpen = !session.filesOpen" @ended="ended(session)"
+        @reconnect="reconnect(session)" />
+      <section v-if="session.filesOnly && session.ended" class="card empty-state">
+        <span class="empty-icon"><FolderOpen :size="24" /></span>
+        <strong>文件连接已断开</strong>
+        <p>{{ session.ended }}</p>
+        <el-button @click="reconnect(session)">重新连接</el-button>
+      </section>
+      <SftpBrowser v-if="session.filesLoaded" v-show="session.filesOpen" :id="session.id" :standalone="session.filesOnly" :fingerprint="session.fingerprint"
+        :host="session.credential.host" @close="session.filesOpen = false" />
+    </div>
+
+    <Modal v-if="trust" title="核对 SSH 主机指纹" @close="cancelOpen">
+      <div class="verify">
+        <p>本机没有 <strong>{{ trust.credential.host }}</strong> 的可信记录。请向服务器管理员核对以下指纹。</p>
+        <code><Fingerprint :size="19" />{{ trust.fingerprint }}</code>
+        <small>确认仅对本次连接有效。可在凭证管理中保存已核实的指纹。</small>
+      </div>
+      <template #footer><div class="row-actions dialog-footer-actions">
+        <el-button @click="cancelOpen">取消</el-button>
+        <el-button type="primary" @click="connect(trust.credential, trust.filesOnly, trust.fingerprint, trust.replaceID)">指纹一致，继续连接</el-button>
+      </div></template>
+    </Modal>
+    <Modal v-if="closing" title="关闭 SSH 会话" @close="closing = undefined">
+      <p>断开「{{ closing.credential.name }}」的连接？该会话中正在进行的操作和传输将中断。</p>
+      <template #footer><div class="row-actions dialog-footer-actions">
+        <el-button @click="closing = undefined">取消</el-button>
+        <el-button type="danger" @click="closeSession(closing)">断开连接</el-button>
+      </div></template>
+    </Modal>
+  </div>
+</template>
+
+<style scoped lang="scss">
+.ssh-page { gap: 14px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.ssh-page.session-open {
+  display: flex; flex-direction: column; height: 100%; min-height: 460px; max-width: none;
+  padding-bottom: 22px; container-type: inline-size;
+}
+.ssh-page.embedded {
+  display: flex; flex: 1; flex-direction: column; min-height: 0; height: auto; padding: 0;
+  &:not(.session-open) { overflow: auto; }
+}
+.agent-heading, .agent-identity, .agent-identity span { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.agent-heading { justify-content: space-between; }
+.agent-heading .row-actions { flex: none; }
+.agent-identity span { padding: 6px 9px; border-radius: 7px; gap: 6px; flex: none; color: #147761; background: #e5f7f1; font-size: 12px; }
+.agent-identity code, .agent-hint { font-size: 12px; color: var(--muted); }
+.agent-identity strong { font-size: 14px; }
+.panes {
+  flex: 1; min-height: 0; display: grid; gap: 14px; grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.panes.split { grid-template-columns: minmax(0, 1fr) clamp(345px, 37%, 610px); }
+.sessions { display: flex; overflow-x: auto; gap: 6px; flex-shrink: 0; scrollbar-width: thin; }
+.session {
+  display: flex; gap: 3px; align-items: center; border-radius: 8px; background: #ecedf5; padding-right: 6px; color: var(--muted);
+  button { display: flex; gap: 7px; align-items: center; border: 0; background: transparent; color: inherit; font-size: 12px; white-space: nowrap; }
+  button:first-child { padding: 9px 4px 9px 12px; }
+  span { max-width: 150px; }
+  button + button { padding: 4px; border-radius: 5px; &:hover { background: #d4d1ec; } }
+  &.is-current { background: #e5e1ff; color: var(--accent-dark); font-weight: 650; }
+}
+.verify { display: grid; gap: 14px; overflow-wrap: anywhere; line-height: 1.6; }
+.verify code { display: flex; align-items: center; padding: 12px; gap: 8px; background: var(--canvas); border-radius: 8px; font-size: 13px; }
+@container (width < 855px) {
+  .panes.split { grid-template-columns: minmax(0, 1fr); }
+  .panes.split > :first-child { display: none; }
+}
+</style>

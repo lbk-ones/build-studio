@@ -66,7 +66,7 @@ Agent 可通过 `controllers` 映射配置多个身份，键为节点 ID，值�
 
 ## **三、WebSocket 消息类型设计**
 
-建议将消息类型分为以下 8 类。
+消息类型分为以下 9 类。
 
 ### **3.1 Agent 连接管理**
 
@@ -170,6 +170,20 @@ Agent 可通过 `controllers` 映射配置多个身份，键为节点 ID，值�
 | `event.ack`      | Local → Agent | 事件持久化确认 |
 
 其中 `command.ack` 表示命令已经被接收，不代表任务已经执行成功。桌面端可以在 `agent.welcome` 中设置 `retryWhenBusy`，Agent 并发已满时以 `busy` 确认任务暂未接收，桌面端稍后重试原命令。
+
+### **3.9 Agent Shell**
+
+仅在经过 TLS 认证的 WebSocket 上使用。能力消息的可选字段 `shell` 包含总开关 `enabled` 和白名单开关 `allowlistEnabled`。总开关关闭或未上报 `shell` 时禁用该入口。只有两个开关都开启时，Agent 才上报 `commands` 中的别名并接受下表中的命令请求。旧版 Agent 上报了 `shell` 但没有 `allowlistEnabled` 时，控制端沿用白名单模式。
+
+总开关开启且明确上报 `allowlistEnabled: false` 时，控制端使用同一主机的本地 SSH 凭证直接连接 SSH 服务。此时不使用下表中的命令消息，SSH 输入、输出和认证信息均不经过 Agent。
+
+| 消息类型 | 方向 | 载荷 |
+| --- | --- | --- |
+| `shell.run` | Local → Agent | `{"name":"disk"}`，用新的 32 位十六进制 `correlationId` 标识本次命令 |
+| `shell.cancel` | Local → Agent | `{}`，沿用原命令的 `correlationId` |
+| `shell.update` | Agent → Local | `state`、可选的 `data`、`exitCode` 和 `error` |
+
+Agent 按别名精确匹配本机配置。标准输出与标准错误合并，按序发送若干条 `RUNNING` 消息，再发送一条终态消息。控制端也读取终态中的 `data`。命令只属于当前会话，不进入任务 Journal 或命令重发队列，不参与断线对账。限制和部署示例见 [Agent Shell](agent-usage.md#agent-shell)。
 
 ## **四、核心消息 Payload 设计**
 
