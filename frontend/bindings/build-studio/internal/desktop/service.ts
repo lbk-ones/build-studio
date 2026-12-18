@@ -60,6 +60,10 @@ export function AgentToolPresets(id: string): $CancellablePromise<studio$0.Agent
     return $Call.ByID(3964823185, id);
 }
 
+export function AgentUpdateCredentials(id: string): $CancellablePromise<studio$0.Credential[] | null> {
+    return $Call.ByID(1823338810, id);
+}
+
 export function Agents(): $CancellablePromise<studio$0.AgentNode[] | null> {
     return $Call.ByID(2090053482);
 }
@@ -205,6 +209,13 @@ export function DeleteProject(id: string): $CancellablePromise<void> {
     return $Call.ByID(2357370252, id);
 }
 
+/**
+ * DeployAgent 只允许上传本次生成的证书私钥和桌面端内置的 Agent，不接受前端传入的本机路径。
+ */
+export function DeployAgent(request: studio$0.AgentDeployRequest): $CancellablePromise<studio$0.AgentDeployResult> {
+    return $Call.ByID(390492780, request);
+}
+
 export function DownloadUpdate(): $CancellablePromise<void> {
     return $Call.ByID(2444527565);
 }
@@ -240,6 +251,10 @@ export function ExportEnvironment(password: string): $CancellablePromise<boolean
  */
 export function ExportLog(id: string): $CancellablePromise<void> {
     return $Call.ByID(2141376504, id);
+}
+
+export function FetchSSHHostKey(host: string): $CancellablePromise<studio$0.SSHHostKey> {
+    return $Call.ByID(3364261967, host);
 }
 
 /**
@@ -572,4 +587,8 @@ export function TestAgent(id: string): $CancellablePromise<void> {
  */
 export function Tools(): $CancellablePromise<studio$0.Tool[] | null> {
     return $Call.ByID(139498295);
+}
+
+export function UpdateAgent(request: studio$0.AgentUpdateRequest): $CancellablePromise<studio$0.AgentUpdateResult> {
+    return $Call.ByID(2843246598, request);
 }

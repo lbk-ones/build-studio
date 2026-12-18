@@ -165,12 +165,25 @@ func testSSHServer(t *testing.T, password string, execute func(string) error) (s
 		},
 	}
 	config.AddHostKey(signer)
+	return serveTestSSH(t, config, execute), ssh.FingerprintSHA256(signer.PublicKey())
+}
+
+func serveTestSSH(t *testing.T, config *ssh.ServerConfig, execute func(string) error) string {
+	t.Helper()
+	var run func(string, ssh.Channel) error
+	if execute != nil {
+		run = func(cmd string, _ ssh.Channel) error { return execute(cmd) }
+	}
+	return serveSSHWithFiles(t, config, sftp.InMemHandler(), run)
+}
+
+func serveSSHWithFiles(t *testing.T, config *ssh.ServerConfig, files sftp.Handlers, execute func(string, ssh.Channel) error) string {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	files := sftp.InMemHandler()
 	files.FileCmd = testSFTPPermissions{FileCmder: files.FileCmd}
 	go func() {
 		for {
@@ -215,7 +228,7 @@ func testSSHServer(t *testing.T, password string, execute func(string) error) (s
 								_ = req.Reply(true, nil)
 								var status uint32
 								if execute != nil {
-									if err := execute(value.Text); err != nil {
+									if err := execute(value.Text, ch); err != nil {
 										status = 1
 										_, _ = io.WriteString(ch.Stderr(), err.Error())
 									}
@@ -235,10 +248,14 @@ func testSSHServer(t *testing.T, password string, execute func(string) error) (s
 			}()
 		}
 	}()
-	return listener.Addr().String(), ssh.FingerprintSHA256(signer.PublicKey())
+	return listener.Addr().String()
 }
 
 type testSFTPPermissions struct{ sftp.FileCmder }
+
+func (f testSFTPPermissions) PosixRename(request *sftp.Request) error {
+	return f.FileCmder.(sftp.PosixRenameFileCmder).PosixRename(request)
+}
 
 func (f testSFTPPermissions) Filecmd(request *sftp.Request) error {
 	if request.Method == "Setstat" && request.AttrFlags().Permissions {

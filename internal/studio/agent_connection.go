@@ -23,6 +23,7 @@ import (
 
 type AgentNode struct {
 	TLSCertificate  *AgentCertificate `json:"tlsCertificate,omitempty"`
+	SSHCredentialID string            `json:"sshCredentialId,omitempty"`
 	ID              string            `json:"id"`
 	Name            string            `json:"name"`
 	Tags            []string          `json:"tags"`
@@ -32,6 +33,8 @@ type AgentNode struct {
 	Address         string            `json:"address"`
 	ConnectionError string            `json:"connectionError,omitempty"`
 	Version         string            `json:"version"`
+	BundledVersion  string            `json:"bundledVersion,omitempty"`
+	VersionStatus   string            `json:"versionStatus,omitempty"`
 	LastSeen        string            `json:"lastSeen"`
 	Capabilities    p.Capabilities    `json:"capabilities"`
 	Health          p.Health          `json:"health"`
@@ -87,6 +90,7 @@ type agentConnections struct {
 	transfers sync.Mutex
 	wg        sync.WaitGroup
 	stopped   bool
+	updating  string // 正在更换程序的节点，暂停派发，仍接收心跳和连接测试。
 	links     map[string]*agentLink
 	sessions  map[string]*agentSession
 }
@@ -143,61 +147,74 @@ func (s *Studio) GenerateAgentPassword() string {
 }
 
 func (s *Studio) CreateAgentConfig() (string, error) {
-	config := agentruntime.Config{
+	data, err := json.MarshalIndent(defaultAgentConfig(p.ID(), s.GenerateAgentPassword()), "", "  ")
+	return string(data), err
+}
+
+func defaultAgentConfig(id, password string) agentruntime.Config {
+	return agentruntime.Config{
 		Listen:         "0.0.0.0:18765",
 		Shell:          agentruntime.ShellConfig{Allowlist: map[string][]string{}},
-		AgentID:        p.ID(),
-		Password:       s.GenerateAgentPassword(),
+		AgentID:        id,
+		Password:       password,
 		Controllers:    map[string]string{},
 		MaxConcurrency: 10,
 		Directories:    map[string]string{},
 		RedactEnv:      []string{},
 		SystemTools:    []string{},
 	}
-	data, err := json.MarshalIndent(config, "", "  ")
-	return string(data), err
 }
 
 func (s *Studio) AddAgent(request AgentNodeRequest) (AgentNode, error) {
-	return s.saveAgent(request, true)
+	return s.saveAgent(request, true, "")
 }
 
 func (s *Studio) SaveAgent(request AgentNodeRequest) (AgentNode, error) {
-	return s.saveAgent(request, false)
+	return s.saveAgent(request, false, "")
 }
 
-func (s *Studio) saveAgent(request AgentNodeRequest, adding bool) (AgentNode, error) {
-	var node AgentNode
-	name := strings.TrimSpace(request.Name)
-	capacity := request.MaxConcurrency
-	if name == "" || len(name) > 100 || capacity < 1 || capacity > 64 || len(request.Tags) > 32 {
-		return node, fmt.Errorf("请输入节点名称、有效标签和 1 至 64 的并发数")
+func (request *AgentNodeRequest) normalize(adding bool) error {
+	request.Name = strings.TrimSpace(request.Name)
+	request.ID = strings.TrimSpace(request.ID)
+	request.Address = strings.TrimSpace(request.Address)
+	if request.Name == "" || len(request.Name) > 100 || request.MaxConcurrency < 1 || request.MaxConcurrency > 64 || len(request.Tags) > 32 {
+		return fmt.Errorf("请输入节点名称、有效标签和 1 至 64 的并发数")
 	}
 	for _, tag := range request.Tags {
 		if !p.ValidLabel(tag) {
-			return node, fmt.Errorf("无效的节点标签 %q", tag)
+			return fmt.Errorf("无效的节点标签 %q", tag)
 		}
 	}
-	address := strings.TrimSpace(request.Address)
-	if address != "" {
+	if request.Address != "" {
 		var err error
-		address, err = agentwire.NormalizeAddress(address)
+		request.Address, err = agentwire.NormalizeAddress(request.Address)
 		if err != nil {
-			return node, err
+			return err
 		}
 	}
-	nodeID := strings.TrimSpace(request.ID)
-	if !p.ValidID(nodeID) {
-		return node, fmt.Errorf("请输入 Agent 配置中的节点 ID（32 位小写十六进制字符）")
+	if !p.ValidID(request.ID) {
+		return fmt.Errorf("请输入 Agent 配置中的节点 ID（32 位小写十六进制字符）")
 	}
-	if adding && (address == "" || request.Password == "") {
-		return node, fmt.Errorf("请填写 Agent 地址和连接口令")
+	if adding && (request.Address == "" || request.Password == "") {
+		return fmt.Errorf("请填写 Agent 地址和连接口令")
+	}
+	if request.Password != "" && !agentwire.ValidPassword(request.Password) {
+		return fmt.Errorf("连接口令格式无效")
+	}
+	return nil
+}
+
+func (s *Studio) saveAgent(request AgentNodeRequest, adding bool, sshCredentialID string) (AgentNode, error) {
+	var node AgentNode
+	if err := request.normalize(adding); err != nil {
+		return node, err
+	}
+	nodeID, address := request.ID, request.Address
+	if s.agents.isUpdating(nodeID) {
+		return node, errors.New("Agent 正在更新，请稍后编辑节点")
 	}
 	var sealed string
 	if request.Password != "" {
-		if !agentwire.ValidPassword(request.Password) {
-			return node, fmt.Errorf("连接口令格式无效")
-		}
 		ciphertext, err := s.sealSecret(nodeID, []byte(request.Password))
 		if err != nil {
 			return node, err
@@ -239,7 +256,10 @@ func (s *Studio) saveAgent(request AgentNodeRequest, adding bool) (AgentNode, er
 		if certificate != nil {
 			current.TLSCertificate = agentCertificateInfo(certificate)
 		}
-		current.Name, current.Tags, current.MaxConcurrency, current.Address = name, request.Tags, capacity, address
+		if adding || current.Address != address {
+			current.SSHCredentialID = sshCredentialID
+		}
+		current.Name, current.Tags, current.MaxConcurrency, current.Address = request.Name, request.Tags, request.MaxConcurrency, address
 		current.Management = agentPending
 		if !request.Enabled {
 			current.Management = agentDisabled
@@ -274,6 +294,9 @@ func writeAgentNode(db modeler, node AgentNode) error {
 }
 
 func (s *Studio) DeleteAgent(agentID string) error {
+	if s.agents.isUpdating(agentID) {
+		return errors.New("Agent 正在更新，请稍后移除节点")
+	}
 	err := s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
 		node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
 		if err != nil {
@@ -289,6 +312,7 @@ func (s *Studio) DeleteAgent(agentID string) error {
 		}
 		node.Management = agentRevoked
 		node.TLSCertificate = nil
+		node.SSHCredentialID = ""
 		if _, err := tx.Model("agent_connection").Where("agent_id", agentID).Delete(); err != nil {
 			return err
 		}

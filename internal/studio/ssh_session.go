@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,12 @@ import (
 
 type SSHConnection struct {
 	ID          string `json:"id"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+type SSHHostKey struct {
+	Address     string `json:"address"`
+	Algorithm   string `json:"algorithm"`
 	Fingerprint string `json:"fingerprint"`
 }
 
@@ -46,6 +53,32 @@ type sshSession struct {
 }
 
 var errUnknownSSHHost = errors.New("请核对 SSH 主机指纹")
+
+// FetchSSHHostKey 仅执行密钥交换，拿到主机公钥后在用户认证前中止。
+// 返回的指纹尚未受信任，不读取或修改凭证和 known_hosts。
+func FetchSSHHostKey(ctx context.Context, host string) (SSHHostKey, error) {
+	_, address, err := endpoint(strings.TrimSpace(host), "22")
+	if err != nil {
+		return SSHHostKey{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	var result SSHHostKey
+	_, err = sshHandshake(ctx, address, deadline, ssh.ClientConfig{
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			result = SSHHostKey{Address: address, Algorithm: key.Type(), Fingerprint: ssh.FingerprintSHA256(key)}
+			return errUnknownSSHHost
+		},
+	})
+	if errors.Is(err, errUnknownSSHHost) {
+		return result, nil
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return SSHHostKey{}, fmt.Errorf("无法获取 %s 的 SSH 主机指纹，请检查主机和 SSH 端口：%w", address, err)
+}
 
 // SSHOpen 只使用选中凭证的当前修订版。未知主机在认证前中止，返回指纹供用户核对。
 // 用户确认只对本次连接生效，不能覆盖已固定、已撤销或不匹配的主机密钥。
@@ -138,6 +171,16 @@ func (h *sshSession) connect(item Credential, secret credentialSecret, confirmed
 	}
 	var fingerprint string
 	h.client, err = dialSSH(h.ctx, item, secret, func(addr string, remote net.Addr, key ssh.PublicKey) error {
+		// 被凭证拒绝的密钥可能来自另一次算法协商，不能作为会话指纹。
+		trusted := false
+		if verify != nil {
+			checkErr := verify(addr, remote, key)
+			var unknown *knownhosts.KeyError
+			if checkErr != nil && (!errors.As(checkErr, &unknown) || len(unknown.Want) != 0) {
+				return checkErr
+			}
+			trusted = checkErr == nil
+		}
 		current := ssh.FingerprintSHA256(key)
 		if fingerprint == "" {
 			fingerprint = current
@@ -145,14 +188,7 @@ func (h *sshSession) connect(item Credential, secret credentialSecret, confirmed
 		if current != fingerprint || confirmed != "" && confirmed != current {
 			return errors.New("SSH 主机指纹发生变化，连接已拒绝")
 		}
-		if verify != nil {
-			checkErr := verify(addr, remote, key)
-			var unknown *knownhosts.KeyError
-			if !errors.As(checkErr, &unknown) || len(unknown.Want) != 0 {
-				return checkErr
-			}
-		}
-		if confirmed == "" {
+		if !trusted && confirmed == "" {
 			return errUnknownSSHHost
 		}
 		return nil

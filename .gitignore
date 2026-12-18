@@ -2,5 +2,6 @@
 /.buildstudio-dev/
 .wails
 bin
+/internal/desktop/agentbin/buildstudio-agent-linux-*
 frontend/dist
 frontend/node_modules

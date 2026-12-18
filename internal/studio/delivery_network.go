@@ -3,6 +3,7 @@ package studio
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,8 +37,13 @@ func (c *scopedConn) Close() error {
 
 // dialStep 按步骤上下文建立连接并应用其截止时间。步骤取消时主动关闭连接，解除阻塞的网络读写。
 func dialStep(ctx context.Context, network, address string) (net.Conn, error) {
+	return dialStepBefore(ctx, network, address, time.Time{})
+}
+
+func dialStepBefore(ctx context.Context, network, address string, deadline time.Time) (net.Conn, error) {
 	dialer := net.Dialer{
-		Timeout: 15 * time.Second,
+		Timeout:  15 * time.Second,
+		Deadline: deadline,
 	}
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
@@ -61,11 +68,31 @@ func connectSSH(ctx context.Context, item Credential, secret credentialSecret) (
 	return dialSSH(ctx, item, secret, verify)
 }
 
+type sshHostKeyMismatch struct {
+	keyType     string
+	fingerprint string
+}
+
+func (e *sshHostKeyMismatch) Error() string {
+	return fmt.Sprintf("SSH 主机指纹与凭证不匹配（%s %s）", e.keyType, e.fingerprint)
+}
+
+// RSA 的多种签名算法共用同一把公钥，重试时应一并排除。
+func (e *sshHostKeyMismatch) matchesAlgorithm(algo string) bool {
+	switch algo {
+	case ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512:
+		return e.keyType == ssh.KeyAlgoRSA
+	case ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01:
+		return e.keyType == ssh.CertAlgoRSAv01
+	}
+	return algo == e.keyType
+}
+
 func sshHostVerifier(item Credential) (ssh.HostKeyCallback, error) {
 	if item.HostKey != "" {
 		return func(_ string, _ net.Addr, serverKey ssh.PublicKey) error {
-			if ssh.FingerprintSHA256(serverKey) != item.HostKey {
-				return fmt.Errorf("SSH 主机指纹与凭证不匹配")
+			if current := ssh.FingerprintSHA256(serverKey); current != item.HostKey {
+				return &sshHostKeyMismatch{keyType: serverKey.Type(), fingerprint: current}
 			}
 			return nil
 		}, nil
@@ -90,26 +117,63 @@ func dialSSH(ctx context.Context, item Credential, secret credentialSecret, veri
 		}
 		auth = ssh.PublicKeys(signer)
 	}
-	conn, err := dialStep(ctx, "tcp", address)
-	if err != nil {
-		return nil, err
-	}
 	handshake := time.Now().Add(15 * time.Second)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Before(handshake) {
 		handshake = deadline
 	}
-	_ = conn.SetDeadline(handshake)
-	client, channels, requests, err := ssh.NewClientConn(conn, address, &ssh.ClientConfig{
+	config := ssh.ClientConfig{
 		User:            item.Username,
 		Auth:            []ssh.AuthMethod{auth},
 		HostKeyCallback: verify,
-	})
+	}
+	// 指纹不含密钥类型。首次沿用默认协商，仅在凭证指纹不匹配时排除已试过的
+	// 主机密钥重新握手。每次都在发送登录凭证前校验同一个指纹。
+	var received []string
+	for {
+		client, err := sshHandshake(ctx, address, handshake, config)
+		if err == nil {
+			return client, nil
+		}
+		mismatch, ok := errors.AsType[*sshHostKeyMismatch](err)
+		if !ok {
+			negotiation, ok := errors.AsType[*ssh.AlgorithmNegotiationError](err)
+			if len(received) > 0 && ok && negotiation.What == "host key" {
+				break // 服务器没有其他可协商的主机密钥。
+			}
+			return nil, err
+		}
+		received = append(received, mismatch.keyType+" "+mismatch.fingerprint)
+		algorithms := config.HostKeyAlgorithms
+		if algorithms == nil {
+			algorithms = ssh.SupportedAlgorithms().HostKeys
+			// 凭证页的指纹示例使用 Ed25519，重试时优先协商它。
+			if i := slices.Index(algorithms, ssh.KeyAlgoED25519); i > 0 {
+				copy(algorithms[1:], algorithms[:i])
+				algorithms[0] = ssh.KeyAlgoED25519
+			}
+		}
+		remaining := slices.DeleteFunc(algorithms, mismatch.matchesAlgorithm)
+		if len(remaining) == 0 || len(remaining) == len(config.HostKeyAlgorithms) {
+			break
+		}
+		config.HostKeyAlgorithms = remaining
+	}
+	return nil, fmt.Errorf("SSH 主机指纹与凭证不匹配。请通过服务器控制台核对主机、端口和主机公钥。收到的指纹为 %s", strings.Join(received, "、"))
+}
+
+func sshHandshake(ctx context.Context, address string, deadline time.Time, config ssh.ClientConfig) (*ssh.Client, error) {
+	conn, err := dialStepBefore(ctx, "tcp", address, deadline)
+	if err != nil {
+		return nil, err
+	}
+	_ = conn.SetDeadline(deadline)
+	client, channels, requests, err := ssh.NewClientConn(conn, address, &config)
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
-	deadline, _ := ctx.Deadline()
-	_ = conn.SetDeadline(deadline)
+	stepDeadline, _ := ctx.Deadline()
+	_ = conn.SetDeadline(stepDeadline)
 	return ssh.NewClient(client, channels, requests), nil
 }
 

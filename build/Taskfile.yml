@@ -69,6 +69,21 @@ tasks:
     cmds:
       - yarn install
 
+  bundle:linux-agents:
+    summary: Build the two Linux agents embedded in the desktop app
+    run: once
+    deps:
+      - task: go:mod:tidy
+    env:
+      CGO_ENABLED: '0'
+      GOOS: linux
+    vars:
+      AGENT_VERSION: '{{.VERSION | default "0.1.0"}}'
+    cmds:
+      - for: [amd64, arm64]
+        cmd: GOARCH={{.ITEM}} go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version={{.AGENT_VERSION}}" -o internal/desktop/agentbin/buildstudio-agent-linux-{{.ITEM}} ./cmd/buildstudio-agent
+      - echo "{{.AGENT_VERSION}}" > internal/desktop/agentbin/buildstudio-agent-linux-version.txt
+
   build:frontend:
     label: build:frontend (DEV={{.DEV}} RUNNER={{.PACKAGE_MANAGER}})
     summary: Build the frontend project
@@ -85,6 +100,7 @@ tasks:
     generates:
       - dist/**/*
     deps:
+      - task: bundle:linux-agents
       - task: install:frontend:deps
       - task: generate:bindings
         vars:

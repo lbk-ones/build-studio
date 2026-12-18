@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+func (s *Service) FetchSSHHostKey(ctx context.Context, host string) (studio.SSHHostKey, error) {
+	return studio.FetchSSHHostKey(ctx, host)
+}
+
 func (s *Service) SSHOpen(ctx context.Context, credentialID, revision, confirmedFingerprint string, cols, rows int, filesOnly bool) (studio.SSHConnection, error) {
 	return s.core.SSHOpen(ctx, credentialID, revision, confirmedFingerprint, cols, rows, filesOnly)
 }

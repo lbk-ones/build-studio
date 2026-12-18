@@ -1,14 +1,22 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { Check, Copy, Terminal } from 'lucide-vue-next'
 import { copyText, errorText } from '../studio'
 
-const props = defineProps<{ host: string; username: string; auth: string }>()
+const props = defineProps<{ host: string; username: string; auth: string; algorithm?: string }>()
 const sections = ['连接', '指纹与密钥', 'SFTP 文件'] as const
 const current = ref<typeof sections[number]>('连接')
 const copied = ref('')
 const error = ref('')
 let timer: ReturnType<typeof setTimeout>
+
+const lastAlgorithm = ref('')
+watch(() => props.host, () => { lastAlgorithm.value = '' })
+watch(() => props.algorithm, value => {
+  if (!value) return
+  lastAlgorithm.value = value
+  current.value = '指纹与密钥'
+})
 
 // 只把可直接作为命令行参数的目标代入示例。IPv6 用方括号区分地址和端口。
 const connection = computed(() => {
@@ -47,16 +55,24 @@ const connection = computed(() => {
 
 const examples = computed(() => {
   switch (current.value) {
-    case '指纹与密钥':
+    case '指纹与密钥': {
+      const algorithm = lastAlgorithm.value
+      const type = !algorithm || algorithm === 'ssh-ed25519' ? 'ed25519'
+        : algorithm === 'ssh-rsa' ? 'rsa'
+        : /^ecdsa-sha2-nistp(256|384|521)$/.test(algorithm) ? 'ecdsa' : ''
+      if (!type) return { help: '请向服务器管理员核对 ' + algorithm + ' 主机指纹。', commands: [] }
+      const file = 'ssh_host_' + type + '_key.pub'
       return {
-        help: '请在服务器上核对主机公钥，取输出中的 SHA256 指纹。以下以 Ed25519 为例。',
+        help: (algorithm ? '最近获取的密钥类型为 ' + algorithm + '。' : '下方以 Ed25519 为例。') +
+          '请在服务器控制台核对主机公钥，比较以 SHA256: 开头的完整指纹。',
         commands: [
-          ['主机指纹 · Linux / macOS', 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256'],
-          ['主机指纹 · Windows PowerShell', 'ssh-keygen -lf "$env:ProgramData\\ssh\\ssh_host_ed25519_key.pub" -E sha256'],
+          ['主机指纹 · Linux / macOS', 'ssh-keygen -lf /etc/ssh/' + file + ' -E sha256'],
+          ['主机指纹 · Windows PowerShell', 'ssh-keygen -lf "$env:ProgramData\\ssh\\' + file + '" -E sha256'],
           ['在本机生成密钥对', 'ssh-keygen -t ed25519'],
           ['在本机查看公钥', 'ssh-keygen -y -f ~/.ssh/id_ed25519'],
         ],
       }
+    }
     case 'SFTP 文件':
       return {
         help: '在 sftp> 提示符下使用。上传或下载前，请替换示例文件名并检查目标路径。',

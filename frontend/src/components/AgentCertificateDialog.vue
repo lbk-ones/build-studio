@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue'
 import { CircleCheck, Copy, FileKey2, ShieldCheck } from 'lucide-vue-next'
+import { agentHTTPSAddress } from '../agentSetup'
 import { api, copyText, errorText, useStudio, type AgentCertificate } from '../studio'
 import Modal from './Modal.vue'
 
@@ -31,13 +32,7 @@ async function copyPath(path: string) {
 
 function apply() {
   if (!result.value) return
-  const name = result.value.host
-  const value = host.value.trim()
-  const authority = name.includes(':') ? '[' + name + ']' : name
-  const port = value.split(':').length > 2 && !value.includes(']') && !value.includes('://')
-    ? '' : value.match(/:(\d+)\/?$/)?.[1]
-  const suffix = port ? ':' + port : /^https?:\/\//i.test(value) ? '' : ':18765'
-  emit('apply', result.value, 'https://' + authority + suffix)
+  emit('apply', result.value, agentHTTPSAddress(host.value, result.value.host))
 }
 </script>
 

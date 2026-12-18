@@ -3,6 +3,8 @@
 
 export type {
     AgentCertificate,
+    AgentDeployRequest,
+    AgentDeployResult,
     AgentExecutionPage,
     AgentNode,
     AgentNodeRequest,
@@ -10,6 +12,8 @@ export type {
     AgentOperationPage,
     AgentToolInstall,
     AgentToolPreset,
+    AgentUpdateRequest,
+    AgentUpdateResult,
     Artifact,
     ArtifactGroup,
     Component,
@@ -32,6 +36,7 @@ export type {
     SSHConnection,
     SSHDirectory,
     SSHEntry,
+    SSHHostKey,
     SSHOutput,
     Stage,
     Step,

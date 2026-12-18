@@ -31,6 +31,7 @@ type Studio struct {
 	restarting          bool
 	wg                  sync.WaitGroup
 	agents              *agentConnections
+	agentDeployCancel   context.CancelFunc
 	sshSessions         map[string]*sshSession
 }
 
@@ -101,6 +102,9 @@ func (s *Studio) Close() {
 	for _, session := range s.sshSessions {
 		session.cancel()
 	}
+	if s.agentDeployCancel != nil {
+		s.agentDeployCancel()
+	}
 	s.pump()
 	s.mu.Unlock()
 	s.wg.Wait()
@@ -113,12 +117,16 @@ func (s *Studio) Close() {
 func (s *Studio) Busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.jobs) > 0 || len(s.toolInstalls) > 0 || len(s.sshSessions) > 0 || s.agents.shellBusy()
+	return len(s.jobs) > 0 || len(s.toolInstalls) > 0 || len(s.sshSessions) > 0 || s.agentDeployCancel != nil || s.agents.shellBusy()
 }
 
 // RestartWhenIdle reserves the idle engine until the updater hands off to the new process.
 func (s *Studio) RestartWhenIdle(restart func() error) error {
 	s.mu.Lock()
+	if s.agentDeployCancel != nil {
+		s.mu.Unlock()
+		return fmt.Errorf("请等待 Agent 部署完成后再重启更新")
+	}
 	if len(s.sshSessions) != 0 {
 		s.mu.Unlock()
 		return fmt.Errorf("请先断开 SSH 会话，再重启更新")

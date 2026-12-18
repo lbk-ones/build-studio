@@ -31,13 +31,15 @@ type DesktopInfo struct {
 // Service 是注册到 Wails 的桌面服务。项目、流水线和执行请求交由 Studio 处理，
 // 窗口、原生对话框和系统文件管理器由 Wails 提供。
 type Service struct {
-	core         *studio.Studio
-	app          *application.App
-	window       *application.WebviewWindow
-	tray         bool
-	quit         func()
-	updateMu     sync.Mutex
-	updateDigest string
+	core          *studio.Studio
+	app           *application.App
+	window        *application.WebviewWindow
+	tray          bool
+	quit          func()
+	updateMu      sync.Mutex
+	updateDigest  string
+	certMu        sync.Mutex
+	generatedCert *studio.AgentCertificate
 }
 
 // New 创建待注册的桌面服务，绑定构建引擎、Wails 应用和主窗口。

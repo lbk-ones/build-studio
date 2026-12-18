@@ -6,7 +6,7 @@
 import * as agentprotocol$0 from "../../pkg/agentprotocol/models.js";
 
 /**
- * AgentCertificate 只包含公钥证书和展示信息。私钥只写入用户选择的目录。
+ * AgentCertificate 只包含公钥证书和展示信息，私钥内容不返回界面。
  */
 export interface AgentCertificate {
     "host": string;
@@ -17,6 +17,24 @@ export interface AgentCertificate {
     "pem": string;
 }
 
+export interface AgentDeployRequest {
+    "node": AgentNodeRequest;
+    "credentialId": string;
+    "revision": string;
+    "confirmedFingerprint": string;
+    "autostart": boolean;
+}
+
+export interface AgentDeployResult {
+    "fingerprint": string;
+    "nodeId": string;
+    "arch": string;
+    "directory": string;
+    "service": string;
+    "userService": boolean;
+    "testError": string;
+}
+
 export interface AgentExecutionPage {
     "page": number;
     "total": number;
@@ -25,6 +43,7 @@ export interface AgentExecutionPage {
 
 export interface AgentNode {
     "tlsCertificate"?: AgentCertificate | null;
+    "sshCredentialId"?: string;
     "id": string;
     "name": string;
     "tags": string[] | null;
@@ -34,6 +53,8 @@ export interface AgentNode {
     "address": string;
     "connectionError"?: string;
     "version": string;
+    "bundledVersion"?: string;
+    "versionStatus"?: string;
     "lastSeen": string;
     "capabilities": agentprotocol$0.Capabilities;
     "health": agentprotocol$0.Health;
@@ -83,6 +104,21 @@ export interface AgentToolPreset {
     "name": string;
     "label": string;
     "versions": string[] | null;
+}
+
+export interface AgentUpdateRequest {
+    "nodeId": string;
+    "address": string;
+    "credentialId": string;
+    "revision": string;
+    "confirmedFingerprint": string;
+    "expectedVersion": string;
+}
+
+export interface AgentUpdateResult {
+    "fingerprint": string;
+    "version": string;
+    "warning": string;
 }
 
 /**
@@ -847,6 +883,12 @@ export interface SSHEntry {
     "mode": string;
     "directory": boolean;
     "link": boolean;
+}
+
+export interface SSHHostKey {
+    "address": string;
+    "algorithm": string;
+    "fingerprint": string;
 }
 
 export interface SSHOutput {

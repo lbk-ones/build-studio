@@ -3,15 +3,20 @@ package studio
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +24,117 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 )
+
+func TestFetchSSHHostKey(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authStarted atomic.Bool
+	config := &ssh.ServerConfig{
+		NoClientAuth: true,
+		NoClientAuthCallback: func(ssh.ConnMetadata) (*ssh.Permissions, error) {
+			authStarted.Store(true)
+			return nil, nil
+		},
+	}
+	config.AddHostKey(signer)
+	addr := serveTestSSH(t, config, nil)
+	got, err := FetchSSHHostKey(t.Context(), " "+addr+" ")
+	want := SSHHostKey{Address: addr, Algorithm: ssh.KeyAlgoED25519, Fingerprint: ssh.FingerprintSHA256(signer.PublicKey())}
+	if err != nil || got != want || authStarted.Load() {
+		t.Fatalf("host key lookup: %+v, %v, authentication started: %t", got, err, authStarted.Load())
+	}
+	for _, invalid := range []string{"", "user@host", "ssh://host", "host:0", "host:65536"} {
+		if key, err := FetchSSHHostKey(t.Context(), invalid); err == nil || key != (SSHHostKey{}) {
+			t.Fatalf("unexpected result for %q: %+v, %v", invalid, key, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := FetchSSHHostKey(ctx, addr); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled lookup: %v", err)
+	}
+}
+
+func TestSSHPinnedHostWithMultipleKeys(t *testing.T) {
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attempts atomic.Int32
+	config := &ssh.ServerConfig{
+		PasswordCallback: func(_ ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
+			attempts.Add(1)
+			if string(password) != "test-only" {
+				return nil, ssh.ErrNoAuth
+			}
+			return nil, nil
+		},
+	}
+	pins := make(map[string]string)
+	for _, key := range []any{edKey, ecKey, rsaKey} {
+		signer, err := ssh.NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config.AddHostKey(signer)
+		pins[signer.PublicKey().Type()] = ssh.FingerprintSHA256(signer.PublicKey())
+	}
+	addr := serveTestSSH(t, config, nil)
+	secret := credentialSecret{Secret: "test-only"}
+	for typ, pin := range pins {
+		t.Run(typ, func(t *testing.T) {
+			h := &sshSession{ctx: t.Context()}
+			item := Credential{Host: addr, Username: "tester", Auth: "password", HostKey: pin}
+			before := attempts.Load()
+			got, err := h.connect(item, secret, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.client.Close()
+			if got != pin || attempts.Load()-before != 1 {
+				t.Fatalf("got fingerprint %q, auth attempts %d", got, attempts.Load()-before)
+			}
+		})
+	}
+	item := Credential{Host: addr, Username: "tester", Auth: "password", HostKey: "SHA256:" + strings.Repeat("A", 43)}
+	before := attempts.Load()
+	client, err := connectSSH(t.Context(), item, secret)
+	if err == nil {
+		client.Close()
+		t.Fatal("accepted an unrelated fingerprint")
+	}
+	if !strings.Contains(err.Error(), "主机指纹与凭证不匹配") || attempts.Load() != before {
+		t.Fatalf("unexpected mismatch result: %v, auth attempts %d", err, attempts.Load()-before)
+	}
+	for typ, pin := range pins {
+		if strings.Count(err.Error(), typ+" "+pin) != 1 {
+			t.Errorf("expected one fingerprint for %s in %v", typ, err)
+		}
+	}
+	item.HostKey = pins[ssh.KeyAlgoED25519]
+	client, err = connectSSH(t.Context(), item, credentialSecret{Secret: "wrong-password"})
+	if err == nil {
+		client.Close()
+		t.Fatal("accepted the wrong password")
+	}
+	if attempts.Load()-before != 1 || strings.Contains(err.Error(), "主机指纹") {
+		t.Fatalf("password failure retried or misreported: %v, auth attempts %d", err, attempts.Load()-before)
+	}
+}
 
 func TestSSHFirstUseAndFiles(t *testing.T) {
 	const password = "test-only"

@@ -42,7 +42,7 @@ func (g *agentConnections) dispatch(ctx context.Context, agentID string, session
 			lastPing = now
 		}
 		g.mu.Lock()
-		ready := session.ready && g.sessions[agentID] == session
+		ready := session.ready && g.sessions[agentID] == session && g.updating != agentID
 		g.mu.Unlock()
 		if !ready {
 			continue
@@ -53,6 +53,9 @@ func (g *agentConnections) dispatch(ctx context.Context, agentID string, session
 			Where("sent_at <= ?", now.Add(-5*time.Second).Unix()).Order("rowid").Limit(32).All()
 		if err != nil {
 			return
+		}
+		if g.isUpdating(agentID) {
+			continue
 		}
 		for _, row := range rows {
 			kind, commandID := row["kind"].String(), row["id"].String()

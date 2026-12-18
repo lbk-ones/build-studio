@@ -7,7 +7,11 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
-func (s *Service) Agents() ([]studio.AgentNode, error) { return s.core.Agents() }
+func (s *Service) Agents() ([]studio.AgentNode, error) {
+	nodes, err := s.core.Agents()
+	studio.DescribeAgentVersions(nodes, agentPrograms)
+	return nodes, err
+}
 
 func (s *Service) AddAgent(request studio.AgentNodeRequest) (studio.AgentNode, error) {
 	return s.core.AddAgent(request)

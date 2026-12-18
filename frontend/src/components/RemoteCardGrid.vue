@@ -12,15 +12,16 @@ export type RemoteCardItem = {
 }
 </script>
 
-<script setup lang="ts">
+<script setup lang="ts" generic="Item extends RemoteCardItem">
 import { ArrowUpRight, LoaderCircle, Server, SquareTerminal, Terminal } from 'lucide-vue-next'
 
 defineProps<{
-  items: RemoteCardItem[]
+  items: Item[]
   kind: 'agent' | 'shell' | 'ssh'
   action: string
   disabled?: boolean
   selected?: string
+  checked?: ReadonlySet<string>
 }>()
 defineEmits<{ open: [id: string] }>()
 const icons = { agent: Server, shell: Terminal, ssh: SquareTerminal }
@@ -29,7 +30,7 @@ const icons = { agent: Server, shell: Terminal, ssh: SquareTerminal }
 <template>
   <div class="remote-cards" :data-kind="kind">
     <article v-for="item in items" :key="item.id" class="remote-card card"
-      :class="{ highlighted: selected === item.id, unavailable: disabled || item.disabled || item.busy }">
+      :class="{ highlighted: selected === item.id || checked?.has(item.id), unavailable: disabled || item.disabled || item.busy }">
       <div class="identity">
         <span class="marker"><component :is="icons[kind]" :size="18" /></span>
         <div class="heading">
@@ -42,6 +43,7 @@ const icons = { agent: Server, shell: Terminal, ssh: SquareTerminal }
           <code class="truncate" :title="item.address">{{ item.address }}</code>
         </div>
       </div>
+      <slot name="meta" :item="item" />
       <div class="card-foot">
         <span class="detail truncate" :title="item.detail">{{ item.detail }}</span>
         <div v-if="$slots.actions" class="actions"><slot name="actions" :id="item.id" /></div>

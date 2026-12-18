@@ -23,7 +23,7 @@ import (
 	"build-studio/internal/agentwire"
 )
 
-// AgentCertificate 只包含公钥证书和展示信息。私钥只写入用户选择的目录。
+// AgentCertificate 只包含公钥证书和展示信息，私钥内容不返回界面。
 type AgentCertificate struct {
 	Host            string `json:"host"`
 	CertificatePath string `json:"certificatePath"`

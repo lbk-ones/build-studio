@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import type { FormInstance } from 'element-plus'
-import { KeyRound, Plus, Terminal, Trash2 } from 'lucide-vue-next'
+import { Fingerprint, KeyRound, Plus, Terminal, Trash2 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import SshCredentialCommands from '../components/SshCredentialCommands.vue'
-import { api, credentialKinds, errorText, requiredField, useStudio, type Credential, type CredentialRequest } from '../studio'
+import { api, credentialKinds, errorText, requiredField, useStudio, type Credential, type CredentialRequest, type SSHHostKey } from '../studio'
 
 const store = useStudio()
 const items = ref<Credential[]>([])
@@ -17,6 +17,48 @@ const sshCredential = computed(() => draft.value?.credential.kind === 'ssh')
 const s3Credential = computed(() => draft.value?.credential.kind === 's3')
 const usernameLabel = computed(() => s3Credential.value ? 'Access Key ID' : '用户名')
 const secretLabel = computed(() => s3Credential.value ? 'Secret Access Key' : '密码或令牌')
+const lookup = shallowRef<ReturnType<typeof api.FetchSSHHostKey>>()
+const candidate = shallowRef<SSHHostKey>()
+const lookupError = ref('')
+const checkingKey = computed(() => !!lookup.value || !!candidate.value)
+const replacingKey = computed(() => {
+  const pin = draft.value?.credential.hostKey.trim()
+  return !!pin && pin !== candidate.value?.fingerprint
+})
+
+function clearLookup() {
+  const request = lookup.value
+  lookup.value = undefined
+  candidate.value = undefined
+  lookupError.value = ''
+  void request?.cancel().catch(() => {})
+}
+
+// 旧地址的响应不得写回已切换的凭证。
+watch([draft, sshCredential, () => draft.value?.credential.host, () => draft.value?.credential.hostKey], clearLookup, { flush: 'sync' })
+onUnmounted(clearLookup)
+
+async function fetchHostKey() {
+  const host = draft.value?.credential.host.trim()
+  if (!host || !sshCredential.value || checkingKey.value || busy.value) return
+  lookupError.value = ''
+  const request = api.FetchSSHHostKey(host)
+  lookup.value = request
+  try {
+    const result = await request
+    if (lookup.value === request) candidate.value = result
+  } catch (error) {
+    if (lookup.value === request) lookupError.value = errorText(error)
+  } finally {
+    if (lookup.value === request) lookup.value = undefined
+  }
+}
+
+function confirmHostKey() {
+  if (!draft.value || !candidate.value) return
+  draft.value.credential.hostKey = candidate.value.fingerprint
+  clearLookup()
+}
 
 async function load() {
   try {
@@ -34,7 +76,7 @@ function edit(id?: string) {
 }
 
 async function save() {
-  if (!draft.value || busy.value) return
+  if (!draft.value || busy.value || checkingKey.value) return
   busy.value = true
   problem.value = ''
   try {
@@ -118,8 +160,26 @@ async function remove() {
             <el-option value="password" label="密码" /><el-option value="key" label="SSH 私钥" />
           </el-select></el-form-item>
           <el-form-item label="SSH 主机指纹">
-            <el-input v-model="draft.credential.hostKey" placeholder="SHA256:…" />
-            <small>留空时使用本机 known_hosts 验证服务器。</small>
+            <div class="field-inline">
+              <el-input v-model="draft.credential.hostKey" placeholder="SHA256:…" />
+              <el-button v-if="lookup" @click="clearLookup">取消获取</el-button>
+              <el-button v-else :disabled="!draft.credential.host.trim() || !!candidate" @click="fetchHostKey">
+                <Fingerprint :size="15" />获取主机指纹
+              </el-button>
+            </div>
+            <div v-if="candidate" class="host-key" role="status">
+              <strong>{{ candidate.address }} · {{ candidate.algorithm }}</strong>
+              <code>{{ candidate.fingerprint }}</code>
+              <p v-if="replacingKey" class="changed">与当前指纹不同，请确认服务器身份及密钥类型。原指纹为 <code>{{ draft.credential.hostKey }}</code></p>
+              <p>请通过服务器控制台或管理员核对指纹，确认一致后再填入。</p>
+              <div class="row-actions">
+                <el-button size="small" @click="clearLookup">取消</el-button>
+                <el-button size="small" type="primary" @click="confirmHostKey">{{ replacingKey ? '确认替换' : '确认并填入' }}</el-button>
+              </div>
+            </div>
+            <small v-else-if="lookup" role="status">正在获取服务器主机公钥，不会发送登录凭据…</small>
+            <small v-else-if="lookupError" class="changed" role="alert">{{ lookupError }}</small>
+            <small v-else>填写主机或主机:端口后可获取指纹，默认端口为 22。指纹留空时使用本机 known_hosts。</small>
           </el-form-item>
         </template>
         <template v-if="sshCredential && draft.credential.auth === 'key'">
@@ -137,9 +197,10 @@ async function remove() {
         </el-form-item>
         <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
       </el-form>
-      <SshCredentialCommands v-if="sshCredential" :host="draft.credential.host" :username="draft.credential.username" :auth="draft.credential.auth" />
+      <SshCredentialCommands v-if="sshCredential" :host="draft.credential.host" :username="draft.credential.username"
+        :auth="draft.credential.auth" :algorithm="candidate?.algorithm" />
     </div>
-    <template #footer><div class="row-actions dialog-footer-actions"><el-button :disabled="busy" @click="draft = undefined; problem = ''">取消</el-button><el-button type="primary" native-type="submit" form="credential-form" :loading="busy">保存凭证</el-button></div></template>
+    <template #footer><div class="row-actions dialog-footer-actions"><el-button :disabled="busy" @click="draft = undefined; problem = ''">取消</el-button><el-button type="primary" native-type="submit" form="credential-form" :loading="busy" :disabled="checkingKey">保存凭证</el-button></div></template>
   </Modal>
   <Modal v-if="removal" title="删除凭证" :busy="busy" @close="removal = undefined; problem = ''">
     <p>永久删除「{{ removal.name }}」？</p>
@@ -150,6 +211,11 @@ async function remove() {
 
 <style scoped>
 .with-commands { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 22px; align-items: start; }
+.field-inline .ep-input { min-width: 0; }
+.host-key { width: 100%; display: grid; gap: 7px; margin-top: 9px; padding: 12px; border: 1px solid #ded7f8; background: #f7f6ff; border-radius: 9px; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.host-key code { user-select: all; color: var(--accent-dark); }
+.host-key .row-actions { justify-content: flex-end; }
+.changed { color: #a8223b; overflow-wrap: anywhere; }
 @media (max-width: 780px) {
   .with-commands { grid-template-columns: minmax(0, 1fr); }
 }

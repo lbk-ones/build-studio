@@ -69,6 +69,10 @@ func (s *Studio) AgentSSHCredentials(agentID string) ([]Credential, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.matchingSSHCredentials(scope)
+}
+
+func (s *Studio) matchingSSHCredentials(scope *agentSSHScope) ([]Credential, error) {
 	items, err := s.Credentials()
 	if err != nil {
 		return nil, err
@@ -126,6 +130,9 @@ func (s *Studio) StartAgentShell(ctx context.Context, id, name string) (string, 
 	s.mu.Unlock()
 	session := g.sessions[id]
 	switch {
+	case g.updating == id:
+		g.mu.Unlock()
+		return "", fmt.Errorf("Agent 正在更新，请稍后再执行命令")
 	case session == nil || !session.ready || time.Now().Unix()-session.last.Load() >= 45:
 		g.mu.Unlock()
 		return "", fmt.Errorf("Agent 已离线，请检查节点连接")
