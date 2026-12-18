@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -373,9 +374,9 @@ func (s *Studio) Executions() ([]Execution, error) {
 	return listJSON[Execution](s.db.Model("execution").Order("created_at DESC, rowid DESC"), "record")
 }
 
-// ExecutionPage 按创建时间倒序分页，可按状态和项目筛选。
+// ExecutionPage 按创建时间倒序分页，先按状态、项目和关键字筛选。侧栏计数始终覆盖全部记录。
 // projectID 为 other 时包含独立执行和已移除项目的记录。
-func (s *Studio) ExecutionPage(ctx context.Context, page int, status, projectID string) (ExecutionPage, error) {
+func (s *Studio) ExecutionPage(ctx context.Context, page int, status, projectID, keyword string) (ExecutionPage, error) {
 	const pageSize = 10
 	const noProject = "NOT EXISTS (SELECT 1 FROM project WHERE project.id = execution.project_id)"
 	result := ExecutionPage{Items: []Execution{}, ProjectCounts: make(map[string]int)}
@@ -398,6 +399,19 @@ func (s *Studio) ExecutionPage(ctx context.Context, page int, status, projectID 
 			query = query.Where(noProject)
 		default:
 			query = query.Where("project_id", projectID)
+		}
+		if term := strings.TrimSpace(keyword); term != "" {
+			// # 后跟数字时精确匹配项目内编号，其余文本用 instr 按字面搜索，保留 % 和 _。
+			if number, err := strconv.Atoi(strings.TrimPrefix(term, "#")); strings.HasPrefix(term, "#") && err == nil {
+				query = query.Where("number", number)
+			} else {
+				query = query.Where(`(instr(lower(json_extract(record, '$.projectName')), lower(?)) > 0
+					OR instr(lower(json_extract(record, '$.pipeline')), lower(?)) > 0
+					OR instr(lower(coalesce(nullif(json_extract(record, '$.agentName'), ''), '本机')), lower(?)) > 0
+					OR instr(lower(json_extract(record, '$.tag.name')), lower(?)) > 0
+					OR instr(lower(json_extract(record, '$.tag.code')), lower(?)) > 0)`,
+					term, term, term, term, term)
+			}
 		}
 		result.Total, err = query.Count()
 		if err != nil {

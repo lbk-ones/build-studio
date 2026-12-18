@@ -55,6 +55,13 @@ func (s *Service) UpdateAgent(ctx context.Context, request studio.AgentUpdateReq
 	})
 }
 
+// RestartAgent 使用原部署账户重启已安装的 Agent，并重新连接测试。
+func (s *Service) RestartAgent(ctx context.Context, request studio.AgentUpdateRequest) (studio.AgentUpdateResult, error) {
+	return s.core.RestartAgent(ctx, request, func(stage string) {
+		s.app.Event.Emit("agent:restart", map[string]string{"id": request.NodeID, "stage": stage})
+	})
+}
+
 // PickAgentCertificate 只导入服务器的公钥证书。
 func (s *Service) PickAgentCertificate() (*studio.AgentCertificate, error) {
 	path, err := s.app.Dialog.OpenFile().SetTitle("选择 Agent 服务器证书 server.crt").

@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"build-studio/internal/agentruntime"
 	p "build-studio/pkg/agentprotocol"
@@ -98,6 +99,29 @@ func TestAgentSSHDeployment(t *testing.T) {
 	var failChecksum, denyLinger, failRestart atomic.Bool
 	updated := bytes.Repeat([]byte("new-agent"), 13000)
 	done := make(chan error, 1)
+	firstCtx, stopFirst := context.WithCancel(ctx)
+	defer stopFirst()
+	startAgent := func(parent context.Context, socket net.Listener, initial bool) error {
+		var cfg agentruntime.Config
+		data, err := read("agent.json")
+		if err != nil || json.Unmarshal(data, &cfg) != nil || cfg.Listen != "0.0.0.0:"+port ||
+			cfg.TLSCertFile != "server.crt" || cfg.TLSKeyFile != "server.key" || initial && cfg.Shell.Enabled {
+			return errors.New("unexpected configuration")
+		}
+		cfg.TLSCertFile = filepath.Join(root, cfg.TLSCertFile)
+		cfg.TLSKeyFile = filepath.Join(root, cfg.TLSKeyFile)
+		agent, err := agentruntime.Open(root, "deploy-test", cfg)
+		if err != nil {
+			return err
+		}
+		go func() {
+			err := agent.Serve(parent, socket)
+			agent.Close()
+			done <- err
+		}()
+		return nil
+	}
+	var reloadConfig atomic.Bool
 	run := func(cmd string, channel ssh.Channel) error {
 		commands.Add(1)
 		if strings.Contains(cmd, node.Password) || strings.Contains(cmd, "PRIVATE KEY") {
@@ -121,6 +145,11 @@ func TestAgentSSHDeployment(t *testing.T) {
 			return nil
 		case strings.Contains(cmd, "show --property=FragmentPath --value "+unit):
 			return nil
+		case strings.Contains(cmd, "[ -f agent.log ]") && strings.Contains(cmd, "command -v nohup"):
+			return nil
+		case strings.Contains(cmd, "old=./buildstudio-agent\n") && strings.HasSuffix(cmd, restartBackground):
+			restarts.Add(1)
+			return nil
 		case strings.Contains(cmd, "cd "+remote+"/"+updateDir+" && sha256sum --check"):
 			manifest, err := io.ReadAll(channel)
 			b, readErr := read(updateDir + "/next")
@@ -138,6 +167,25 @@ func TestAgentSSHDeployment(t *testing.T) {
 			restarts.Add(1)
 			if failRestart.Swap(false) {
 				return errors.New("cannot start new agent")
+			}
+			if reloadConfig.Swap(false) {
+				// 模拟 systemd 停止旧实例并在原地址用修改后的配置启动真实 Agent。
+				stopFirst()
+				if err := <-done; err != nil {
+					done <- err
+					return err
+				}
+				socket, err := net.Listen("tcp", listener.Addr().String())
+				if err == nil {
+					err = startAgent(ctx, socket, false)
+				}
+				if err != nil {
+					if socket != nil {
+						socket.Close()
+					}
+					done <- err
+					return err
+				}
 			}
 			return nil
 		case strings.Contains(cmd, "sha256sum --check"):
@@ -164,24 +212,7 @@ func TestAgentSSHDeployment(t *testing.T) {
 		case strings.Contains(cmd, "systemctl --user") && strings.Contains(cmd, "enable "+remote+"/"+unit) &&
 			strings.Contains(cmd, "start "+unit) && strings.Contains(cmd, "is-enabled --quiet "+unit) && strings.Contains(cmd, "is-active --quiet "+unit):
 			starts.Add(1)
-			var cfg agentruntime.Config
-			data, err := read("agent.json")
-			if err != nil || json.Unmarshal(data, &cfg) != nil || cfg.Listen != "0.0.0.0:"+port ||
-				cfg.TLSCertFile != "server.crt" || cfg.TLSKeyFile != "server.key" || cfg.Shell.Enabled {
-				return errors.New("unexpected configuration")
-			}
-			cfg.TLSCertFile = filepath.Join(root, cfg.TLSCertFile)
-			cfg.TLSKeyFile = filepath.Join(root, cfg.TLSKeyFile)
-			agent, err := agentruntime.Open(root, "deploy-test", cfg)
-			if err != nil {
-				return err
-			}
-			go func() {
-				err := agent.Serve(ctx, listener)
-				agent.Close()
-				done <- err
-			}()
-			return nil
+			return startAgent(firstCtx, listener, true)
 		}
 		return errors.New("unexpected SSH command")
 	}
@@ -365,6 +396,112 @@ func TestAgentSSHDeployment(t *testing.T) {
 		checkFiles(updated)
 		if got, err := s.updateNode(node.ID); err != nil || got.SSHCredentialID != credential.ID || got.TLSCertificate.PEM != cert.PEM {
 			t.Fatal("successful update lost credential or TLS binding", err)
+		}
+	})
+	t.Run("restart", func(t *testing.T) {
+		request := AgentUpdateRequest{NodeID: node.ID, Address: node.Address, CredentialID: credential.ID, Revision: credential.Revision}
+		restart := func() (AgentUpdateResult, error) {
+			return s.RestartAgent(ctx, request, func(stage string) {
+				if strings.Contains(stage, "上传") || strings.Contains(stage, "替换") {
+					t.Errorf("restart tried to change the executable: %s", stage)
+				}
+			})
+		}
+		initial := restarts.Load()
+		probe, err := restart()
+		if err != nil || probe.Fingerprint != check.Fingerprint || restarts.Load() != initial {
+			t.Fatalf("restart skipped SSH trust: %+v, %v", probe, err)
+		}
+		request.ConfirmedFingerprint = probe.Fingerprint
+		request.Revision = "stale"
+		if _, err := restart(); err == nil {
+			t.Fatal("accepted stale SSH credential for restart")
+		}
+		request.Revision = credential.Revision
+		s.agents.mu.Lock()
+		previous := s.agents.sessions[node.ID]
+		previous.shell = &agentShellRun{expires: time.Now().Add(time.Minute), update: p.ShellEvent{State: p.Running}}
+		s.agents.mu.Unlock()
+		if _, err := restart(); err == nil || !strings.Contains(err.Error(), "Shell") {
+			t.Fatalf("active Shell did not block restart: %v", err)
+		}
+		s.agents.mu.Lock()
+		previous.shell = nil
+		s.agents.mu.Unlock()
+
+		conn, _, err := s.agentDeploySSH(ctx, "127.0.0.1", credential.ID, credential.Revision, probe.Fingerprint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		client, err := sftp.NewClient(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer client.Close()
+		writeConfig := func(data []byte) {
+			t.Helper()
+			if err := client.Remove(remote + "/agent.json"); err != nil {
+				t.Fatal(err)
+			}
+			if err := (deployFile{"agent.json", data, 0600}).upload(client, remote+"/agent.json"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		original, err := read("agent.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, invalid := range [][]byte{
+			[]byte("{"),
+			bytes.Replace(original, []byte(node.ID), []byte(p.ID()), 1),
+			bytes.Replace(original, []byte("0.0.0.0:"+port), []byte("bad listen"), 1),
+			bytes.Replace(original, []byte("server.key"), nil, 1),
+		} {
+			writeConfig(invalid)
+			if _, err := restart(); err == nil || !strings.Contains(err.Error(), "agent.json") || strings.Contains(err.Error(), node.Password) {
+				t.Fatalf("expected safe configuration error: %v", err)
+			}
+		}
+		if restarts.Load() != initial {
+			t.Fatal("restarted before passing safety checks")
+		}
+		writeConfig(bytes.Replace(original, []byte(`"enabled": false`), []byte(`"enabled": true`), 1))
+		before := map[string][]byte{}
+		for _, name := range []string{"agent.json", "server.crt", "server.key", "buildstudio-agent", unit} {
+			before[name], err = read(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		failRestart.Store(true)
+		if _, err := restart(); err == nil || !strings.Contains(err.Error(), "重启") || restarts.Load() != initial+1 {
+			t.Fatalf("restart failure should not trigger rollback or a second restart: %v", err)
+		}
+		reloadConfig.Store(true)
+		result, err := restart()
+		if err != nil || result.Version != "deploy-test" || result.Warning != "" || restarts.Load() != initial+2 {
+			t.Fatalf("systemd restart: %+v, %v", result, err)
+		}
+		if got, err := s.updateNode(node.ID); err != nil || got.Capabilities.Shell == nil || !got.Capabilities.Shell.Enabled {
+			t.Fatalf("reconnected Agent did not pick up the changed shell setting: %v", err)
+		}
+		s.agents.mu.Lock()
+		current := s.agents.sessions[node.ID]
+		s.agents.mu.Unlock()
+		if previous == current || !s.agents.online(node.ID) || s.agents.isUpdating(node.ID) {
+			t.Fatal("restart did not release the node and verify a new session")
+		}
+		for name, original := range before {
+			if got, err := read(name); err != nil || !bytes.Equal(got, original) {
+				t.Fatalf("restart changed %s: %v", name, err)
+			}
+		}
+		if err := client.Remove(remote + "/" + unit); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := restart(); err != nil || restarts.Load() != initial+3 {
+			t.Fatalf("nohup restart: %v", err)
 		}
 	})
 	cancel()

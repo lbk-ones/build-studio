@@ -126,6 +126,14 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 .online-dot.unavailable { background: #ac7623; box-shadow: 0 0 0 3px #fff3da; }
 
 .main-area { overflow: auto; }
+// 仅放大当前显示的终端。保持标题栏和原有窗口尺寸，不移动或重建会话。
+.desktop:has(.terminal-expanded) {
+  grid-template-rows: 44px minmax(0, 1fr);
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .sidebar, .statusbar { display: none; }
+  .main-area { display: flex; flex-direction: column; }
+  .main-area > .page { flex: 1; min-height: 0; width: 100%; padding: 12px; }
+}
 .page { max-width: 1530px; margin: 0 auto; padding: 29px clamp(23px, 2.45vw, 40px) 35px; display: grid; gap: 20px; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 3px; }
 .page-heading h1 { font-size: 30px; line-height: 1.24; letter-spacing: -.035em; font-weight: 760; }

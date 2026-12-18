@@ -90,7 +90,7 @@ type agentConnections struct {
 	transfers sync.Mutex
 	wg        sync.WaitGroup
 	stopped   bool
-	updating  string // 正在更换程序的节点，暂停派发，仍接收心跳和连接测试。
+	updating  string // 正在更新或重启的节点，暂停派发，仍接收心跳和连接测试。
 	links     map[string]*agentLink
 	sessions  map[string]*agentSession
 }
@@ -211,7 +211,7 @@ func (s *Studio) saveAgent(request AgentNodeRequest, adding bool, sshCredentialI
 	}
 	nodeID, address := request.ID, request.Address
 	if s.agents.isUpdating(nodeID) {
-		return node, errors.New("Agent 正在更新，请稍后编辑节点")
+		return node, errors.New("Agent 正在更新或重启，请稍后编辑节点")
 	}
 	var sealed string
 	if request.Password != "" {
@@ -295,7 +295,7 @@ func writeAgentNode(db modeler, node AgentNode) error {
 
 func (s *Studio) DeleteAgent(agentID string) error {
 	if s.agents.isUpdating(agentID) {
-		return errors.New("Agent 正在更新，请稍后移除节点")
+		return errors.New("Agent 正在更新或重启，请稍后移除节点")
 	}
 	err := s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
 		node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")

@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/url"
 	"path"
 	"strings"
 	"time"
 
+	"build-studio/internal/agentruntime"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/pkg/sftp"
@@ -82,7 +84,7 @@ func (s *Studio) checkAgentIdle(node AgentNode, expected, bundled string) error 
 		return err
 	}
 	if count > 0 || current.Health.RunningTasks > 0 && s.agents.online(node.ID) {
-		return errors.New("节点有未结束的构建任务，请稍后再更新")
+		return errors.New("节点有未结束的构建任务，请稍后再试")
 	}
 	count, err = s.db.Model("agent_command").Where("agent_id", node.ID).
 		WhereIn("kind", []string{p.ToolInstall, p.ToolUpdate, p.ToolRemove}).
@@ -91,13 +93,25 @@ func (s *Studio) checkAgentIdle(node AgentNode, expected, bundled string) error 
 		return err
 	}
 	if count > 0 {
-		return errors.New("节点有未完成的工具链操作，请稍后再更新")
+		return errors.New("节点有未完成的工具链操作，请稍后再试")
 	}
 	return nil
 }
 
 // UpdateAgent 只从已登记节点推导目标主机和安装目录，不接受远程命令或本地文件路径。
 func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, programs fs.FS, report func(string)) (AgentUpdateResult, error) {
+	return s.maintainAgent(ctx, req, programs, false, report)
+}
+
+// RestartAgent 仅通过原部署账户重启现有程序，不依赖桌面端是否打包了 Linux Agent。
+func (s *Studio) RestartAgent(ctx context.Context, req AgentUpdateRequest, report func(string)) (AgentUpdateResult, error) {
+	if req.ExpectedVersion != "" {
+		return AgentUpdateResult{}, errors.New("重启不接受批量更新版本")
+	}
+	return s.maintainAgent(ctx, req, nil, true, report)
+}
+
+func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, programs fs.FS, restartOnly bool, report func(string)) (AgentUpdateResult, error) {
 	var result AgentUpdateResult
 	ctx, done, err := s.beginAgentDeployment(ctx)
 	if err != nil {
@@ -126,7 +140,10 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 			port = "80"
 		}
 	}
-	bundled := bundledAgentVersion(programs)
+	var bundled string
+	if req.ExpectedVersion != "" {
+		bundled = bundledAgentVersion(programs)
+	}
 	if err := s.checkAgentIdle(node, req.ExpectedVersion, bundled); err != nil {
 		return result, err
 	}
@@ -141,16 +158,12 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 	if err != nil {
 		return result, err
 	}
-	program, err := target.program(programs)
-	if err != nil {
-		return result, err
-	}
 	files, err := sftp.NewClient(conn)
 	if err != nil {
 		return result, fmt.Errorf("打开 SFTP 失败：%w", err)
 	}
 	defer files.Close()
-	if err := target.checkInstallation(conn, files, node.ID); err != nil {
+	if err := target.checkInstallation(conn, files, node.ID, restartOnly); err != nil {
 		return result, err
 	}
 	if req.ExpectedVersion != "" {
@@ -161,7 +174,7 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 	}
 	stage := path.Join(target.dir, updateDir)
 	if err := files.Mkdir(stage); err != nil {
-		return result, fmt.Errorf("无法新建 %s，请检查是否已有更新任务或未处理的备份：%w", stage, err)
+		return result, fmt.Errorf("无法新建 %s，请检查是否已有维护任务或未处理的备份：%w", stage, err)
 	}
 	// 暂存目录同时充当远端互斥锁。替换结果不确定时保留备份以供恢复。
 	keep := false
@@ -169,29 +182,37 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 		if keep {
 			return
 		}
-		for _, name := range []string{"next", "previous", "candidate"} {
-			_ = files.Remove(path.Join(stage, name))
+		if !restartOnly {
+			for _, name := range []string{"next", "previous", "candidate"} {
+				_ = files.Remove(path.Join(stage, name))
+			}
 		}
 		_ = files.RemoveDirectory(stage)
 	}()
 	if err := files.Chmod(stage, 0700); err != nil {
 		return result, err
 	}
-	report("上传新版 Agent 程序")
-	next := deployFile{"next", program, 0700}
-	if err := next.upload(files, path.Join(stage, "next")); err != nil {
-		return result, fmt.Errorf("上传 Agent 失败：%w", err)
-	}
-	report("校验程序 SHA-256")
-	if err := verifyDeployFiles(conn, stage, fmt.Sprintf("%x  next\n", sha256.Sum256(program))); err != nil {
-		return result, err
+	if !restartOnly {
+		program, err := target.program(programs)
+		if err != nil {
+			return result, err
+		}
+		report("上传新版 Agent 程序")
+		next := deployFile{"next", program, 0700}
+		if err := next.upload(files, path.Join(stage, "next")); err != nil {
+			return result, fmt.Errorf("上传 Agent 失败：%w", err)
+		}
+		report("校验程序 SHA-256")
+		if err := verifyDeployFiles(conn, stage, fmt.Sprintf("%x  next\n", sha256.Sum256(program))); err != nil {
+			return result, err
+		}
 	}
 
 	g := s.agents
 	g.mu.Lock()
 	if session := g.sessions[node.ID]; session != nil && session.shell != nil && session.shell.update.State == p.Running && time.Now().Before(session.shell.expires) {
 		g.mu.Unlock()
-		return result, errors.New("请等待节点的 Shell 命令结束后再更新")
+		return result, errors.New("请等待节点的 Shell 命令结束后再试")
 	}
 	g.updating = node.ID
 	g.mu.Unlock()
@@ -200,7 +221,14 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 		return result, err
 	}
 	if deadline, _ := ctx.Deadline(); time.Until(deadline) < 50*time.Second {
-		return result, errors.New("上传耗时过长，未替换程序，请检查网络后重试")
+		return result, errors.New("准备耗时过长，未重启 Agent，请检查网络后重试")
+	}
+	if restartOnly {
+		report("按原启动方式重启 Agent，重新加载配置")
+		if err := s.restartAndProbe(ctx, node.ID, target, conn, "", report); err != nil {
+			return result, fmt.Errorf("%w，请检查 %s/agent.json 和服务日志", err, target.dir)
+		}
+		return s.finishAgentMaintenance(ctx, node, req.CredentialID, "重启")
 	}
 	report("备份旧程序并原子替换")
 	exe := path.Join(target.dir, "buildstudio-agent")
@@ -223,13 +251,7 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 		return result, fmt.Errorf("无法确认替换结果，请检查 %s 和备份 %s：%w", exe, previous, err)
 	}
 	restart := func(old string) error {
-		if err := target.restart(conn, old); err != nil {
-			return fmt.Errorf("重启失败：%w", err)
-		}
-		// 丢弃旧的 WebSocket，只有新握手和 Ping 均成功才算更新完成。
-		g.reload(node.ID)
-		report("重新连接并测试 Agent")
-		if err := s.waitAgent(ctx, node.ID); err != nil {
+		if err := s.restartAndProbe(ctx, node.ID, target, conn, old, report); err != nil {
 			return err
 		}
 		if old == "previous" && req.ExpectedVersion != "" {
@@ -256,7 +278,25 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 		return result, fmt.Errorf("更新失败，已恢复旧程序并通过连接测试：%w", err)
 	}
 	keep = false
-	err = s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+	return s.finishAgentMaintenance(ctx, node, req.CredentialID, "更新")
+}
+
+func (s *Studio) restartAndProbe(ctx context.Context, id string, target deployHost, conn *ssh.Client, old string, report func(string)) error {
+	if err := target.restart(conn, old); err != nil {
+		return fmt.Errorf("无法确认 Agent 重启成功：%w", err)
+	}
+	// 丢弃旧的 WebSocket，只有新握手和 Ping 均成功才算完成。
+	s.agents.reload(id)
+	report("重新连接并测试 Agent")
+	if err := s.waitAgent(ctx, id); err != nil {
+		return fmt.Errorf("Agent 已重启，但连接测试失败：%w", err)
+	}
+	return nil
+}
+
+func (s *Studio) finishAgentMaintenance(ctx context.Context, node AgentNode, credentialID, action string) (AgentUpdateResult, error) {
+	var result AgentUpdateResult
+	err := s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
 		current, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", node.ID), "record")
 		if err != nil {
 			return err
@@ -265,14 +305,14 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 			return errors.New("节点已改变")
 		}
 		result.Version = current.Version
-		if current.SSHCredentialID == req.CredentialID {
+		if current.SSHCredentialID == credentialID {
 			return nil
 		}
-		current.SSHCredentialID = req.CredentialID
+		current.SSHCredentialID = credentialID
 		return writeAgentNode(tx, current)
 	})
 	if err != nil {
-		result.Warning = "更新已完成，但未能记住 SSH 凭证：" + err.Error()
+		result.Warning = action + "已完成，但未能记住 SSH 凭证：" + err.Error()
 	}
 	s.changed()
 	return result, nil
@@ -295,8 +335,8 @@ func (target deployHost) checkInstalledVersion(conn *ssh.Client, expected string
 	return nil
 }
 
-// 只读取配置中的身份字段，不将内容返回给界面或写回服务器。
-func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client, id string) error {
+// 配置只用于核对身份和重启前检查，不将内容返回给界面或写回服务器。
+func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client, id string, restartOnly bool) error {
 	info, err := files.Lstat(target.dir)
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("未找到一键部署目录 %s，请检查 SSH 账户和 Agent 端口", target.dir)
@@ -304,7 +344,7 @@ func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client
 	for _, name := range []string{"buildstudio-agent", "agent.json"} {
 		info, err := files.Lstat(path.Join(target.dir, name))
 		if err != nil || !info.Mode().IsRegular() {
-			return fmt.Errorf("安装目录缺少常规文件 %s，已停止更新", name)
+			return fmt.Errorf("安装目录缺少常规文件 %s，已停止操作", name)
 		}
 	}
 	config, err := files.Open(path.Join(target.dir, "agent.json"))
@@ -319,14 +359,26 @@ func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client
 		AgentID string `json:"agentId"`
 	}
 	if err != nil || len(data) > limit || json.Unmarshal(data, &identity) != nil || identity.AgentID != id {
-		return errors.New("远端 agent.json 无效或节点 ID 不匹配，未替换程序")
+		return errors.New("远端 agent.json 无效或节点 ID 不匹配，已停止操作")
+	}
+	if restartOnly {
+		var cfg agentruntime.Config
+		if json.Unmarshal(data, &cfg) != nil {
+			return errors.New("远端 agent.json 字段格式错误，未重启 Agent")
+		}
+		if _, _, err := net.SplitHostPort(cfg.Listen); err != nil || cfg.MaxConcurrency < 0 || cfg.MaxConcurrency > 64 {
+			return errors.New("请检查 agent.json 的 listen 和 maxConcurrency，未重启 Agent")
+		}
+		if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") || cfg.Shell.Enabled && cfg.TLSCertFile == "" {
+			return errors.New("请检查 agent.json 的 TLS 证书和私钥配置，启用 Shell 需要 HTTPS，未重启 Agent")
+		}
 	}
 	unit, err := files.Lstat(path.Join(target.dir, target.service))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		target.service = ""
 	case err != nil || !unit.Mode().IsRegular():
-		return errors.New("无法确认原 systemd 服务文件，已停止更新")
+		return errors.New("无法确认原 systemd 服务文件，已停止操作")
 	}
 	return target.checkRestart(conn)
 }

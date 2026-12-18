@@ -40,12 +40,12 @@ type AgentDeployResult struct {
 	TestError   string `json:"testError"`
 }
 
-// 新装和更新共用任务槽，避免同时操作同一台机器或在更换程序时重启桌面端。
+// 新装、更新和重启共用任务槽，避免同时操作同一台机器或在维护时重启桌面端。
 func (s *Studio) beginAgentDeployment(ctx context.Context) (context.Context, func(), error) {
 	s.mu.Lock()
 	if s.closed || s.restarting || s.agentDeployCancel != nil {
 		s.mu.Unlock()
-		return nil, nil, errors.New("应用正在退出或已有 Agent 部署或更新任务")
+		return nil, nil, errors.New("应用正在退出或已有 Agent 部署、更新或重启任务")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	s.agentDeployCancel = cancel

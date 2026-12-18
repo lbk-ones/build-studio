@@ -102,9 +102,11 @@ export const useStudio = defineStore('studio', () => {
   const executionProject = ref('')
   const executionPage = ref(1)
   const executionStatus = ref('')
+  const executionSearch = ref('')
   const executionCounts = ref<Record<string, number | undefined>>({})
   const groupArtifacts = ref(false)
   const artifactProject = ref('')
+  const artifactSearch = ref('')
   const projectSearch = ref('')
   const groupProjectsByTag = ref(true)
   const projectTagFilter = ref('')
@@ -142,8 +144,8 @@ export const useStudio = defineStore('studio', () => {
 
   return {
     info, overview, notice, error, revision, importOpen, runRequest,
-    groupExecutions, executionProject, executionPage, executionStatus, executionCounts,
-    groupArtifacts, artifactProject, projectSearch, groupProjectsByTag, projectTagFilter, groupPipelinesByTag, pipelineTagFilter,
+    groupExecutions, executionProject, executionPage, executionStatus, executionSearch, executionCounts,
+    groupArtifacts, artifactProject, artifactSearch, projectSearch, groupProjectsByTag, projectTagFilter, groupPipelinesByTag, pipelineTagFilter,
     tell, refresh, run, runPipeline, runWorkflow,
   }
 })

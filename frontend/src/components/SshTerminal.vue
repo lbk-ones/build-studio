@@ -7,6 +7,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import '@xterm/xterm/css/xterm.css'
 import { ChevronDown, ChevronUp, ClipboardPaste, Copy, Eraser, FolderOpen, Minus, Plus, Search, ShieldCheck, X } from 'lucide-vue-next'
 import Modal from './Modal.vue'
+import TerminalExpandButton from './TerminalExpandButton.vue'
 import { api, copyText, errorText, useStudio } from '../studio'
 
 const props = defineProps<{ id: string; target: string; fingerprint: string; visible: boolean; filesOpen: boolean }>()
@@ -20,6 +21,7 @@ const noMatches = ref(false)
 const pendingPaste = ref('')
 const disconnected = ref('')
 const dimensions = ref('')
+const expanded = ref(false)
 const fontSize = ref(14)
 const terminal = new Terminal({
   cols: 100, rows: 30, scrollback: 5000, cursorBlink: true, fontSize: fontSize.value, lineHeight: 1.18,
@@ -104,6 +106,10 @@ function focus() {
   }
 }
 
+function toggleExpanded() {
+  expanded.value = !expanded.value
+}
+
 function zoom(delta: number) {
   fontSize.value += delta
   terminal.options.fontSize = fontSize.value
@@ -169,7 +175,9 @@ onMounted(() => {
   void read()
 })
 onActivated(focus)
-watch(() => [props.visible, props.filesOpen], focus, { flush: 'post' })
+watch(() => props.visible, visible => { if (!visible) expanded.value = false })
+// 等同级的文件面板也完成显隐，再测量终端，避免按中间布局重排行列。
+watch([() => props.visible, () => props.filesOpen, expanded], () => { void nextTick(focus) })
 onBeforeUnmount(() => {
   disposed = true
   observer.disconnect()
@@ -179,7 +187,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="terminal">
+  <section class="terminal" :class="{ 'terminal-expanded': expanded }"
+    @keydown.capture.ctrl.shift.enter.exact.stop.prevent="!$event.repeat && toggleExpanded()">
     <header>
       <ShieldCheck :size="16" :class="{ offline: disconnected }" />
       <code class="truncate" :title="target + ' · ' + fingerprint">{{ target }}</code>
@@ -187,7 +196,8 @@ onBeforeUnmount(() => {
       <button title="复制选区 (Ctrl+Shift+C)" aria-label="复制选区" @click="copy"><Copy :size="15" /></button>
       <button title="粘贴 (Ctrl+Shift+V)" aria-label="粘贴" :disabled="!!disconnected" @click="pasteClipboard"><ClipboardPaste :size="15" /></button>
       <button title="清屏" aria-label="清屏" @click="terminal.clear(); focus()"><Eraser :size="15" /></button>
-      <button :aria-pressed="filesOpen" :disabled="!!disconnected" @click="emit('files')"><FolderOpen :size="16" />文件</button>
+      <button class="files-button" :aria-pressed="filesOpen" :disabled="!!disconnected" @click="emit('files')"><FolderOpen :size="16" />文件</button>
+      <TerminalExpandButton :expanded="expanded" @toggle="toggleExpanded" />
     </header>
     <div v-if="searching" class="find">
       <input ref="finder" v-model="query" placeholder="查找终端文本" aria-label="查找终端文本"
@@ -227,7 +237,7 @@ onBeforeUnmount(() => {
 header, footer, .find { display: flex; align-items: center; gap: 4px; font-size: 12px; padding: 7px 10px 7px 15px; background: #23283f; }
 header > svg { color: #77e0ae; flex: none; &.offline { color: #afb5c6; } }
 header code { margin: 0 auto 0 4px; }
-header button:last-child { margin-left: 4px; background: #383e59; }
+header .files-button { margin-inline: 4px; background: #383e59; }
 .terminal button { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; padding: 7px; border-radius: 6px; color: inherit; background: transparent; border: 0; }
 .terminal button:is(:hover, [aria-pressed=true]) { color: #fff; background: #484e6d; }
 .terminal button:disabled { opacity: .4; cursor: default; }

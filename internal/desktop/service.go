@@ -272,8 +272,8 @@ func (s *Service) Cancel(id string) error { return s.core.Cancel(id) }
 func (s *Service) Executions() ([]studio.Execution, error) { return s.core.Executions() }
 
 // ExecutionPage 返回执行中心当前页的记录及匹配总数。
-func (s *Service) ExecutionPage(ctx context.Context, page int, status, projectID string) (studio.ExecutionPage, error) {
-	return s.core.ExecutionPage(ctx, page, status, projectID)
+func (s *Service) ExecutionPage(ctx context.Context, page int, status, projectID, keyword string) (studio.ExecutionPage, error) {
+	return s.core.ExecutionPage(ctx, page, status, projectID, keyword)
 }
 
 // Execution 按 ID 返回一条执行记录，包括当前任务状态和各步骤的结果。

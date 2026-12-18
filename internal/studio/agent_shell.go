@@ -132,7 +132,7 @@ func (s *Studio) StartAgentShell(ctx context.Context, id, name string) (string, 
 	switch {
 	case g.updating == id:
 		g.mu.Unlock()
-		return "", fmt.Errorf("Agent 正在更新，请稍后再执行命令")
+		return "", fmt.Errorf("Agent 正在更新或重启，请稍后再执行命令")
 	case session == nil || !session.ready || time.Now().Unix()-session.last.Load() >= 45:
 		g.mu.Unlock()
 		return "", fmt.Errorf("Agent 已离线，请检查节点连接")

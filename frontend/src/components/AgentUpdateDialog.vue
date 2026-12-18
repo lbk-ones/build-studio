@@ -5,8 +5,11 @@ import { CheckCircle2, RefreshCw } from 'lucide-vue-next'
 import { api, errorText, type AgentNode, type Credential } from '../studio'
 import Modal from './Modal.vue'
 
-const props = defineProps<{ nodes: AgentNode[]; batch: boolean }>()
+const props = defineProps<{ nodes: AgentNode[]; mode: 'update' | 'batch' | 'restart' }>()
 const emit = defineEmits<{ close: [completed: string[]] }>()
+const batch = props.mode === 'batch'
+const restart = props.mode === 'restart'
+const action = restart ? '重启' : '更新'
 
 interface UpdateRow {
   node: AgentNode
@@ -40,7 +43,7 @@ function directory(node: AgentNode) {
   return '~/buildstudio-agent-' + port
 }
 
-const unsubscribe = Events.On('agent:update', ({ data }) => {
+const unsubscribe = Events.On(restart ? 'agent:restart' : 'agent:update', ({ data }) => {
   if (running.value && running.value.node.id === data?.id) running.value.stage = data.stage
 })
 onUnmounted(() => unsubscribe())
@@ -82,10 +85,11 @@ async function run(queue: UpdateRow[], confirm = false) {
       row.stage = '检查节点状态'
       row.problem = row.fingerprint = ''
       try {
-        const response = await api.UpdateAgent({
+        const operation = restart ? api.RestartAgent : api.UpdateAgent
+        const response = await operation({
           nodeId: row.node.id, address: row.node.address,
           credentialId: item.id, revision: item.revision, confirmedFingerprint: pin,
-          expectedVersion: props.batch ? row.node.version : '',
+          expectedVersion: batch ? row.node.version : '',
         })
         if (response.fingerprint) {
           row.fingerprint = response.fingerprint
@@ -109,10 +113,15 @@ function close() {
 </script>
 
 <template>
-  <Modal :title="batch ? '批量更新 Agent' : '更新 Agent'" :busy="busy"
+  <Modal :title="batch ? '批量更新 Agent' : action + ' Agent'" :busy="busy"
     :width="batch ? 'min(730px, calc(100vw - 40px))' : 'min(540px, calc(100vw - 40px))'" @close="close">
     <div class="agent-update">
-      <div v-if="!finished" class="notice">
+      <div v-if="!finished && restart" class="notice">
+        <strong>通过 SSH 重启一键部署的 Linux Agent</strong>
+        <p>按原启动方式重新加载 <code>agent.json</code>，保留当前程序、证书和配置。服务器和桌面应用会继续运行。</p>
+        <p class="warning">节点会短暂离线。若有其他控制端共用此节点，请先确认它们的任务也已结束。</p>
+      </div>
+      <div v-else-if="!finished" class="notice">
         <strong>桌面端内置 Agent {{ nodes[0]?.bundledVersion || '未打包' }} · Linux x64 / ARM64</strong>
         <p>只替换程序，保留证书、私钥、agent.json 和原启动方式。重启或连接测试失败时会尝试恢复旧程序。</p>
         <p v-if="batch">依次更新已选凭证的节点，单台失败或需要核对指纹时继续处理其他节点。</p>
@@ -123,10 +132,10 @@ function close() {
         <div class="node">
           <strong>{{ row.node.name }}</strong>
           <span>{{ row.node.address }} · {{ row.node.version || '未知版本' }}</span>
-          <small v-if="row.state !== 'success'"><code>{{ directory(row.node) }}/buildstudio-agent</code></small>
+          <small v-if="row.state !== 'success'"><code>{{ directory(row.node) }}/{{ restart ? 'agent.json' : 'buildstudio-agent' }}</code></small>
         </div>
         <div v-if="row.state === 'success'" role="status" class="success">
-          <CheckCircle2 :size="16" />已更新并通过连接测试{{ row.version ? ' · ' + row.version : '' }}
+          <CheckCircle2 :size="16" />已{{ action }}并通过连接测试{{ row.version ? ' · ' + row.version : '' }}
         </div>
         <div v-else class="account">
           <el-select :model-value="row.credentialID" :aria-label="row.node.name + ' 的 SSH 凭证'" filterable
@@ -136,15 +145,15 @@ function close() {
               :label="item.name + ' · ' + item.username + '@' + item.host" />
           </el-select>
           <small v-if="row.state === 'running'" class="progress" role="status">{{ row.stage }}…</small>
-          <small v-else-if="row.state === 'failed'" class="warning">更新失败</small>
+          <small v-else-if="row.state === 'failed'" class="warning">{{ action }}未通过</small>
           <small v-else-if="row.state === 'confirm'" class="warning">等待核对指纹</small>
           <small v-else-if="!loading && !row.credentialID" class="warning">未选凭证{{ batch ? '，本次跳过' : '' }}</small>
-          <small v-else-if="!loading">{{ row.credentialID === row.node.sshCredentialId ? '沿用上次凭证' : '更新成功后记住此凭证' }}</small>
+          <small v-else-if="!loading">{{ row.credentialID === row.node.sshCredentialId ? '沿用上次凭证' : action + '成功后记住此凭证' }}</small>
         </div>
         <div v-if="row.fingerprint" class="notice full" role="alert">
-          请通过服务器控制台或管理员核对 {{ credential(row)?.host }} 的 SSH 主机指纹。仅对本次更新有效。
+          请通过服务器控制台或管理员核对 {{ credential(row)?.host }} 的 SSH 主机指纹。仅对本次{{ action }}有效。
           <div><code>{{ row.fingerprint }}</code></div>
-          <el-button type="primary" size="small" :disabled="busy" @click="run([row], true)">指纹一致，继续更新</el-button>
+          <el-button type="primary" size="small" :disabled="busy" @click="run([row], true)">指纹一致，继续{{ action }}</el-button>
         </div>
         <div v-if="row.problem" class="inline-error full" role="alert">{{ row.problem }}</div>
       </div>
@@ -160,7 +169,7 @@ function close() {
         <el-button v-else :type="finished ? 'primary' : 'default'" :disabled="busy" @click="close">{{ finished ? '完成' : started ? '关闭' : '取消' }}</el-button>
         <el-button v-if="!finished && (busy || pending.length || !waiting.length)" type="primary" :loading="busy"
           :disabled="loading || busy || !pending.length" @click="run(pending)">
-          <RefreshCw v-if="!busy" :size="15" />{{ busy ? '正在更新' : pending.length && pending.length === failed.length ? '重试失败节点' : batch ? '更新并重启（' + pending.length + '）' : '更新并重启' }}
+          <RefreshCw v-if="!busy" :size="15" />{{ busy ? '正在' + action : restart ? '确认重启' : pending.length && pending.length === failed.length ? '重试失败节点' : batch ? '更新并重启（' + pending.length + '）' : '更新并重启' }}
         </el-button>
       </div>
     </template>

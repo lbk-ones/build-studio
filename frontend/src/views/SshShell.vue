@@ -340,6 +340,9 @@ onBeforeUnmount(() => {
   display: flex; flex: 1; flex-direction: column; min-height: 0; height: auto; padding: 0;
   &:not(.session-open) { overflow: auto; }
 }
+.ssh-page:has(.terminal-expanded) {
+  > header, > .sessions { display: none; }
+}
 .agent-heading, .agent-identity, .agent-identity span { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .agent-heading { justify-content: space-between; }
 .agent-heading .row-actions { flex: none; }

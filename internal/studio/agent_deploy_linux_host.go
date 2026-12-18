@@ -211,7 +211,7 @@ pid=$(%[1]s show --property=MainPID --value %[2]s) &&
 `, target.systemctl(), target.service)
 	}
 	if err := target.runInDirectory(conn, script); err != nil {
-		return fmt.Errorf("无法核对 %s 的原启动方式或服务归属，未替换程序：%w", target.dir, err)
+		return fmt.Errorf("无法核对 %s 的原启动方式或服务归属，已停止操作：%w", target.dir, err)
 	}
 	return nil
 }
@@ -224,9 +224,13 @@ pid=$(%[1]s show --property=MainPID --value %[2]s) &&
 [ "/proc/$pid/exe" -ef buildstudio-agent ]
 `, target.systemctl(), target.service))
 	}
-	// 历史版本的 nohup 安装没有 PID 文件。用备份的 inode 核对进程，
+	// 历史版本的 nohup 安装没有 PID 文件。原地重启用当前程序，更新或回退用备份的 inode 核对进程，
 	// 不以进程名或端口批量停止，也不影响同一程序的构建辅助进程。
-	return target.runInDirectory(conn, "old="+updateDir+"/"+old+"\n"+restartBackground)
+	exe := "./buildstudio-agent"
+	if old != "" {
+		exe = updateDir + "/" + old
+	}
+	return target.runInDirectory(conn, "old="+exe+"\n"+restartBackground)
 }
 
 const restartBackground = `pid=

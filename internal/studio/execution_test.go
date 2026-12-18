@@ -260,7 +260,7 @@ func TestExecutionPageSortsAndFiltersBeforePaging(t *testing.T) {
 		{2, 2, 16, 6, "", project.ID, "08", "01"},
 		{1, 1, 4, 4, Succeeded, "other", "21", "03"},
 	} {
-		got, err := s.ExecutionPage(t.Context(), check.requested, check.status, check.project)
+		got, err := s.ExecutionPage(t.Context(), check.requested, check.status, check.project, "")
 		if err != nil || got.Page != check.page || got.Total != check.total || len(got.Items) != check.count {
 			t.Fatalf("page %d (%s): got %+v, %v", check.requested, check.status, got, err)
 		}
@@ -269,6 +269,60 @@ func TestExecutionPageSortsAndFiltersBeforePaging(t *testing.T) {
 		}
 		if check.count > 0 && (got.Items[0].CreatedAt[8:10] != check.first || got.Items[check.count-1].CreatedAt[8:10] != check.last) {
 			t.Fatalf("page %d (%s) is out of order: %+v", check.requested, check.status, got.Items)
+		}
+	}
+}
+
+func TestExecutionPageSearch(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	project, err := s.Import(t.Context(), ImportRequest{Source: "local", Value: t.TempDir(), Name: "Project"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for day := 1; day <= 13; day++ {
+		run := Execution{
+			ID: id(), ProjectID: project.ID, ProjectName: "服务_A", Pipeline: "Build", Status: Succeeded,
+			CreatedAt: fmt.Sprintf("2026-01-%02dT00:00:00.000000000Z", day),
+		}
+		if day == 1 {
+			run.Status, run.AgentName, run.Pipeline = Failed, "Linux-01", "发布 100%"
+			run.Tag = &PipelineTag{Name: "生产环境", Code: "PRD"}
+		}
+		if day == 13 {
+			run.ProjectID, run.ProjectName = "pipeline-test", "独立执行"
+		}
+		if err := s.insertExecution(&run, Plan{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, check := range []struct {
+		term, status, project string
+		page, total, first    int
+	}{
+		{"  服务_a ", "", "", 2, 12, 2},
+		{"bUiLd", Succeeded, project.ID, 2, 11, 2},
+		{" #1 ", "", project.ID, 1, 1, 1},
+		{"#1", "", "other", 1, 1, 1},
+		{"#1", "", "", 1, 2, 1},
+		{"linux", Failed, "", 1, 1, 1},
+		{"本机", "", "", 1, 12, 1},
+		{"prd", "", "", 1, 1, 1},
+		{"生产", "", "", 1, 1, 1},
+		{"%", "", "", 1, 1, 1},
+		{"_", "", "", 1, 12, 12},
+		{"发布", Succeeded, "", 1, 0, 0},
+		{"' OR 1=1 --", "", "", 1, 0, 0},
+	} {
+		got, err := s.ExecutionPage(t.Context(), check.page, check.status, check.project, check.term)
+		if err != nil || got.Total != check.total || got.Page != check.page ||
+			len(got.Items) != min(10, check.total-(check.page-1)*10) ||
+			(check.total > 0 && got.Items[0].Number != check.first) ||
+			got.ProjectCounts[project.ID] != 12 || got.ProjectCounts["pipeline-test"] != 1 {
+			t.Fatalf("search %+v: got %+v, %v", check, got, err)
 		}
 	}
 }

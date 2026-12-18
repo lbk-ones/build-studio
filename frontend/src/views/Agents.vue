@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Events } from '@wailsio/runtime'
-import { ArrowLeft, Download, FileKey2, Plus, RefreshCw, Server, Terminal } from 'lucide-vue-next'
+import { ArrowLeft, Download, FileKey2, Plus, RefreshCw, RotateCw, Server, Terminal } from 'lucide-vue-next'
 import AgentCards from '../components/AgentCards.vue'
 import AgentCertificateDialog from '../components/AgentCertificateDialog.vue'
 import AgentConfigHelp from '../components/AgentConfigHelp.vue'
@@ -37,7 +37,7 @@ const createdConfig = ref('')
 const downloadOpen = ref(false)
 const setupOpen = ref(false)
 const checked = ref<string[]>([])
-const updating = shallowRef<{ nodes: AgentNode[]; batch: boolean }>()
+const maintenance = shallowRef<{ nodes: AgentNode[]; mode: 'update' | 'batch' | 'restart' }>()
 const editingOpen = ref(false)
 const certificateOpen = ref(false)
 const certificate = shallowRef<AgentCertificate>()
@@ -209,10 +209,12 @@ function closeSetup(id: string) {
   void refresh()
 }
 
-function closeUpdate(completed: string[]) {
-  const done = new Set(completed)
-  checked.value = checked.value.filter(id => !done.has(id))
-  updating.value = undefined
+function closeMaintenance(completed: string[]) {
+  if (maintenance.value?.mode !== 'restart') {
+    const done = new Set(completed)
+    checked.value = checked.value.filter(id => !done.has(id))
+  }
+  maintenance.value = undefined
   void refresh()
 }
 
@@ -331,7 +333,7 @@ function clearOperations() {
     <div v-if="problem && !editingOpen && !createdConfig && !installing && !removing && !removingTool && !clearingHistory" class="inline-error" role="alert">{{ problem }}</div>
     <div v-if="loadError" class="inline-error" role="alert">{{ loadError }}</div>
     <AgentCards v-model:checked="checked" :hidden="!!selected" :nodes="nodes" :loading="loading" :failed="!!loadError"
-      :disabled="busy" @open="openNode" @refresh="refresh" @update="items => updating = { nodes: items, batch: true }">
+      :disabled="busy" @open="openNode" @refresh="refresh" @update="items => maintenance = { nodes: items, mode: 'batch' }">
       <template #empty>
         <p>新节点可以在同一窗口生成证书、创建配置并登记。已有运行中的 Agent 可直接添加。</p>
         <div class="row-actions">
@@ -358,8 +360,11 @@ function clearOperations() {
             <RouterLink class="button" :to="{ path: '/agent-shell', query: { agent: selectedID } }"><Terminal :size="15" />Agent Shell</RouterLink>
             <el-button :disabled="busy" @click="edit(selected)">编辑</el-button>
             <el-button :disabled="busy || selected.management !== 'ENABLED' || !selected.address" @click="perform(() => api.TestAgent(selectedID), '节点连接正常')">测试连接</el-button>
+            <el-button title="通过 SSH 重启一键部署的 Linux Agent，重新加载 agent.json"
+              :disabled="busy || selected.management !== 'ENABLED' || !selected.address || !!selected.capabilities.platform.os && selected.capabilities.platform.os !== 'linux'"
+              @click="maintenance = { nodes: [selected], mode: 'restart' }"><RotateCw :size="15" />重启 Agent</el-button>
             <el-button type="primary" plain :disabled="busy || selected.management !== 'ENABLED' || !selected.address"
-              @click="updating = { nodes: [selected], batch: false }"><RefreshCw :size="15" />一键更新 Agent</el-button>
+              @click="maintenance = { nodes: [selected], mode: 'update' }"><RefreshCw :size="15" />一键更新 Agent</el-button>
             <el-button type="danger" plain :disabled="busy" @click="removing = selected">移除</el-button>
           </div>
           <div v-if="selected.connectionError" class="inline-error" role="alert">{{ selected.connectionError }}</div>
@@ -440,12 +445,13 @@ function clearOperations() {
     </div>
 
     <AgentSetupDialog v-if="setupOpen" @close="closeSetup" />
-    <AgentUpdateDialog v-if="updating" :nodes="updating.nodes" :batch="updating.batch" @close="closeUpdate" />
+    <AgentUpdateDialog v-if="maintenance" :nodes="maintenance.nodes" :mode="maintenance.mode" @close="closeMaintenance" />
     <AgentDownloadDialog v-if="downloadOpen" :platform="selected?.capabilities.platform.os || store.info?.platform"
       :arch="selected?.capabilities.platform.arch" @close="downloadOpen = false" />
     <Modal v-if="editingOpen" :title="editing.id ? '编辑节点' : '添加节点'" :busy="busy" @close="closeEdit">
       <el-form label-position="top" class="form-stack" :disabled="busy" @submit.prevent="save">
         <p v-if="!editing.id" class="muted">登记已经配置好的 Agent。填写可访问的地址，用配置中的节点 ID 和口令进行 Basic 认证。</p>
+        <p v-else class="muted">这里的设置保存后在控制端生效。修改服务器上的 agent.json 后，请在节点空闲时重启 Agent。</p>
         <el-form-item label="节点名称"><el-input v-model="editing.name" /></el-form-item>
         <el-form-item label="Agent 地址"><el-input v-model="editing.address" placeholder="https://agent.example.com:18765" />
           <small>Agent Shell 需要 HTTPS。普通 HTTP 会以明文传输连接口令。</small>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowDown, ArrowLeft, ArrowRight, BookOpen, ChevronRight, Copy, Eraser, LockKeyhole, Play, RefreshCw, Server,
-  ShieldCheck, Square, Terminal, WifiOff } from 'lucide-vue-next'
+import { ArrowDown, ArrowLeft, ArrowRight, BookOpen, ChevronRight, Copy, Eraser, List, LockKeyhole, Play, RefreshCw,
+  Server, ShieldCheck, Square, Terminal, WifiOff } from 'lucide-vue-next'
 import AgentCards, { shellUnavailable, usesInteractiveSSH } from '../components/AgentCards.vue'
 import Modal from '../components/Modal.vue'
+import TerminalExpandButton from '../components/TerminalExpandButton.vue'
 import { returnToPath } from '../router'
 import { api, copyText, errorText, statuses, useStudio, type AgentNode } from '../studio'
 
@@ -46,6 +47,8 @@ const guidance = computed(() => {
 })
 const input = ref('')
 const prompt = ref<HTMLInputElement>()
+const expanded = ref(false)
+const showCommands = ref(false)
 const valid = computed(() => !blocked.value && commands.value.includes(input.value.trim()))
 const matches = computed(() => valid.value ? commands.value : commands.value.filter(name => name.toLowerCase().includes(input.value.trim().toLowerCase())))
 const running = ref(false)
@@ -119,6 +122,7 @@ onActivated(() => {
 })
 onDeactivated(() => { active.value = false })
 watch(requested, () => { if (active.value) chooseRequested() })
+watch([inShell, interactive, selectedID], () => { expanded.value = false })
 watch(() => store.revision, () => { if (active.value || connected.value.size) void refresh() })
 watch(selectedID, () => {
   history.value = []
@@ -181,9 +185,19 @@ function append(text: string) {
 }
 
 function pick(name: string) {
+  showCommands.value = false
   input.value = name
   historyIndex = history.value.length
   prompt.value?.focus()
+}
+
+async function toggleExpanded() {
+  expanded.value = !expanded.value
+  showCommands.value = false
+  await nextTick()
+  if (follow.value) bottom()
+  if (!running.value && !blocked.value) prompt.value?.focus()
+  else output.value?.focus()
 }
 
 function recall(delta: number) {
@@ -274,8 +288,9 @@ async function stop() {
     </AgentCards>
     <SshShell v-for="item in sshNodes" :key="item.id" :agent="item" :shown="inShell && interactive && selectedID === item.id"
       @sessions-changed="retainSession(item.id, $event)" />
-    <div v-if="inShell && !interactive" class="console-layout">
-      <aside class="card sources">
+    <div v-if="inShell && !interactive" class="console-layout" :class="{ 'commands-hidden': expanded && !showCommands }"
+      @keydown.capture.ctrl.shift.enter.exact.stop.prevent="!$event.repeat && toggleExpanded()">
+      <aside v-show="!expanded || showCommands" class="card sources">
         <div class="list-toolbar">
           <strong>目标节点</strong>
           <el-button text class="icon-button" title="刷新节点" aria-label="刷新节点" :loading="loading" @click="refresh()">
@@ -306,16 +321,20 @@ async function stop() {
         </div>
         <div class="aside-note"><ShieldCheck :size="15" />命令由节点管理员配置</div>
       </aside>
-      <section class="agent-console" aria-label="命令终端">
+      <section class="agent-console" :class="{ 'terminal-expanded': expanded }" aria-label="命令终端">
         <header>
           <Terminal :size="16" /><code class="truncate" :title="node?.address">{{ node?.address || 'Agent Shell' }}</code>
+          <button v-if="expanded" title="白名单命令" aria-label="白名单命令" :aria-expanded="showCommands"
+            @click="showCommands = !showCommands"><List :size="15" />白名单命令</button>
           <button :disabled="!chunks.length" title="复制完整输出" aria-label="复制完整输出" @click="copy(allOutput.join(''))"><Copy :size="15" /></button>
           <button :disabled="running || !last" title="清屏" aria-label="清屏" @click="clear"><Eraser :size="15" /></button>
+          <TerminalExpandButton :expanded="expanded" @toggle="toggleExpanded" />
         </header>
         <div v-if="!last" class="welcome">
           <span class="mark"><component :is="!node ? Server : node.connection !== 'ONLINE' ? WifiOff : blocked ? LockKeyhole : Terminal" :size="27" /></span>
           <h2>{{ blocked || '终端已就绪' }}</h2>
-          <p>{{ blocked ? guidance : '点击左侧命令，或在下方输入命令名后按 Enter 执行。' }}</p>
+          <p v-if="blocked">{{ guidance }}</p>
+          <p v-else>{{ expanded && !showCommands ? '从右上角「白名单命令」中选择' : '点击左侧命令' }}，或输入命令名后按 Enter 执行。</p>
           <RouterLink v-if="!node && !loading" class="button" to="/agents">添加节点<ArrowRight :size="15" /></RouterLink>
           <el-button v-else-if="blocked && node" type="primary" @click="openGuide">查看配置指引</el-button>
         </div>
@@ -374,9 +393,11 @@ async function stop() {
 <style scoped lang="scss">
 .shell-page { gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .shell-page.session-open { display: flex; flex-direction: column; height: 100%; min-height: 495px; max-width: none; padding-bottom: 22px; }
+.shell-page:has(.terminal-expanded) > .page-heading { display: none; }
 .console-layout {
   flex: 1; min-height: 0; display: grid; gap: 14px;
   grid-template-columns: clamp(212px, 24%, 320px) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+  &.commands-hidden { grid-template-columns: minmax(0, 1fr); }
 }
 .sources, .agent-console { display: flex; flex-direction: column; }
 .sources { padding: 10px 14px 14px; gap: 9px; }
@@ -411,7 +432,7 @@ async function stop() {
   header code { margin: 0 auto 0 6px; }
   header button, .bottom {
     border: 0; padding: 7px; background: transparent; color: inherit; border-radius: 6px;
-    &:not(:disabled):hover { color: white; background: #484e6d; }
+    &:not(:disabled):hover, &[aria-expanded=true] { color: white; background: #484e6d; }
   }
   button:disabled { opacity: .45; cursor: default; }
   footer { justify-content: space-between; color: #abb3cf; font-size: 11px; padding: 11px 19px 13px; }

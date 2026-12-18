@@ -230,8 +230,8 @@ export function Execution(id: string): $CancellablePromise<studio$0.Execution> {
 /**
  * ExecutionPage 返回执行中心当前页的记录及匹配总数。
  */
-export function ExecutionPage(page: number, status: string, projectID: string): $CancellablePromise<studio$0.ExecutionPage> {
-    return $Call.ByID(2199586729, page, status, projectID);
+export function ExecutionPage(page: number, status: string, projectID: string, keyword: string): $CancellablePromise<studio$0.ExecutionPage> {
+    return $Call.ByID(2199586729, page, status, projectID, keyword);
 }
 
 /**
@@ -418,6 +418,13 @@ export function ReadLog(id: string, offset: number): $CancellablePromise<studio$
 
 export function RemoveAgentTool(id: string, name: string, version: string): $CancellablePromise<void> {
     return $Call.ByID(3772829535, id, name, version);
+}
+
+/**
+ * RestartAgent 使用原部署账户重启已安装的 Agent，并重新连接测试。
+ */
+export function RestartAgent(request: studio$0.AgentUpdateRequest): $CancellablePromise<studio$0.AgentUpdateResult> {
+    return $Call.ByID(873441956, request);
 }
 
 export function RestartForUpdate(): $CancellablePromise<void> {
