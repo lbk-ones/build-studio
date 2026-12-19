@@ -23,6 +23,7 @@ export interface AgentDeployRequest {
     "revision": string;
     "confirmedFingerprint": string;
     "autostart": boolean;
+    "shellEnabled"?: boolean | null;
 }
 
 export interface AgentDeployResult {

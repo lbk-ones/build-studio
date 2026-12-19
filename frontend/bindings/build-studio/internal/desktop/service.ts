@@ -48,12 +48,8 @@ export function AgentOperations(id: string, page: number): $CancellablePromise<s
     return $Call.ByID(3159402983, id, page);
 }
 
-export function AgentSSHCredentials(id: string): $CancellablePromise<studio$0.Credential[] | null> {
-    return $Call.ByID(3936344877, id);
-}
-
-export function AgentSSHOpen(id: string, credentialID: string, revision: string, fingerprint: string, cols: number, rows: number, filesOnly: boolean): $CancellablePromise<studio$0.SSHConnection> {
-    return $Call.ByID(4141310805, id, credentialID, revision, fingerprint, cols, rows, filesOnly);
+export function AgentTerminalOpen(id: string, cols: number, rows: number, filesOnly: boolean): $CancellablePromise<studio$0.SSHConnection> {
+    return $Call.ByID(3086421973, id, cols, rows, filesOnly);
 }
 
 export function AgentToolPresets(id: string): $CancellablePromise<studio$0.AgentToolPreset[] | null> {

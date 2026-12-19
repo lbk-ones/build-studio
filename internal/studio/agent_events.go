@@ -114,6 +114,8 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 		return fmt.Errorf("Agent 会话已替换")
 	}
 	switch msg.Type {
+	case p.TerminalReply, p.TerminalOutput, p.TerminalExit:
+		return g.nativeEvent(session, msg)
 	case p.ShellUpdate:
 		return g.shellUpdate(session, msg)
 	case p.Resume:
@@ -171,7 +173,7 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 		}
 		if msg.Type != p.Heartbeat {
 			g.mu.Lock()
-			session.setShellPolicy(ctx, policy)
+			session.setShellPolicy(policy)
 			g.mu.Unlock()
 		}
 		g.studio.changed()

@@ -222,7 +222,8 @@ type Capabilities struct {
 // ShellPolicy 只公开命令别名，程序路径和参数由节点保管。
 type ShellPolicy struct {
 	Enabled bool `json:"enabled"`
-	// 未上报此字段的旧版 Agent 只支持白名单。只有明确的 false 才使用 SSH。
+	// Native 是节点根据当前模式计算的协议能力，用于识别不支持原生终端的旧节点。
+	Native           bool     `json:"native,omitempty"`
 	AllowlistEnabled *bool    `json:"allowlistEnabled,omitempty"`
 	Commands         []string `json:"commands"`
 }

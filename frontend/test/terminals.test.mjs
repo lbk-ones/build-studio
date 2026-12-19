@@ -5,6 +5,34 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { divider, minFiles, minTerminal, useSshSplit } from '../src/sshSplit.ts'
 import { registerTerminalTabs, useTerminalNavigation, useTerminalWorkspace } from '../src/terminalWorkspace.ts'
+import { shellUnavailable, showNativeSessions, usesNativeTerminal } from '../src/agentShell.ts'
+
+test('HTTPS 在线节点上报原生终端能力后可交互，白名单或待升级节点不能打开交互会话', () => {
+  const node = {
+    management: 'ENABLED', connection: 'ONLINE', address: 'https://builder:8080',
+    capabilities: { shell: { enabled: true, allowlistEnabled: false, native: true } },
+  }
+  assert.equal(usesNativeTerminal(node), true)
+  const offline = { ...node, connection: 'OFFLINE' }
+  assert.equal(showNativeSessions(offline, true), true)
+  assert.equal(showNativeSessions(offline, false), false)
+  for (const change of [{ address: 'http://builder:8080' }, { management: 'DISABLED' }, { connection: 'OFFLINE' }]) {
+    assert.equal(usesNativeTerminal({ ...node, ...change }), false)
+  }
+  for (const [shell, reason] of [
+    [null, '请升级远程 Agent'],
+    [{ enabled: false, allowlistEnabled: false }, 'Agent Shell 未开启'],
+    [{ enabled: true, allowlistEnabled: false }, '请升级远程 Agent'],
+    [{ enabled: true, allowlistEnabled: true }, '命令白名单为空'],
+    [{ enabled: true, commands: ['uptime'] }, ''],
+    [{ enabled: true, allowlistEnabled: true, native: true, commands: ['uptime'] }, ''],
+  ]) {
+    const other = { ...node, capabilities: { shell } }
+    assert.equal(usesNativeTerminal(other), false)
+    assert.equal(showNativeSessions(other, true), false)
+    assert.equal(shellUnavailable(other), reason)
+  }
+})
 
 test('各会话独立记住分屏比例，缩窄窗口再恢复时保留手动设置', () => {
   const first = useSshSplit()
@@ -43,7 +71,7 @@ test('分隔线支持两侧限位、方向键、快速移动和复位', () => {
   assert.equal(split.adjust('Tab', false), false)
 })
 
-test('放大时跨 SSH、白名单和 Agent 交互会话切换，新建仅打开选择页，卸载后清除对应标签', async () => {
+test('放大时跨 SSH、白名单和原生终端切换，分别打开 SSH 选择页和新 Agent 会话', async () => {
   setActivePinia(createPinia())
   const router = createRouter({
     history: createMemoryHistory(),
@@ -66,7 +94,7 @@ test('放大时跨 SSH、白名单和 Agent 交互会话切换，新建仅打开
     close: () => { closed++ },
   }))))
   agent.run(() => registerTerminalTabs(() => ['command', 'interactive'].map(agentID => ({
-    id: agentID, agentID, name: agentID, target: 'test', kind: agentID === 'command' ? 'command' : 'ssh',
+    id: agentID, agentID, name: agentID, target: 'test', kind: agentID === 'command' ? 'command' : 'agent',
     active: router.currentRoute.value.query.agent === agentID,
     newSession: agentID === 'interactive' ? () => { chooser = 'interactive' } : undefined,
   }))))

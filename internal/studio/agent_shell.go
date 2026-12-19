@@ -12,42 +12,8 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
-// 交互终端使用控制端独立保存的 SSH 凭证。只允许登录该节点的主机，
-// 并把本入口的终端生命周期绑定到本次 Agent 会话及其当前策略。
-type agentSSHScope struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	host   string
-}
-
-// 调用者持有 agentConnections.mu。重复上报相同策略不应打断已打开的终端。
-func (session *agentSession) setShellPolicy(ctx context.Context, policy *p.ShellPolicy) {
-	session.shellPolicy = policy
-	if policy != nil && policy.Enabled && policy.AllowlistEnabled != nil && !*policy.AllowlistEnabled && session.client.Secure() {
-		if session.sshScope == nil {
-			lifetime, cancel := context.WithCancel(ctx)
-			session.sshScope = &agentSSHScope{ctx: lifetime, cancel: cancel, host: session.client.Hostname()}
-		}
-	} else if session.sshScope != nil {
-		session.sshScope.cancel()
-		session.sshScope = nil
-	}
-}
-
-func (s *Studio) agentSSHScope(agentID string) (*agentSSHScope, error) {
-	g := s.agents
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	session := g.sessions[agentID]
-	if session == nil || !session.ready || time.Now().Unix()-session.last.Load() >= 45 {
-		return nil, fmt.Errorf("Agent 已离线，请检查节点连接")
-	}
-	scope := session.sshScope
-	if scope == nil || scope.ctx.Err() != nil || scope.host == "" {
-		return nil, fmt.Errorf("当前节点未开启交互式 SSH，请刷新节点状态")
-	}
-	return scope, nil
-}
+// SSH 主机匹配仅供部署与更新 Agent 使用。
+type agentSSHScope struct{ host string }
 
 func (scope *agentSSHScope) matches(item Credential) bool {
 	if item.Kind != "ssh" {
@@ -64,28 +30,12 @@ func (scope *agentSSHScope) matches(item Credential) bool {
 	return strings.EqualFold(scope.host, host)
 }
 
-func (s *Studio) AgentSSHCredentials(agentID string) ([]Credential, error) {
-	scope, err := s.agentSSHScope(agentID)
-	if err != nil {
-		return nil, err
-	}
-	return s.matchingSSHCredentials(scope)
-}
-
 func (s *Studio) matchingSSHCredentials(scope *agentSSHScope) ([]Credential, error) {
 	items, err := s.Credentials()
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(items, func(item Credential) bool { return !scope.matches(item) }), nil
-}
-
-func (s *Studio) AgentSSHOpen(ctx context.Context, agentID, credentialID, revision, fingerprint string, cols, rows int, filesOnly bool) (SSHConnection, error) {
-	scope, err := s.agentSSHScope(agentID)
-	if err != nil {
-		return SSHConnection{}, err
-	}
-	return s.openSSH(ctx, scope, credentialID, revision, fingerprint, cols, rows, filesOnly)
 }
 
 // 由 agentConnections.mu 保护。每个节点保留一个命令窗口；不入库、不跨连接重试。
@@ -144,7 +94,7 @@ func (s *Studio) StartAgentShell(ctx context.Context, id, name string) (string, 
 		return "", fmt.Errorf("节点未开启 Agent Shell")
 	case session.shellPolicy.AllowlistEnabled != nil && !*session.shellPolicy.AllowlistEnabled:
 		g.mu.Unlock()
-		return "", fmt.Errorf("该节点使用交互式 SSH，请使用主机的 SSH 凭证连接")
+		return "", fmt.Errorf("该节点未启用命令白名单")
 	case !p.ValidLabel(name) || !slices.Contains(session.shellPolicy.Commands, name):
 		g.mu.Unlock()
 		return "", fmt.Errorf("命令不在节点白名单内")

@@ -210,9 +210,9 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 
 	g := s.agents
 	g.mu.Lock()
-	if session := g.sessions[node.ID]; session != nil && session.shell != nil && session.shell.update.State == p.Running && time.Now().Before(session.shell.expires) {
+	if session := g.sessions[node.ID]; session != nil && (len(session.terminals) > 0 || session.shell != nil && session.shell.update.State == p.Running && time.Now().Before(session.shell.expires)) {
 		g.mu.Unlock()
-		return result, errors.New("请等待节点的 Shell 命令结束后再试")
+		return result, errors.New("请先关闭该节点的原生会话并等待 Shell 命令结束")
 	}
 	g.updating = node.ID
 	g.mu.Unlock()
@@ -371,6 +371,9 @@ func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client
 		}
 		if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") || cfg.Shell.Enabled && cfg.TLSCertFile == "" {
 			return errors.New("请检查 agent.json 的 TLS 证书和私钥配置，启用 Shell 需要 HTTPS，未重启 Agent")
+		}
+		if cfg.Shell.Enabled && !cfg.Shell.AllowlistEnabled && cfg.Shell.Directory != "" && !path.IsAbs(cfg.Shell.Directory) {
+			return errors.New("请将 agent.json 中的 shell.directory 设为绝对路径，未重启 Agent")
 		}
 	}
 	unit, err := files.Lstat(path.Join(target.dir, target.service))

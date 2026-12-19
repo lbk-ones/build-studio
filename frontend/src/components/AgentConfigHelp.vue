@@ -17,9 +17,11 @@
     <dt><code>tlsCertFile</code> / <code>tlsKeyFile</code></dt>
     <dd>服务器上的证书和私钥路径。手动部署建议用绝对路径，SSH 部署相对于 Agent 工作目录。两项都填写时启用 HTTPS。</dd>
     <dt><code>shell.enabled</code></dt>
-    <dd>Agent Shell 总开关，默认关闭。启用时需配置 HTTPS。</dd>
+    <dd>一键部署默认开启，手动部署默认关闭。配置 HTTPS 并启用后，可通过加密 WebSocket 打开原生终端和文件管理。终端使用 Agent 运行账户的权限。</dd>
+    <dt><code>shell.directory</code></dt>
+    <dd>可选的服务器绝对路径，作为文件面板根目录和终端初始目录。留空时为每个控制端分配独立的持久目录。终端命令仍可访问账户有权限的其他目录。</dd>
     <dt><code>shell.allowlistEnabled</code></dt>
-    <dd>默认关闭，使用同一主机的 SSH 凭证登录。开启后只运行 <code>shell.allowlist</code> 中的命令，空名单禁止执行。</dd>
+    <dd>设为 <code>true</code> 时仅允许执行 <code>shell.allowlist</code> 中的命令，空名单禁止执行，同时关闭交互终端和文件管理。升级时若要保留限制，请明确设为 <code>true</code>。</dd>
   </dl>
   <p class="agent-controllers-hint">
     <strong><code>controllers</code>（额外控制端）</strong><br />

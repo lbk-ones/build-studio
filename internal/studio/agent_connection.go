@@ -66,7 +66,8 @@ type agentSession struct {
 	ready        bool
 	probes       map[string]chan struct{}
 	shellPolicy  *p.ShellPolicy
-	sshScope     *agentSSHScope
+	ctx          context.Context
+	terminals    map[string]*nativeSession
 	shell        *agentShellRun
 	jobs         sync.WaitGroup
 	workMu       sync.Mutex
@@ -440,7 +441,7 @@ func (g *agentConnections) session(parent context.Context, agentID string, link 
 	}
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
-	session := &agentSession{conn: ws, client: client, cancel: stop, probes: make(map[string]chan struct{}), results: make(map[string]bool)}
+	session := &agentSession{ctx: ctx, conn: ws, client: client, cancel: stop, probes: make(map[string]chan struct{}), results: make(map[string]bool)}
 	session.last.Store(time.Now().Unix())
 	g.mu.Lock()
 	if g.links[agentID] != link || ctx.Err() != nil {

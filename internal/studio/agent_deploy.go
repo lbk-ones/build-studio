@@ -28,6 +28,7 @@ type AgentDeployRequest struct {
 	Revision             string           `json:"revision"`
 	ConfirmedFingerprint string           `json:"confirmedFingerprint"`
 	Autostart            bool             `json:"autostart"`
+	ShellEnabled         *bool            `json:"shellEnabled,omitempty"`
 }
 
 type AgentDeployResult struct {
@@ -152,6 +153,9 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 	}
 	defer clear(key)
 	config := defaultAgentConfig(node.ID, node.Password)
+	// 仅一键新装默认开启原生终端。手动配置和原地更新沿用各自的 Shell 策略。
+	config.Shell.Enabled = request.ShellEnabled == nil || *request.ShellEnabled
+	config.Shell.AllowlistEnabled = false
 	listen := "0.0.0.0"
 	if strings.Contains(host, ":") {
 		listen = "::"

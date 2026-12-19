@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net"
@@ -53,6 +54,33 @@ func TestAgentShellHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestAgentShellConfigModes(t *testing.T) {
+	for _, tc := range []struct {
+		config string
+		native bool
+	}{
+		{`{}`, false},
+		{`{"enabled":true}`, true},
+		{`{"enabled":true,"allowlistEnabled":false,"allowlist":{"disk":["ignored"]}}`, true},
+		{`{"enabled":true,"allowlistEnabled":true}`, false},
+		{`{"enabled":true,"native":false}`, true},
+		{`{"enabled":true,"native":true,"allowlistEnabled":true}`, false},
+		{`{"enabled":false,"native":true}`, false},
+	} {
+		var cfg ShellConfig
+		if err := json.Unmarshal([]byte(tc.config), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.nativeEnabled() != tc.native {
+			t.Errorf("wrong terminal policy for %s", tc.config)
+		}
+		data, err := json.Marshal(cfg)
+		if err != nil || bytes.Contains(data, []byte(`"native"`)) {
+			t.Errorf("unexpected shell config: %s %v", data, err)
+		}
+	}
+}
+
 func TestAgentShellRequiresTLSAndFixedCommands(t *testing.T) {
 	cfg := Config{Listen: "127.0.0.1:0", AgentID: p.ID(), Password: "test-password", Shell: ShellConfig{Enabled: true}}
 	if r, err := Open(t.TempDir(), "test", cfg); err == nil {
@@ -64,6 +92,10 @@ func TestAgentShellRequiresTLSAndFixedCommands(t *testing.T) {
 		t.Fatal("accepted a certificate without its private key")
 	}
 	cfg.TLSKeyFile = "key.pem"
+	cfg.Shell.Directory = "relative"
+	if err := cfg.validateShell(); err == nil {
+		t.Fatal("accepted relative shell directory")
+	}
 	cfg.Shell.AllowlistEnabled = true
 	for _, argv := range [][]string{nil, {"relative"}, {os.Args[0], "invalid\x00argument"}} {
 		cfg.Shell.Allowlist = map[string][]string{"example": argv}
@@ -195,7 +227,7 @@ func connectShellPolicy(t *testing.T, enabled, restricted bool, aliases []string
 		want = aliases
 	}
 	if err != nil || caps.Shell == nil || caps.Shell.Enabled != enabled || caps.Shell.AllowlistEnabled == nil ||
-		*caps.Shell.AllowlistEnabled != restricted || !slices.Equal(caps.Shell.Commands, want) ||
+		*caps.Shell.AllowlistEnabled != restricted || caps.Shell.Native != (enabled && !restricted) || !slices.Equal(caps.Shell.Commands, want) ||
 		bytes.Contains(report.Payload, []byte("TestAgentShellHelper")) {
 		t.Fatalf("unexpected Shell capabilities: %s", report.Payload)
 	}
@@ -219,12 +251,31 @@ func TestAgentShellPolicySwitch(t *testing.T) {
 		message             string
 	}{
 		{"disabled", false, false, nil, "未开放"},
-		{"interactive", true, false, nil, "SSH"},
-		{"inactive aliases", true, false, []string{"fail"}, "SSH"},
+		{"interactive", true, false, nil, "白名单"},
+		{"inactive aliases", true, false, []string{"fail"}, "白名单"},
 		{"deny all", true, true, nil, "白名单"},
+		{"restricted", true, true, []string{"stream"}, "白名单"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := connectShellPolicy(t, tc.enabled, tc.restricted, tc.aliases)
+			// Exercise both file-only and terminal requests against restricted nodes.
+			// An interactive node also accepts file-only requests without extra switches.
+			for _, filesOnly := range []bool{true, false} {
+				if tc.enabled && !tc.restricted && !filesOnly {
+					continue
+				}
+				id := p.ID()
+				s.send(t, p.TerminalCall, id, p.TerminalRequest{SessionID: p.ID(), Action: p.TermOpen, FilesOnly: filesOnly, Cols: 80, Rows: 24})
+				msg := s.read(t, p.TerminalReply)
+				resp, err := p.Decode[p.TerminalResponse](msg)
+				allowed := tc.enabled && !tc.restricted
+				if err != nil || (resp.Error == "") != allowed || msg.CorrelationID != id {
+					t.Fatalf("native access, want allowed=%t: %+v %v", allowed, resp, err)
+				}
+				if allowed {
+					s.send(t, p.TerminalCall, p.ID(), p.TerminalRequest{SessionID: resp.SessionID, Action: p.TermClose})
+				}
+			}
 			if result := s.event(t, s.start(t, "fail")); result.State != p.Failed || result.ExitCode != nil || !strings.Contains(result.Error, tc.message) {
 				t.Fatalf("unexpected command response: %+v", result)
 			}

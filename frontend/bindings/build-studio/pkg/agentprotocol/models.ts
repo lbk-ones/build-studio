@@ -72,8 +72,9 @@ export interface ShellPolicy {
     "enabled": boolean;
 
     /**
-     * 未上报此字段的旧版 Agent 只支持白名单。只有明确的 false 才使用 SSH。
+     * Native 是节点根据当前模式计算的协议能力，用于识别不支持原生终端的旧节点。
      */
+    "native"?: boolean;
     "allowlistEnabled"?: boolean | null;
     "commands": string[] | null;
 }

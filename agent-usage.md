@@ -19,7 +19,7 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 #### 通过 SSH 一键部署 Linux Agent
 
 1. 在「部署方式 / SSH 凭证」选择已有 SSH 凭证。桌面端自动填入主机名和节点名称。SSH 使用凭证中的端口，Agent 默认使用 `18765`，需要更改时可填写 `builder.example.com:20008`。两者的主机名或 IP 须相同。
-2. 核对运行账户、端口和开机自启选项，点击「一键部署并测试」，选择本机保存证书和私钥的目录。若首次连接提示确认 SSH 主机指纹，请通过服务器控制台或管理员核对后继续。已绑定的指纹不匹配时会停止连接。
+2. 核对运行账户、端口和开机自启选项。「开启 Agent Shell」默认勾选，白名单默认关闭。已授权的控制端可使用部署账户权限打开原生终端和管理文件。仅需构建时可取消勾选。点击「一键部署并测试」，选择本机保存证书和私钥的目录。若首次连接提示确认 SSH 主机指纹，请通过服务器控制台或管理员核对后继续。已绑定的指纹不匹配时会停止连接。
 3. 桌面端自动选择内置的 Linux x64 或 ARM64 程序，通过 SFTP 上传 `buildstudio-agent`、`server.crt`、`server.key`、`agent.json` 和可选的服务文件。使用 `sha256sum` 校验后启动 Agent，断开 SSH，登记节点，绑定 HTTPS 证书并测试连接。
 
 安装目录为 SSH 账户下的 `~/buildstudio-agent-<端口>`，同时用作数据目录和启动工作目录。目录和程序权限为 `0700`，证书、私钥和配置权限为 `0600`。该入口仅用于新装，遇到已有目录或同名服务会停止。构建任务继承 SSH 账户的权限，建议使用专用普通账户。部署不会使用 sudo 或改动防火墙，请确保桌面端能够访问 Agent 端口。
@@ -47,6 +47,8 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 重启会短暂断开节点连接。连接测试失败时，检查服务日志或安装目录下的 `agent.log`，核对证书、口令和监听地址。重启不会回退已修改的配置。该功能按登记的端口查找安装目录，迁移端口或使用自定义目录、Windows 服务及 macOS launchd 时，请在服务器上按原方式重启。
 
 ### 更新已有 Linux Agent
+
+**更新前请检查 [Agent Shell 权限](#agent-shell)**。已启用 Shell 且未开启白名单的节点，更新后会向已授权控制端开放 Agent 账户的交互权限。
 
 节点列表顶部显示桌面端内置的 Linux Agent 版本。卡片显示节点当前版本，离线节点显示上次上报的版本。内置版本较新时标记「有新版本」。版本比较遵循语义化版本规则，例如 `1.10.0` 高于 `1.9.9` 和 `1.10.0-rc.1`。
 
@@ -107,29 +109,32 @@ Agent 以启动它的账户权限执行构建。长期运行时为该账户单�
 
 ### Agent Shell
 
-「远程运维 → Agent Shell」根据服务器上 `agent.json` 的两个独立开关显示交互终端或白名单命令。总开关和白名单开关都默认关闭。
+「远程运维 → Agent Shell」使用节点现有的 WSS 连接，需要在服务器的 `agent.json` 中设置 TLS 证书和 Shell 策略。一键部署默认开启 Agent Shell，手动部署模板默认关闭。两种方式默认都不开启白名单。
 
-| `shell.enabled` | `shell.allowlistEnabled` | 点击节点卡片后 |
+| `shell.enabled` | `shell.allowlistEnabled` | 可用功能 |
 | --- | --- | --- |
-| `false` | 任意 | 不开放 Agent Shell |
-| `true` | `false` 或省略 | 选择该主机的 SSH 凭证登录。按 SSH 账户权限交互执行命令，无需配置白名单 |
-| `true` | `true` | 只能执行 `shell.allowlist` 中的命令，空名单拒绝全部命令 |
+| `false` 或省略 | 任意 | 不开放 Agent Shell |
+| `true` | `false` 或省略 | 原生交互终端和远程文件 |
+| `true` | `true` | 仅允许运行预设别名，空名单拒绝全部命令 |
 
-**升级提示** 旧版 Agent 没有上报白名单开关时，桌面端会按白名单模式处理。升级 Agent 前，如需保留已有白名单行为，请在原 `shell` 对象中加上 `"allowlistEnabled": true`。新版 Agent 不会根据名单内容自动开启白名单。
+**升级前请核对权限**。旧节点若已设置 `shell.enabled=true`，且 `shell.allowlistEnabled` 为 `false` 或省略，升级后所有已授权控制端都能以 Agent 进程账户交互执行命令。仅填写 `allowlist` 不会开启白名单。若要限制权限，请在升级前将 `shell.allowlistEnabled` 设为 `true`，或将 `shell.enabled` 设为 `false`。
 
-#### SSH 交互模式
+#### 原生交互模式
 
-请在服务器开启 SSH 服务，并在「凭证管理」中为节点添加 SSH / SFTP 凭证。主机名或 IP 要和控制端登记的 Agent 地址相同，端口填写实际 SSH 端口。例如 Agent 地址为 `https://builder.example.com:18765`，SSH 地址可以是 `builder.example.com:22`。此模式由桌面端直接连接 SSH 服务，Agent 口令不能替代 SSH 凭证，SSH 登录信息也不会传给 Agent。
-
-将以下配置合并到原文件，修改证书路径并重启 Agent。控制端使用 HTTPS 地址登记节点。进入「Agent Shell」后点击对应的节点和凭证卡片即可连接。返回列表会保留会话。Agent 断开或切换到白名单模式时，本入口的 SSH 会话会断开。独立「SSH 终端」中的会话不受这两个开关控制。
+旧版节点缺少原生终端能力时需先升级 Agent。将下方配置合并到原文件，按实际情况修改证书路径并重启 Agent。若原先启用了白名单，请同时将 `shell.allowlistEnabled` 改为 `false`。桌面端用 HTTPS 地址登记节点并验证证书。选择「Agent Shell」中的节点即可打开终端或文件窗口，无需 SSH 凭证或 SSH 端口。如需用 SSH 账户登录，可使用独立「SSH 终端」。
 
 ```json
 {
   "tlsCertFile": "/etc/buildstudio/tls/server.crt",
   "tlsKeyFile": "/etc/buildstudio/tls/server.key",
-  "shell": { "enabled": true, "allowlistEnabled": false }
+  "shell": { "enabled": true }
 }
 ```
+
+- 可选项 `shell.directory` 为服务器上已存在的绝对目录，如 `/srv/build`。文件面板中的 `/` 对应该目录，终端也从这里启动。省略时使用每个控制端独立的 `<workDir>/<agentId>/terminal` 持久目录。指定同一目录时，各控制端共享其中的文件。
+- **权限提示** 启用后，已授权的控制端可按 Agent 进程账户的权限交互执行命令。文件面板限制在上述目录内，终端命令仍能访问该账户可读写的其他路径。请使用专用低权限账户并妥善保管控制端口令。终端原始输出不脱敏，不写入构建日志。
+- 支持多标签、调整终端尺寸、新建目录、重命名、删除文件或空目录、分块上传下载及取消。单文件上限 16 GiB，同名文件不会覆盖。每个桌面端最多同时打开 16 个终端或文件会话，包含独立 SSH 会话。
+- 返回节点列表可保留会话。关闭标签、控制连接断开、节点重启或取消授权后，原会话结束。重新连接需打开新会话，命令和未完成的传输不会重放。
 
 #### 白名单模式
 

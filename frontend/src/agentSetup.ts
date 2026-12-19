@@ -22,10 +22,11 @@ export interface AgentTemplate {
   listen: string
   tlsCertFile: string
   tlsKeyFile: string
+  shell: { enabled: boolean; allowlistEnabled: boolean; allowlist: Record<string, string[]> }
 }
 
 // 路径属于远程 Agent。不能将本机生成证书的目录写进服务器配置。
-export function agentConfigJSON(template: AgentTemplate, address: string, directory?: string) {
+export function agentConfigJSON(template: AgentTemplate, address: string, directory?: string, shellEnabled = true) {
   // SSH 部署在独立的工作目录启动，证书和 agent.json 位于同一目录。
   let base = ''
   if (directory !== undefined) {
@@ -37,6 +38,7 @@ export function agentConfigJSON(template: AgentTemplate, address: string, direct
   const port = agentPort(address) || '443'
   return JSON.stringify({
     ...template,
+    shell: directory === undefined ? { ...template.shell, enabled: shellEnabled, allowlistEnabled: false } : template.shell,
     listen: listenHost + ':' + port,
     tlsCertFile: base + 'server.crt',
     tlsKeyFile: base + 'server.key',

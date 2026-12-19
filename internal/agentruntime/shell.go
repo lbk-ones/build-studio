@@ -18,6 +18,7 @@ import (
 )
 
 type ShellConfig struct {
+	Directory        string              `json:"directory,omitempty"`
 	Enabled          bool                `json:"enabled"`
 	AllowlistEnabled bool                `json:"allowlistEnabled"`
 	Allowlist        map[string][]string `json:"allowlist"`
@@ -34,6 +35,9 @@ func (c Config) validateShell() error {
 		return fmt.Errorf("shell requires TLS: set tlsCertFile and tlsKeyFile")
 	}
 	if !c.Shell.AllowlistEnabled {
+		if c.Shell.Directory != "" && !filepath.IsAbs(c.Shell.Directory) {
+			return fmt.Errorf("shell.directory must be an absolute path")
+		}
 		return nil
 	}
 	if len(c.Shell.Allowlist) > 256 {
@@ -62,7 +66,7 @@ func (r *Runtime) shellCommand(session context.Context, owner *controller, ws *w
 		return reply(p.ShellEvent{State: p.Failed, Error: "节点未开放加密 Shell"})
 	}
 	if !r.config.Shell.AllowlistEnabled {
-		return reply(p.ShellEvent{State: p.Failed, Error: "该节点使用交互式 SSH，请使用主机的 SSH 凭证连接"})
+		return reply(p.ShellEvent{State: p.Failed, Error: "该节点未启用命令白名单"})
 	}
 	key := "shell/" + id
 	if msg.Type == p.ShellCancel {

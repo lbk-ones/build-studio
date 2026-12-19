@@ -25,10 +25,13 @@ const credentials = shallowRef<Credential[]>([])
 const credentialID = ref('')
 const ssh = computed(() => credentials.value.find(item => item.id === credentialID.value))
 const autostart = ref(true)
+const shellEnabled = ref(true)
 const fingerprint = ref('')
 const progress = ref('')
 const deployment = ref<AgentDeployResult>()
-const json = computed(() => setup.value ? agentConfigJSON(setup.value.template, setup.value.address, ssh.value ? undefined : directory.value) : '')
+const json = computed(() => setup.value
+  ? agentConfigJSON(setup.value.template, setup.value.address, ssh.value ? undefined : directory.value, shellEnabled.value)
+  : '')
 const ready = computed(() => !!name.value.trim() && !!max.value && (ssh.value ? !!target.value.trim() : !!json.value))
 const remoteDirectory = computed(() => '~/buildstudio-agent-' + (agentPort(target.value) || '443'))
 
@@ -42,7 +45,7 @@ onMounted(async () => {
   } catch (error) { problem.value = errorText(error) }
 })
 onUnmounted(() => unsubscribe?.())
-watch([target, credentialID, autostart], () => { fingerprint.value = ''; problem.value = '' })
+watch([target, credentialID, autostart, shellEnabled], () => { fingerprint.value = ''; problem.value = '' })
 watch(ssh, (item, previous) => {
   if (!item) return
   // SSH 端口只用于上传，不是 Agent 的监听端口。
@@ -100,7 +103,7 @@ async function add(confirmed = '') {
     }
     const result = await api.DeployAgent({
       node, credentialId: credential.id, revision: credential.revision,
-      confirmedFingerprint: confirmed, autostart: autostart.value,
+      confirmedFingerprint: confirmed, autostart: autostart.value, shellEnabled: shellEnabled.value,
     })
     if (result.fingerprint) {
       fingerprint.value = result.fingerprint
@@ -164,10 +167,15 @@ async function retryTest() {
         <div v-if="ssh" class="deploy-info">
           <strong>Linux x64 / ARM64 · 自动匹配内置 Agent</strong>
           <div>部署到 <code>{{ ssh.username }}@{{ ssh.host }}</code> 的 <code>{{ remoteDirectory }}</code></div>
-          <el-checkbox v-model="autostart" :disabled="!!busy || !!addedID">开机自启（systemd）</el-checkbox>
+          <div class="deploy-options">
+            <el-checkbox v-model="autostart" :disabled="!!busy || !!addedID">开机自启（systemd）</el-checkbox>
+            <el-checkbox v-model="shellEnabled" :disabled="!!busy || !!addedID">开启 Agent Shell</el-checkbox>
+          </div>
           <p v-if="autostart">普通账户使用用户服务并启用 linger，root 使用系统服务。</p>
           <p v-else>使用 nohup 后台启动，服务器重启后需手动启动。</p>
-          <p v-if="ssh.username === 'root'" class="warning">构建任务将以 root 权限执行，建议使用专用普通账户。</p>
+          <p v-if="shellEnabled">白名单默认关闭。已授权的控制端可使用 {{ ssh.username }} 账户权限执行命令和管理文件。</p>
+          <p v-else>关闭 Agent Shell 后仍可执行远程构建。</p>
+          <p v-if="ssh.username === 'root'" class="warning">构建{{ shellEnabled ? '和终端命令' : '任务' }}将以 root 权限执行，建议使用专用普通账户。</p>
         </div>
         <el-form v-else label-position="top" :disabled="!!busy || !!addedID" @submit.prevent>
           <el-form-item label="服务器上的证书目录">
@@ -267,6 +275,8 @@ summary { cursor: pointer; color: var(--accent-dark); font-size: 12px; }
 details[open] summary { margin-bottom: 10px; }
 details :deep(.agent-controllers-hint) { margin-top: 10px; }
 .deploy-info { padding: 10px 12px; border-radius: 9px; background: #f5f2ff; font-size: 12px; overflow-wrap: anywhere; }
+.deploy-options { display: flex; flex-wrap: wrap; column-gap: 16px; }
+.deploy-options .ep-checkbox { margin-right: 0; }
 .deploy-info strong { color: var(--accent-dark); }
 .deployment, .info-line, .inline-error { margin-bottom: 10px; text-align: left; overflow-wrap: anywhere; }
 .deployment { display: grid; gap: 6px; font-size: 12px; }

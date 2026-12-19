@@ -212,7 +212,7 @@ async function quit(action: string) {
     <UpdateDialog />
     <Modal v-if="closeRequest" title="仍有任务在运行" @close="closeRequest = false">
       <p v-if="closeToTray" class="muted">隐藏到托盘后，构建、工具安装和远程会话会继续运行。</p>
-      <p v-else class="muted">退出会取消本机构建和工具安装，停止 Agent Shell 命令，并断开 SSH 会话和文件传输。远程构建会继续执行，Agent 重连后会同步日志与状态。</p>
+      <p v-else class="muted">退出会取消本机构建和工具安装，停止白名单命令，并断开 Agent 和 SSH 终端及文件传输。远程构建会继续执行，Agent 重连后会同步日志与状态。</p>
       <div class="dialog-actions">
         <el-button @click="closeRequest = false">返回</el-button>
         <el-button v-if="store.info?.tray" :type="closeToTray ? 'primary' : 'default'" @click="quit('tray')">隐藏到托盘</el-button>

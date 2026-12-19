@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,79 +11,6 @@ import (
 	p "build-studio/pkg/agentprotocol"
 	"github.com/coder/websocket"
 )
-
-func TestAgentSSHBoundToHostAndPolicy(t *testing.T) {
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	s, err := Open(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	addr, fp := testSSHServer(t, "test-only", nil)
-	save := func(host string) Credential {
-		t.Helper()
-		item, err := s.SaveCredential(CredentialRequest{
-			Credential: Credential{Name: host, Kind: "ssh", Host: host, Username: "tester", Auth: "password", HostKey: fp},
-			Secret:     "test-only",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return item
-	}
-	same, other := save(addr), save("localhost:2222")
-	nodeID := p.ID()
-	session := &agentSession{ready: true, client: agentwire.NewClient("https://127.0.0.1:18765", nodeID, "")}
-	session.last.Store(time.Now().Unix())
-	defer session.client.Close()
-	s.agents.mu.Lock()
-	s.agents.sessions[nodeID] = session
-	s.agents.mu.Unlock()
-	set := func(policy *p.ShellPolicy) {
-		s.agents.mu.Lock()
-		defer s.agents.mu.Unlock()
-		session.setShellPolicy(ctx, policy)
-	}
-	open := func(cred Credential) (SSHConnection, error) {
-		return s.AgentSSHOpen(t.Context(), nodeID, cred.ID, cred.Revision, "", 0, 0, true)
-	}
-	for _, policy := range []*p.ShellPolicy{nil, {Enabled: true}, {Enabled: true, AllowlistEnabled: new(true)}, {AllowlistEnabled: new(false)}} {
-		set(policy)
-		if _, err := open(same); err == nil {
-			t.Fatal("SSH should not be available for an unknown, legacy, restricted or disabled policy")
-		}
-	}
-	interactive := &p.ShellPolicy{Enabled: true, AllowlistEnabled: new(false)}
-	set(interactive)
-	if choices, err := s.AgentSSHCredentials(nodeID); err != nil || len(choices) != 1 || choices[0].ID != same.ID {
-		t.Fatalf("wrong SSH choices: %v %v", choices, err)
-	}
-	if _, err := open(other); err == nil || !strings.Contains(err.Error(), "不匹配") {
-		t.Fatalf("cross-host SSH connection not rejected locally: %v", err)
-	}
-	connected, err := open(same)
-	if err != nil || connected.ID == "" {
-		t.Fatalf("connect: %v", err)
-	}
-	set(interactive)
-	if _, err := s.SSHList(t.Context(), connected.ID, "."); err != nil {
-		t.Fatalf("repeating policy disconnected SSH: %v", err)
-	}
-	set(&p.ShellPolicy{Enabled: true, AllowlistEnabled: new(true)})
-	if _, err := s.sshSession(connected.ID); err == nil {
-		t.Fatal("agent-scoped SSH session survived policy change")
-	}
-	set(interactive)
-	connected, err = open(same)
-	if err != nil || connected.ID == "" {
-		t.Fatalf("reconnect: %v", err)
-	}
-	stop()
-	if _, err := s.sshSession(connected.ID); err == nil {
-		t.Fatal("agent-scoped SSH session survived agent disconnect")
-	}
-}
 
 func TestAgentSSHHostMatching(t *testing.T) {
 	for _, tc := range []struct {

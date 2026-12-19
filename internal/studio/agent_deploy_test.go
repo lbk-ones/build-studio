@@ -58,6 +58,12 @@ func TestDeployHost(t *testing.T) {
 
 // 在内存 SFTP 服务器上检查上传的文件。模拟 Linux 命令，使用收到的配置、证书和私钥启动真实 Agent。
 func TestAgentSSHDeployment(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testAgentSSHDeployment(t, nil) })
+	t.Run("shell disabled", func(t *testing.T) { testAgentSSHDeployment(t, new(false)) })
+}
+
+func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
+	wantShell := shellEnabled == nil || *shellEnabled
 	s, err := Open(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -105,8 +111,11 @@ func TestAgentSSHDeployment(t *testing.T) {
 		var cfg agentruntime.Config
 		data, err := read("agent.json")
 		if err != nil || json.Unmarshal(data, &cfg) != nil || cfg.Listen != "0.0.0.0:"+port ||
-			cfg.TLSCertFile != "server.crt" || cfg.TLSKeyFile != "server.key" || initial && cfg.Shell.Enabled {
+			cfg.TLSCertFile != "server.crt" || cfg.TLSKeyFile != "server.key" {
 			return errors.New("unexpected configuration")
+		}
+		if initial && (cfg.Shell.Enabled != wantShell || cfg.Shell.AllowlistEnabled) {
+			return fmt.Errorf("deployed shell enabled=%t allowlist=%t, want %t and false", cfg.Shell.Enabled, cfg.Shell.AllowlistEnabled, wantShell)
 		}
 		cfg.TLSCertFile = filepath.Join(root, cfg.TLSCertFile)
 		cfg.TLSKeyFile = filepath.Join(root, cfg.TLSKeyFile)
@@ -236,7 +245,7 @@ func TestAgentSSHDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := AgentDeployRequest{Node: node, Autostart: true, CredentialID: credential.ID, Revision: credential.Revision}
+	req := AgentDeployRequest{Node: node, Autostart: true, ShellEnabled: shellEnabled, CredentialID: credential.ID, Revision: credential.Revision}
 	deploy := func() (AgentDeployResult, error) {
 		return s.DeployAgent(ctx, req, *cert, programs, func(string) {})
 	}
@@ -273,6 +282,28 @@ func TestAgentSSHDeployment(t *testing.T) {
 	if err != nil || result.TestError != "" || result.NodeID != node.ID || result.Directory != remote ||
 		result.Service != unit || !result.UserService || !s.agents.online(node.ID) {
 		t.Fatalf("deployment result: %+v, %v", result, err)
+	}
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}()
+	checkShell := func(t *testing.T, enabled bool) {
+		t.Helper()
+		got, err := s.updateNode(node.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy := got.Capabilities.Shell
+		if policy == nil || policy.Enabled != enabled || policy.Native != enabled || policy.AllowlistEnabled == nil || *policy.AllowlistEnabled {
+			t.Fatalf("reported shell policy %+v, want enabled and native %t with allowlist off", policy, enabled)
+		}
+	}
+	checkShell(t, wantShell)
+	// 另用显式关闭 Shell 的节点验证更新不依赖 Shell，并在重启后加载开启配置。
+	if wantShell {
+		return
 	}
 	if _, err := deploy(); err == nil || starts.Load() != 1 {
 		t.Fatal("duplicate installation accepted")
@@ -483,9 +514,7 @@ func TestAgentSSHDeployment(t *testing.T) {
 		if err != nil || result.Version != "deploy-test" || result.Warning != "" || restarts.Load() != initial+2 {
 			t.Fatalf("systemd restart: %+v, %v", result, err)
 		}
-		if got, err := s.updateNode(node.ID); err != nil || got.Capabilities.Shell == nil || !got.Capabilities.Shell.Enabled {
-			t.Fatalf("reconnected Agent did not pick up the changed shell setting: %v", err)
-		}
+		checkShell(t, true)
 		s.agents.mu.Lock()
 		current := s.agents.sessions[node.ID]
 		s.agents.mu.Unlock()
@@ -504,8 +533,4 @@ func TestAgentSSHDeployment(t *testing.T) {
 			t.Fatalf("nohup restart: %v", err)
 		}
 	})
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
 }

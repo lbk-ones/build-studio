@@ -6,7 +6,7 @@ import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Eye, Eye
 import Modal from './Modal.vue'
 import { api, copyText, errorText, formatBytes, useStudio, type SSHEntry } from '../studio'
 
-const props = defineProps<{ id: string; standalone: boolean; fingerprint: string; host: string }>()
+const props = defineProps<{ id: string; standalone: boolean; fingerprint: string; host: string; native?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const store = useStudio()
 const directory = ref('')
@@ -171,14 +171,14 @@ onBeforeUnmount(() => {
 <template>
   <section class="card sftp">
     <header>
-      <strong class="truncate" :title="host + ' · ' + fingerprint">{{ standalone ? host : '远程文件' }}</strong>
-      <small>SFTP</small>
+      <strong class="truncate" :title="native ? host : host + ' · ' + fingerprint">{{ standalone ? host : '远程文件' }}</strong>
+      <small :title="native ? '根目录 / 对应 Agent 终端的初始工作目录' : undefined">{{ native ? 'WSS' : 'SFTP' }}</small>
       <button title="新建目录" aria-label="新建目录" :disabled="busy || !directory" @click="startEdit('mkdir')"><FolderPlus :size="16" /></button>
       <button class="upload" :disabled="busy || !directory" @click="send()"><Upload :size="15" />上传</button>
       <button v-if="!standalone" title="收起文件面板" aria-label="收起文件面板" @click="emit('close')"><X :size="16" /></button>
     </header>
     <form class="navigation-row" @submit.prevent="navigate">
-      <button type="button" title="主目录" aria-label="主目录" :disabled="busy" @click="load('.')"><Home :size="15" /></button>
+      <button type="button" :title="native ? 'Agent 工作目录' : '主目录'" :aria-label="native ? 'Agent 工作目录' : '主目录'" :disabled="busy" @click="load('.')"><Home :size="15" /></button>
       <button type="button" title="上级目录" aria-label="上级目录" :disabled="busy || !directory || directory === '/'" @click="load(parent)"><ArrowUp :size="16" /></button>
       <el-input v-model="address" size="small" aria-label="远程目录" :disabled="busy" placeholder="输入目录后回车"
         @blur="address = directory" @keydown.esc="address = directory" />

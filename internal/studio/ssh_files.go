@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	p "build-studio/pkg/agentprotocol"
 	"github.com/pkg/sftp"
 )
 
@@ -36,19 +37,18 @@ type SSHProgress struct {
 	Total       int64  `json:"total"`
 }
 
-func (s *Studio) sshFiles(sessionID string) (*sftp.Client, error) {
-	h, err := s.sshSession(sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return h.files()
-}
-
 func (s *Studio) SSHList(ctx context.Context, sessionID, directory string) (SSHDirectory, error) {
 	if directory == "" || strings.ContainsRune(directory, 0) {
 		return SSHDirectory{}, errors.New("无效的远程目录")
 	}
-	client, err := s.sshFiles(sessionID)
+	h, err := s.sshSession(sessionID)
+	if err != nil {
+		return SSHDirectory{}, err
+	}
+	if h.native != nil {
+		return h.native.listFiles(ctx, directory)
+	}
+	client, err := h.files()
 	if err != nil {
 		return SSHDirectory{}, err
 	}
@@ -93,7 +93,15 @@ func (s *Studio) SSHMkdir(sessionID, remote string) error {
 	if err := remoteTarget(remote); err != nil {
 		return err
 	}
-	client, err := s.sshFiles(sessionID)
+	h, err := s.sshSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if h.native != nil {
+		_, err = h.native.file(h.ctx, p.FileRequest{Operation: p.FileMkdir, Path: remote})
+		return err
+	}
+	client, err := h.files()
 	if err != nil {
 		return err
 	}
@@ -118,7 +126,15 @@ func (s *Studio) SSHRename(sessionID, remote, dest string) error {
 	if err := remoteTarget(dest); err != nil {
 		return err
 	}
-	client, err := s.sshFiles(sessionID)
+	h, err := s.sshSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if h.native != nil {
+		_, err = h.native.file(h.ctx, p.FileRequest{Operation: p.FileRename, Path: remote, Destination: dest})
+		return err
+	}
+	client, err := h.files()
 	if err != nil {
 		return err
 	}
@@ -132,7 +148,15 @@ func (s *Studio) SSHRemove(sessionID, remote string) error {
 	if err := remoteTarget(remote); err != nil {
 		return err
 	}
-	client, err := s.sshFiles(sessionID)
+	h, err := s.sshSession(sessionID)
+	if err != nil {
+		return err
+	}
+	if h.native != nil {
+		_, err = h.native.file(h.ctx, p.FileRequest{Operation: p.FileRemove, Path: remote})
+		return err
+	}
+	client, err := h.files()
 	if err != nil {
 		return err
 	}
@@ -188,7 +212,7 @@ func (m *sshMeter) check(n int64, copyErr, closeErr error) error {
 	return nil
 }
 
-func (s *Studio) sshTransfer(ctx context.Context, sessionID, name string, report func(SSHProgress), run func(*sftp.Client, *sshMeter) error) (bool, error) {
+func (s *Studio) sshTransfer(ctx context.Context, sessionID, name string, report func(SSHProgress), run func(*sshSession, *sshMeter) error) (bool, error) {
 	h, err := s.sshSession(sessionID)
 	if err != nil {
 		return false, err
@@ -196,7 +220,7 @@ func (s *Studio) sshTransfer(ctx context.Context, sessionID, name string, report
 	s.mu.Lock()
 	if s.closed || h.ctx.Err() != nil {
 		s.mu.Unlock()
-		return false, errors.New("SSH 连接已关闭")
+		return false, errors.New("远程会话已关闭")
 	}
 	s.wg.Add(1)
 	s.mu.Unlock()
@@ -218,14 +242,10 @@ func (s *Studio) sshTransfer(ctx context.Context, sessionID, name string, report
 		h.cancelTransfer = nil
 		h.transferMu.Unlock()
 	}()
-	client, err := h.files()
-	if err != nil {
-		return false, err
-	}
 	meter := &sshMeter{ctx: transfer, SSHProgress: SSHProgress{ID: sessionID, Name: name}, report: report}
-	if err = run(client, meter); err != nil {
+	if err = run(h, meter); err != nil {
 		if h.ctx.Err() != nil {
-			return false, errors.New("传输中断，SSH 连接已关闭")
+			return false, errors.New("传输中断，远程会话已关闭")
 		}
 		if transfer.Err() != nil {
 			return false, nil
@@ -247,10 +267,7 @@ func (s *Studio) SSHUpload(ctx context.Context, sessionID, directory, local stri
 	if err := remoteTarget(dest); err != nil {
 		return false, err
 	}
-	return s.sshTransfer(ctx, sessionID, name, report, func(client *sftp.Client, m *sshMeter) error {
-		if err := remoteAvailable(client, dest); err != nil {
-			return err
-		}
+	return s.sshTransfer(ctx, sessionID, name, report, func(h *sshSession, m *sshMeter) error {
 		in, err := os.Open(local)
 		if err != nil {
 			return err
@@ -264,6 +281,16 @@ func (s *Studio) SSHUpload(ctx context.Context, sessionID, directory, local stri
 			return errors.New("只能上传普通文件")
 		}
 		m.Total = info.Size()
+		if h.native != nil {
+			return h.native.uploadFile(m, dest, in)
+		}
+		client, err := h.files()
+		if err != nil {
+			return err
+		}
+		if err := remoteAvailable(client, dest); err != nil {
+			return err
+		}
 		tmp := path.Join(directory, ".build-studio-"+id())
 		out, err := client.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY)
 		if err != nil {
@@ -289,7 +316,14 @@ func (s *Studio) SSHDownload(ctx context.Context, sessionID, remote, local strin
 	if err := remoteTarget(remote); err != nil {
 		return false, err
 	}
-	return s.sshTransfer(ctx, sessionID, path.Base(remote), report, func(client *sftp.Client, m *sshMeter) error {
+	return s.sshTransfer(ctx, sessionID, path.Base(remote), report, func(h *sshSession, m *sshMeter) error {
+		if h.native != nil {
+			return h.native.downloadFile(m, remote, local)
+		}
+		client, err := h.files()
+		if err != nil {
+			return err
+		}
 		info, err := client.Stat(remote)
 		if err != nil {
 			return err
@@ -303,17 +337,21 @@ func (s *Studio) SSHDownload(ctx context.Context, sessionID, remote, local strin
 			return err
 		}
 		defer in.Close()
-		out, err := os.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if errors.Is(err, os.ErrExist) {
-			return errors.New("本地目标已存在，请更换名称")
-		}
-		if err != nil {
-			return err
-		}
-		n, copyErr := in.WriteTo(io.MultiWriter(m, out))
-		if err = m.check(n, copyErr, out.Close()); err != nil {
-			_ = os.Remove(local)
-		}
-		return err
+		return saveDownload(local, m, in.WriteTo)
 	})
+}
+
+func saveDownload(local string, m *sshMeter, copyTo func(io.Writer) (int64, error)) error {
+	out, err := os.OpenFile(local, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return errors.New("本地目标已存在，请更换名称")
+	}
+	if err != nil {
+		return err
+	}
+	n, copyErr := copyTo(io.MultiWriter(m, out))
+	if err = m.check(n, copyErr, out.Close()); err != nil {
+		_ = os.Remove(local)
+	}
+	return err
 }

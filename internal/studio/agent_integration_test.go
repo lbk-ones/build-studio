@@ -707,8 +707,8 @@ func TestAgentConfigCreationAndRegistration(t *testing.T) {
 	}
 	var shell map[string]json.RawMessage
 	if err := json.Unmarshal(fields["shell"], &shell); err != nil || string(shell["enabled"]) != "false" ||
-		string(shell["allowlistEnabled"]) != "false" || string(shell["allowlist"]) != "{}" {
-		t.Fatal("expected explicit, independent Shell and allowlist switches, both off by default")
+		shell["native"] != nil || string(shell["allowlistEnabled"]) != "false" || string(shell["allowlist"]) != "{}" {
+		t.Fatal("expected Shell and allowlist off by default and no native setting")
 	}
 	agent, err := agentruntime.Open(t.TempDir(), "config-test", config)
 	if err != nil {

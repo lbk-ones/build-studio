@@ -36,7 +36,10 @@ type SSHOutput struct {
 	Error  string `json:"error"`
 }
 
+// sshSession holds the desktop terminal/file state for either transport.
+// A native session never creates SSH or SFTP clients.
 type sshSession struct {
+	native         *nativeSession
 	ctx            context.Context
 	cancel         context.CancelFunc
 	ready          bool // guarded by Studio.mu
@@ -83,10 +86,6 @@ func FetchSSHHostKey(ctx context.Context, host string) (SSHHostKey, error) {
 // SSHOpen 只使用选中凭证的当前修订版。未知主机在认证前中止，返回指纹供用户核对。
 // 用户确认只对本次连接生效，不能覆盖已固定、已撤销或不匹配的主机密钥。
 func (s *Studio) SSHOpen(ctx context.Context, credentialID, revision, confirmedFingerprint string, cols, rows int, filesOnly bool) (SSHConnection, error) {
-	return s.openSSH(ctx, nil, credentialID, revision, confirmedFingerprint, cols, rows, filesOnly)
-}
-
-func (s *Studio) openSSH(ctx context.Context, scope *agentSSHScope, credentialID, revision, confirmedFingerprint string, cols, rows int, filesOnly bool) (SSHConnection, error) {
 	if credentialID == "" || revision == "" {
 		return SSHConnection{}, errors.New("请选择 SSH 凭证")
 	}
@@ -100,11 +99,7 @@ func (s *Studio) openSSH(ctx context.Context, scope *agentSSHScope, credentialID
 		s.mu.Unlock()
 		return SSHConnection{}, errors.New("暂时无法创建 SSH 连接，最多同时连接 16 个会话")
 	}
-	lifetime := context.Background()
-	if scope != nil {
-		lifetime = scope.ctx
-	}
-	h.ctx, h.cancel = context.WithCancel(lifetime)
+	h.ctx, h.cancel = context.WithCancel(context.Background())
 	s.sshSessions[sessionID] = h
 	s.wg.Add(1)
 	s.mu.Unlock()
@@ -127,9 +122,6 @@ func (s *Studio) openSSH(ctx context.Context, scope *agentSSHScope, credentialID
 	}
 	if item.Kind != "ssh" {
 		return SSHConnection{}, errors.New("仅支持 SSH 凭证")
-	}
-	if scope != nil && !scope.matches(item) {
-		return SSHConnection{}, errors.New("SSH 凭证与当前节点主机不匹配")
 	}
 	fingerprint, err := h.connect(item, secret, confirmedFingerprint)
 	if errors.Is(err, errUnknownSSHHost) {
@@ -279,7 +271,7 @@ func (s *Studio) sshSession(sessionID string) (*sshSession, error) {
 	defer s.mu.Unlock()
 	h := s.sshSessions[sessionID]
 	if h == nil || !h.ready || h.ctx.Err() != nil {
-		return nil, errors.New("SSH 连接已关闭")
+		return nil, errors.New("终端连接已关闭")
 	}
 	return h, nil
 }
@@ -306,6 +298,14 @@ func (s *Studio) SSHRead(ctx context.Context, sessionID string) (SSHOutput, erro
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
 	var batch []byte
+	credits := 0
+	if h.native != nil {
+		defer func() {
+			if credits > 0 && h.ctx.Err() == nil {
+				h.native.ack(credits)
+			}
+		}()
+	}
 	for len(batch) < 64<<10 {
 		select {
 		case <-ctx.Done():
@@ -319,6 +319,7 @@ func (s *Studio) SSHRead(ctx context.Context, sessionID string) (SSHOutput, erro
 				s.SSHClose(sessionID)
 				return SSHOutput{Data: base64.StdEncoding.EncodeToString(batch), Closed: true, Error: h.exitError}, nil
 			}
+			credits++
 			if batch == nil {
 				batch = data
 				timer.Reset(6 * time.Millisecond)
@@ -335,11 +336,14 @@ func (s *Studio) SSHWrite(sessionID, data string) error {
 	if err != nil {
 		return err
 	}
-	if h.terminal == nil || len(data) > 256<<10 {
+	if h.output == nil || len(data) > 256<<10 {
 		return errors.New("终端不可用或单次输入超过 256 KiB")
 	}
 	h.writeMu.Lock()
 	defer h.writeMu.Unlock()
+	if h.native != nil {
+		return h.native.input(data)
+	}
 	_, err = io.WriteString(h.stdin, data)
 	return err
 }
@@ -349,8 +353,11 @@ func (s *Studio) SSHResize(sessionID string, cols, rows int) error {
 	if err != nil {
 		return err
 	}
-	if h.terminal == nil || !validSSHSize(cols, rows) {
+	if h.output == nil || !validSSHSize(cols, rows) {
 		return errors.New("终端不可用或尺寸无效")
+	}
+	if h.native != nil {
+		return h.native.resize(cols, rows)
 	}
 	return h.terminal.WindowChange(rows, cols)
 }

@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ArrowDown, ChevronRight, Copy, Eraser, List, LockKeyhole, Play, RefreshCw, ShieldCheck, Square, Terminal, WifiOff } from 'lucide-vue-next'
-import { shellUnavailable } from './AgentCards.vue'
+import { shellUnavailable } from '../agentShell'
 import TerminalExpandButton from './TerminalExpandButton.vue'
 import { api, copyText, errorText, statuses, useStudio, type AgentNode } from '../studio'
 import { registerTerminalTabs, useTerminalWorkspace } from '../terminalWorkspace'
@@ -17,9 +17,13 @@ const guidance = computed(() => {
   const item = props.node
   if (item.management !== 'ENABLED') return '前往远程 Agent 检查节点地址和启用状态。'
   if (item.connection !== 'ONLINE') return item.connectionError || '请检查节点服务和网络，连接恢复后将自动刷新。'
-  if (item.capabilities.shell?.enabled && item.address.startsWith('https://') && !item.capabilities.shell.commands?.length)
+  if (!item.address.startsWith('https://')) return '请在服务器配置 TLS 证书和私钥，并在「远程 Agent」中改用 HTTPS 地址。'
+  const policy = item.capabilities.shell
+  if (!policy || policy.enabled && !policy.native && !policy.allowlistEnabled)
+    return '请先更新并重启远程 Agent。要保留白名单限制，请在升级前将 shell.allowlistEnabled 设为 true。'
+  if (policy?.enabled && policy.allowlistEnabled && !policy.commands?.length)
     return '白名单已开启且没有可用命令。请在 agent.json 中配置允许的命令并重启 Agent。'
-  return '在服务器上配置 agent.json 并重启 Agent，使用 HTTPS 地址连接。'
+  return '请在 agent.json 中启用 shell.enabled 并重启 Agent。需要限制命令时同时启用 shell.allowlistEnabled。'
 })
 const input = ref('')
 const prompt = ref<HTMLInputElement>()

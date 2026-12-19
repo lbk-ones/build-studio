@@ -88,15 +88,6 @@ func (c *Client) Close() { c.http.CloseIdleConnections() }
 // Secure 使用规范化的地址，Dial 禁止跳转且始终验证服务器证书。
 func (c *Client) Secure() bool { return strings.HasPrefix(c.endpoint, "https://") }
 
-// Hostname 只取控制端登记的地址，不采用节点上报的主机名。
-func (c *Client) Hostname() string {
-	u, err := url.Parse(c.endpoint)
-	if err != nil {
-		return ""
-	}
-	return u.Hostname()
-}
-
 func (c *Client) Dial(ctx context.Context) (*websocket.Conn, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint+p.WebSocketPath, nil)
 	if err != nil {

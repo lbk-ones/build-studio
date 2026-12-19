@@ -12,7 +12,7 @@ import Modal from './Modal.vue'
 import TerminalExpandButton from './TerminalExpandButton.vue'
 import { api, copyText, errorText, useStudio } from '../studio'
 
-const props = defineProps<{ id: string; target: string; fingerprint: string; visible: boolean; filesOpen: boolean }>()
+const props = defineProps<{ id: string; target: string; fingerprint: string; visible: boolean; filesOpen: boolean; native?: boolean }>()
 const emit = defineEmits<{ ended: []; files: []; reconnect: [] }>()
 const store = useStudio()
 const screen = ref<HTMLElement>()
@@ -187,7 +187,7 @@ onBeforeUnmount(() => {
   <section class="terminal">
     <header>
       <ShieldCheck :size="16" :class="{ offline: disconnected }" />
-      <code class="truncate" :title="target + ' · ' + fingerprint">{{ target }}</code>
+      <code class="truncate" :title="native ? target : target + ' · ' + fingerprint">{{ target }}</code>
       <button title="查找文本 (Ctrl+Shift+F)" aria-label="查找文本" :aria-pressed="searching" @click="toggleSearch"><Search :size="15" /></button>
       <button title="复制选区 (Ctrl+Shift+C)" aria-label="复制选区" @click="copy"><Copy :size="15" /></button>
       <button title="粘贴 (Ctrl+Shift+V)" aria-label="粘贴" :disabled="!!disconnected" @click="pasteClipboard"><ClipboardPaste :size="15" /></button>
@@ -210,7 +210,7 @@ onBeforeUnmount(() => {
         <button @click="emit('reconnect')">重新连接</button>
       </template>
       <template v-else>
-        <span :title="fingerprint">SSH · 已连接</span>
+        <span :title="native ? '复用 Agent 加密 WebSocket 连接' : fingerprint">{{ native ? 'Agent · WSS' : 'SSH' }} · 已连接</span>
         <span>{{ dimensions }}</span>
         <button title="减小字号" aria-label="减小字号" :disabled="fontSize <= 10" @click="zoom(-1)"><Minus :size="13" /></button>
         {{ fontSize }}

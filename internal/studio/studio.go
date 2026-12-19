@@ -129,7 +129,7 @@ func (s *Studio) RestartWhenIdle(restart func() error) error {
 	}
 	if len(s.sshSessions) != 0 {
 		s.mu.Unlock()
-		return fmt.Errorf("请先断开 SSH 会话，再重启更新")
+		return fmt.Errorf("请先断开 SSH 或 Agent 终端会话，再重启更新")
 	}
 	if s.agents.shellBusy() {
 		s.mu.Unlock()

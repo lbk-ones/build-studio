@@ -5,7 +5,7 @@ import type { Router } from 'vue-router'
 export interface TerminalTab {
   id: string
   agentID?: string
-  kind: 'ssh' | 'files' | 'command'
+  kind: 'ssh' | 'agent' | 'files' | 'command'
   name: string
   target: string
   active: boolean

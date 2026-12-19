@@ -173,9 +173,24 @@ Agent 可通过 `controllers` 映射配置多个身份，键为节点 ID，值�
 
 ### **3.9 Agent Shell**
 
-仅在经过 TLS 认证的 WebSocket 上使用。能力消息的可选字段 `shell` 包含总开关 `enabled` 和白名单开关 `allowlistEnabled`。总开关关闭或未上报 `shell` 时禁用该入口。只有两个开关都开启时，Agent 才上报 `commands` 中的别名并接受下表中的命令请求。旧版 Agent 上报了 `shell` 但没有 `allowlistEnabled` 时，控制端沿用白名单模式。
+Agent Shell 复用已认证的 WSS 连接。未上报 `shell` 或 `enabled` 为 `false` 时禁用该入口。启用后，`allowlistEnabled` 为 `true` 时仅接受 `commands` 中的别名，空名单拒绝全部命令，同时禁用原生终端和文件操作。新版 Agent 的配置省略白名单开关时默认关闭白名单。
 
-总开关开启且明确上报 `allowlistEnabled: false` 时，控制端使用同一主机的本地 SSH 凭证直接连接 SSH 服务。此时不使用下表中的命令消息，SSH 输入、输出和认证信息均不经过 Agent。
+#### 原生终端与文件
+
+启用 Shell 且未开启白名单时，新版 Agent 自动在 WSS 能力消息中上报 `shell.native=true`。该字段仅供控制端识别终端能力，配置文件只需设置 `shell.enabled=true`。Agent 独立校验 TLS 和本地策略。旧节点缺少该能力时，须升级 Agent 才能打开交互会话，不会回退到 SSH。
+
+| 消息类型 | 方向 | 载荷 |
+| --- | --- | --- |
+| `terminal.call` | Local → Agent | 随机的 `sessionId`、`action` 和相关参数。每次请求使用独立的 `correlationId` |
+| `terminal.reply` | Agent → Local | 原请求的 `correlationId`、`sessionId` 和可选的 `error`、`file` |
+| `terminal.output` | Agent → Local | `correlationId` 等于 `sessionId`，`data` 为 Base64 编码的 PTY 输出 |
+| `terminal.exit` | Agent → Local | 会话终止和可选错误，关联方式同输出 |
+
+`open` 接受 `cols`、`rows` 和 `filesOnly`。交互终端另支持 `input`（Base64 字节）与 `resize`。每个终端有 16 帧的独立输出窗口，每帧最多 32 KiB。控制端读取后通过 `ack` 返还 `credits`。`close` 和 `ack` 单向发送。会话及请求限于当前连接，不写入 Journal。
+
+`file` 操作使用同一 WebSocket，在 `file` 字段中传递目录分页、创建、移动、删除、传输开始与传输分块请求。上传与下载使用独立的传输 ID 和顺序偏移，分块最大 256 KiB，结束时确认或取消。字段见 [文件协议](pkg/agentprotocol/files.go) 和 [终端协议](pkg/agentprotocol/terminal.go)。
+
+#### 白名单命令
 
 | 消息类型 | 方向 | 载荷 |
 | --- | --- | --- |

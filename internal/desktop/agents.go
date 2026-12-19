@@ -27,12 +27,8 @@ func (s *Service) DeleteAgent(id string) error { return s.core.DeleteAgent(id) }
 
 func (s *Service) TestAgent(ctx context.Context, id string) error { return s.core.TestAgent(ctx, id) }
 
-func (s *Service) AgentSSHCredentials(id string) ([]studio.Credential, error) {
-	return s.core.AgentSSHCredentials(id)
-}
-
-func (s *Service) AgentSSHOpen(ctx context.Context, id, credentialID, revision, fingerprint string, cols, rows int, filesOnly bool) (studio.SSHConnection, error) {
-	return s.core.AgentSSHOpen(ctx, id, credentialID, revision, fingerprint, cols, rows, filesOnly)
+func (s *Service) AgentTerminalOpen(ctx context.Context, id string, cols, rows int, filesOnly bool) (studio.SSHConnection, error) {
+	return s.core.AgentTerminalOpen(ctx, id, cols, rows, filesOnly)
 }
 
 func (s *Service) StartAgentShell(ctx context.Context, id, name string) (string, error) {

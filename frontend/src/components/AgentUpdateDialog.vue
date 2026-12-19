@@ -36,6 +36,10 @@ const failed = computed(() => rows.value.filter(row => row.state === 'failed'))
 const waiting = computed(() => rows.value.filter(row => row.state === 'confirm'))
 const pending = computed(() => rows.value.filter(row => (row.state === 'ready' || row.state === 'failed') && credential(row)))
 const reinstall = computed(() => pending.value.filter(row => row.node.versionStatus === 'current').length)
+const shellChanges = computed(() => props.nodes.filter(node => {
+  const shell = node.capabilities.shell
+  return shell?.enabled && !shell.allowlistEnabled && !shell.native
+}).map(node => node.name))
 const finished = computed(() => completed.value.length === rows.value.length)
 const credential = (row: UpdateRow) => row.items.find(item => item.id === row.credentialID)
 function directory(node: AgentNode) {
@@ -125,6 +129,7 @@ function close() {
         <strong>桌面端内置 Agent {{ nodes[0]?.bundledVersion || '未打包' }} · Linux x64 / ARM64</strong>
         <p>只替换程序，保留证书、私钥、agent.json 和原启动方式。重启或连接测试失败时会尝试恢复旧程序。</p>
         <p v-if="batch">依次更新已选凭证的节点，单台失败或需要核对指纹时继续处理其他节点。</p>
+        <p v-if="shellChanges.length" class="warning">「{{ shellChanges.join('、') }}」升级后将默认开放原生终端和文件管理，命令使用 Agent 账户权限。若只允许预设命令，请先将 <code>shell.allowlistEnabled</code> 设为 <code>true</code>。</p>
         <p v-if="reinstall" class="warning">{{ batch ? reinstall + ' 个节点' : '当前节点' }}与内置版本相同，继续会重新安装并重启。</p>
         <p v-if="!batch && nodes[0]?.versionStatus === 'ahead'" class="warning">当前节点版本更高，继续会降级到内置版本。</p>
       </div>

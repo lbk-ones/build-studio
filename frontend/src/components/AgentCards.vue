@@ -1,24 +1,8 @@
-<script lang="ts">
-import type { AgentNode } from '../studio'
-
-export function shellUnavailable(item: AgentNode) {
-  if (item.management !== 'ENABLED') return '请先启用节点'
-  if (item.connection !== 'ONLINE') return '节点已离线'
-  if (!item.address.startsWith('https://')) return '需要 HTTPS 连接'
-  if (!item.capabilities.shell) return '请升级远程 Agent'
-  if (!item.capabilities.shell.enabled) return 'Agent Shell 未开启'
-  if (item.capabilities.shell.allowlistEnabled !== false && !item.capabilities.shell.commands?.length) return '命令白名单为空'
-  return ''
-}
-
-export function usesInteractiveSSH(item: AgentNode) {
-  return item.capabilities.shell?.allowlistEnabled === false && !shellUnavailable(item)
-}
-</script>
-
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RefreshCw, Server } from 'lucide-vue-next'
+import { FolderOpen, RefreshCw, Server } from 'lucide-vue-next'
+import { shellUnavailable, usesNativeTerminal } from '../agentShell'
+import type { AgentNode } from '../studio'
 import RemoteCardGrid, { type RemoteCardItem } from './RemoteCardGrid.vue'
 import RemoteListToolbar from './RemoteListToolbar.vue'
 
@@ -31,7 +15,7 @@ const props = defineProps<{
   runningIds?: Set<string>
   failed?: boolean
 }>()
-defineEmits<{ open: [id: string], refresh: [], update: [nodes: AgentNode[]] }>()
+defineEmits<{ open: [id: string], files: [id: string], refresh: [], update: [nodes: AgentNode[]] }>()
 const checked = defineModel<string[]>('checked', { default: () => [] })
 const query = ref('')
 const filtered = ref(false)
@@ -48,14 +32,15 @@ const cards = computed(() => props.nodes.map((node): NodeCard => {
       detail: [platform, online ? tasks : node.tags?.join(' · ')].filter(Boolean).join(' · ') || '等待节点上报' }
   }
   const reason = shellUnavailable(node)
-  const mode = usesInteractiveSSH(node) ? 'SSH 交互' : '白名单 · ' + (node.capabilities.shell?.commands?.length ?? 0) + ' 条命令'
+  const mode = usesNativeTerminal(node) ? '原生终端 · WSS' : '白名单 · ' + (node.capabilities.shell?.commands?.length ?? 0) + ' 条命令'
   const running = props.runningIds?.has(node.id) ?? false
   return { ...base, available: !reason || running, status: running ? '执行中' : !reason ? '可用' : status === '在线' ? '未就绪' : status,
     tone: running ? 'primary' : !reason ? 'success' : online ? 'warning' : 'neutral',
-    detail: running ? '命令运行中' : reason || [platform, mode].filter(Boolean).join(' · '),
+    detail: running ? '命令运行中' : reason || [mode, platform].filter(Boolean).join(' · '),
     action: running ? '查看输出' : reason ? '查看状态' : '打开终端' }
 }))
 const count = computed(() => cards.value.filter(item => item.available).length)
+const fileNodes = computed(() => new Set(props.nodes.filter(usesNativeTerminal).map(item => item.id)))
 const visible = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   return cards.value.filter(card => {
@@ -118,6 +103,11 @@ watch(() => props.nodes, () => {
       </div>
       <RemoteCardGrid v-if="visible.length" :items="visible" :kind="shell ? 'shell' : 'agent'" action="查看详情" :disabled="disabled"
         :selected="runningIds?.values().next().value" :checked="checkedSet" @open="id => $emit('open', id)">
+        <template v-if="shell" #actions="{ id }">
+          <el-button v-if="fileNodes.has(id) && !runningIds?.has(id)" text size="small" :disabled="disabled" @click="$emit('files', id)">
+            <FolderOpen :size="14" />仅文件
+          </el-button>
+        </template>
         <template v-if="!shell" #meta="{ item: { node } }">
           <div class="version-line">
             <el-checkbox :model-value="checkedSet.has(node.id)" @change="value => selectNodes([node], !!value)" :aria-label="'选择节点 ' + node.name"

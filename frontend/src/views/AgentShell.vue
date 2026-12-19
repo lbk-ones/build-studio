@@ -2,7 +2,8 @@
 import { computed, defineAsyncComponent, onActivated, onDeactivated, ref, shallowRef, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, BookOpen, Copy, Server } from 'lucide-vue-next'
-import AgentCards, { usesInteractiveSSH } from '../components/AgentCards.vue'
+import AgentCards from '../components/AgentCards.vue'
+import { showNativeSessions } from '../agentShell'
 import AgentConsole from '../components/AgentConsole.vue'
 import Modal from '../components/Modal.vue'
 import { returnToPath } from '../router'
@@ -24,10 +25,12 @@ const restricted = ref(false)
 const sample = computed(() => JSON.stringify({
   tlsCertFile: windows.value ? 'C:/BuildStudio/tls/server.crt' : '/etc/buildstudio/tls/server.crt',
   tlsKeyFile: windows.value ? 'C:/BuildStudio/tls/server.key' : '/etc/buildstudio/tls/server.key',
-  shell: { enabled: true, allowlistEnabled: restricted.value,
-    allowlist: !restricted.value ? {} : windows.value
+  shell: restricted.value ? {
+    enabled: true, allowlistEnabled: true,
+    allowlist: windows.value
       ? { hostname: ['C:/Windows/System32/hostname.exe'] }
-      : { uptime: ['/usr/bin/uptime'], disk: ['/bin/df', '-h'] } },
+      : { uptime: ['/usr/bin/uptime'], disk: ['/bin/df', '-h'] },
+  } : { enabled: true },
 }, null, 2))
 
 const active = ref(false)
@@ -37,14 +40,15 @@ const consoles = ref(new Set<string>())
 const running = ref(new Set<string>())
 const node = computed(() => nodes.value.find(item => item.id === requested.value))
 const inShell = computed(() => !!node.value)
-const interactive = (item: AgentNode) => usesInteractiveSSH(item) && !running.value.has(item.id)
-const sshNodes = computed(() => nodes.value.filter(item => interactive(item) &&
+const interactive = (item: AgentNode) => !running.value.has(item.id) && showNativeSessions(item, connected.value.has(item.id))
+const terminalNodes = computed(() => nodes.value.filter(item => interactive(item) &&
   (connected.value.has(item.id) || item.id === requested.value)))
 const commandNodes = computed(() => nodes.value.filter(item => consoles.value.has(item.id) && !interactive(item)))
 const runningID = computed(() => running.value.values().next().value)
 
 watchEffect(() => {
-  if (node.value && !interactive(node.value)) consoles.value.add(node.value.id)
+  if (!node.value) return
+  track(consoles.value, node.value.id, !interactive(node.value))
 })
 
 function track(set: Set<string>, id: string, open: boolean) {
@@ -58,8 +62,8 @@ function closeConsole(id: string) {
   void router.replace('/agent-shell')
 }
 
-function openShell(id: string) {
-  const target = { path: '/agent-shell', query: { agent: id } }
+function openShell(id: string, filesOnly = false) {
+  const target = { path: '/agent-shell', query: { agent: id, open: filesOnly ? 'files' : 'terminal' } }
   if (requested.value) void router.replace(target)
   else void router.push(target)
 }
@@ -87,7 +91,7 @@ async function refresh() {
 function openGuide() {
   windows.value = node.value?.capabilities.platform.os === 'windows'
   const policy = inShell.value ? node.value?.capabilities.shell : undefined
-  restricted.value = policy?.allowlistEnabled ?? !!policy?.enabled
+  restricted.value = policy?.allowlistEnabled ?? !!policy?.commands?.length
   guide.value = true
 }
 
@@ -109,7 +113,7 @@ async function copy(text: string) {
 <template>
   <section class="page shell-page" :class="{ 'session-open': inShell }">
     <header v-if="!workspace.expanded || !inShell" class="page-heading">
-      <div><h1>Agent Shell</h1><p v-if="!inShell">选择节点，按节点配置登录 SSH 终端或运行白名单命令。</p></div>
+      <div><h1>Agent Shell</h1><p v-if="!inShell">通过节点的加密连接打开原生终端、管理远程文件或运行白名单命令。</p></div>
       <div class="row-actions">
         <el-button @click="openGuide"><BookOpen :size="15" />配置指引</el-button>
         <RouterLink class="button" :to="inShell ? { path: '/agents', query: { agent: requested } } : '/agents'"><Server :size="15" />管理节点</RouterLink>
@@ -119,13 +123,14 @@ async function copy(text: string) {
     </header>
     <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
     <AgentCards :hidden="inShell" shell :nodes="nodes" :loading="loading" :failed="!!problem" :running-ids="running"
-      @open="openShell" @refresh="refresh">
+      @open="openShell" @files="id => openShell(id, true)" @refresh="refresh">
       <template #empty>
         <p>添加节点后，可在这里查看 Shell 模式和连接状态。</p>
         <RouterLink class="button" to="/agents">前往远程 Agent<ArrowRight :size="14" /></RouterLink>
       </template>
     </AgentCards>
-    <SshShell v-for="item in sshNodes" :key="item.id" :agent="item" :shown="requested === item.id"
+    <SshShell v-for="item in terminalNodes" :key="item.id" :agent="item" :shown="requested === item.id"
+      :open-mode="route.query.open === 'files' ? 'files' : route.query.open === 'terminal' ? 'terminal' : undefined"
       @sessions-changed="track(connected, item.id, $event)" />
     <AgentConsole v-for="item in commandNodes" :key="item.id" :node="item" :nodes="nodes" :loading="loading"
       :shown="requested === item.id" @open="openShell" @refresh="refresh" @guide="openGuide"
@@ -141,7 +146,11 @@ async function copy(text: string) {
         </div>
         <pre>{{ sample }}</pre>
         <p v-if="restricted">仅运行白名单中的别名，空名单禁止执行。每个别名对应一个程序绝对路径和固定参数。命令最长运行 2 分钟，输出上限 4 MiB。</p>
-        <p v-else>默认不启用白名单。请确保服务器提供 SSH 服务，在凭证管理中为同一主机添加 SSH / SFTP 凭证。使用该账户登录后即可交互执行命令。</p>
+        <template v-else>
+          <p>启用后默认开放交互终端和远程文件管理。若原配置启用了白名单，请将 shell.allowlistEnabled 设为 false 切换到原生终端。要保留命令限制，请保持白名单开启。</p>
+          <p>终端和文件传输共用 Agent 的加密 WebSocket 连接。已授权的控制端可以使用 Agent 运行账户的权限执行命令。建议使用专用低权限账户。</p>
+          <p>每个控制端默认使用独立的持久目录。可将 <code>shell.directory</code> 设为服务器上的绝对路径，作为终端初始目录和文件面板的根目录。终端命令仍可访问该账户有权限的其他目录。</p>
+        </template>
         <p>可在「远程 Agent」中生成证书。将两个文件安全传到服务器并重启 Agent，使用 HTTPS 地址，在编辑节点时选择对应的 server.crt。已受系统信任的证书无需另选。</p>
       </div>
       <template #footer><div class="row-actions dialog-footer-actions">

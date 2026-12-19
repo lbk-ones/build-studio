@@ -171,7 +171,12 @@ func (r *Runtime) session(parent context.Context, owner *controller, ws *websock
 		defer stop()
 		r.report(ctx, owner, ws, time.Duration(welcome.HeartbeatInterval)*time.Second, capacity)
 	}()
-	defer func() { stop(); <-done }()
+	hub := newNativeHub(ctx, owner, ws, r.config.Shell, secure)
+	defer func() {
+		stop()
+		hub.jobs.Wait()
+		<-done
+	}()
 	var prepared struct {
 		command string
 		file    p.Transfer
@@ -182,6 +187,8 @@ func (r *Runtime) session(parent context.Context, owner *controller, ws *websock
 			return err
 		}
 		switch msg.Type {
+		case p.TerminalCall:
+			err = hub.dispatch(msg)
 		case p.ShellRun, p.ShellCancel:
 			err = r.shellCommand(ctx, owner, ws, msg, secure, capacity)
 		case p.Ping:
