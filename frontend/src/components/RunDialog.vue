@@ -31,10 +31,23 @@ const canChoosePipeline = !historical && !workflow && !store.runRequest?.pipelin
 const standalone = computed(() => plan.value?.project.source === 'pipeline' ||
   (!historical && !workflow && !store.runRequest?.projectId))
 const locationNotice = computed(() => {
+  if (remote.value && plan.value?.worker.sourceMode === 'source_bundle') {
+    const prepare = plan.value.steps?.some(step => step.local) ? '先执行本机步骤及其 Post，全部成功后' : '开始执行时'
+    return prepare + '打包本机工作目录并上传至 Agent 构建。' +
+      (plan.value.worker.includeIgnored ? '未应用 .gitignore。' : '应用项目 .gitignore 规则。')
+  }
+  if (remote.value && plan.value?.worker.sourceMode === 'git_branch') {
+    return 'Agent 将直接拉取分支 ' + plan.value.worker.branch + ' 的最新代码，本地文件不会上传。'
+  }
   if (remote.value) return 'Agent 会在任务工作区运行以下步骤，制品与日志回传到本地执行中心。'
   if (standalone.value) return historical ? '本次重跑使用历史流水线配置，并创建新的工作目录。' : '开始执行时会自动创建此工作目录。'
   return historical ? '本次重跑使用历史流水线配置与当前工作目录内容。' : '确认后将在本机执行以下步骤，构建可能写入项目目录。'
 })
+
+function previewValue(value: string) {
+  return value.replaceAll('__BUILDSTUDIO_GIT_COMMIT__', '${git.commit}')
+    .replaceAll('__BUILDSTUDIO_GIT_SHORT_COMMIT__', '${git.shortCommit}')
+}
 
 function close() { store.runRequest = undefined }
 
@@ -121,15 +134,16 @@ async function start() {
         <ol class="preview-steps">
           <li v-for="(step, i) in plan?.steps" :key="i">
             <div class="preview-step-heading">
+              <el-tag v-if="remote" size="small" :type="step.local ? 'warning' : 'primary'">{{ step.local ? '本机准备' : 'Agent' }}</el-tag>
               <strong>{{ step.stage }} / {{ step.name }}</strong>
               <el-tag v-if="step.tool" size="small" type="info">{{ step.tool }}{{ step.toolVersion ? ' · ' + step.toolVersion : '' }}</el-tag>
             </div>
-            <code v-if="step.path">{{ [step.path, ...(step.args ?? [])].map(value => JSON.stringify(value)).join(' ') }}</code>
-            <code v-if="!step.path || step.component === 'act'" class="delivery-detail">{{ step.detail || step.pattern }}</code>
+            <code v-if="step.path">{{ [step.path, ...(step.args ?? [])].map(value => JSON.stringify(previewValue(value))).join(' ') }}</code>
+            <code v-if="!step.path || step.component === 'act'" class="delivery-detail">{{ previewValue(step.detail || step.pattern || '') }}</code>
             <small v-if="step.workDir">工作目录 · {{ step.workDir === '.' ? '项目工作目录' : step.workDir }}</small>
             <details v-if="step.settings?.source === 'inline' && step.settings?.script" class="script-preview">
               <summary>查看内联脚本</summary>
-              <code class="delivery-detail">{{ step.settings.script }}</code>
+              <code class="delivery-detail">{{ previewValue(step.settings.script) }}</code>
             </details>
             <small v-if="step.credentialName">凭证 · {{ step.credentialName }}</small>
           </li>

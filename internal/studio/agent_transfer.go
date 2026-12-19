@@ -116,7 +116,7 @@ func (g *agentConnections) fetchAgentArtifacts(ctx context.Context, client *agen
 		_, safe := agentwire.LocalPath(item.Path)
 		key := item.StepID + "/" + item.Path
 		if err != nil || index < 1 || index > len(plan.Steps) || item.StepID != strconv.Itoa(index) ||
-			plan.Steps[index-1].Component != archiveComponent || !safe || item.Path == "." ||
+			plan.Steps[index-1].Local || plan.Steps[index-1].Component != archiveComponent || !safe || item.Path == "." ||
 			item.Name != path.Base(item.Path) || ids[item.TransferID] || files[key] ||
 			!p.ValidID(item.TransferID) || !p.ValidSHA(item.SHA256) || item.Size < 0 || item.Size > agentwire.FileLimit {
 			return fmt.Errorf("invalid Agent artifact")
@@ -142,7 +142,7 @@ func (g *agentConnections) fetchAgentArtifacts(ctx context.Context, client *agen
 	return nil
 }
 
-func (g *agentConnections) uploadAgentFile(ctx context.Context, session *agentSession, agentID, commandID string, t p.Transfer, tool bool) bool {
+func (g *agentConnections) uploadAgentFile(ctx context.Context, session *agentSession, agentID, commandID, taskID string, t p.Transfer, tool bool) bool {
 	session.workMu.Lock()
 	defer session.workMu.Unlock()
 	if session.staged == t.ID {
@@ -161,8 +161,19 @@ func (g *agentConnections) uploadAgentFile(ctx context.Context, session *agentSe
 						log.Printf("Agent 上传进度 %s: %v", commandID, err)
 					}
 				})
+			} else {
+				report = agentwire.ThrottleToolProgress(func(progress p.ToolInstallProgress) {
+					phase, bytes := "uploading", progress.Bytes
+					if progress.Stage == p.ToolUploadVerify {
+						phase, bytes = "verifying", t.Size
+					}
+					g.sourceProgress(upload, taskID, phase, bytes)
+				})
 			}
 			err := session.client.Upload(upload, t, filepath.Join(g.transferDir(t.ID), "content"), report)
+			if err == nil && !tool {
+				g.sourceProgress(upload, taskID, "assigned", t.Size)
+			}
 			session.workMu.Lock()
 			session.stageCommand, session.stageCancel = "", nil
 			if err == nil {
@@ -176,6 +187,23 @@ func (g *agentConnections) uploadAgentFile(ctx context.Context, session *agentSe
 		})
 	}
 	return false
+}
+
+func (g *agentConnections) sourceProgress(ctx context.Context, taskID, phase string, bytes int64) {
+	err := g.studio.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+		run, err := readJSON[Execution](tx.Model("execution").Where("id", taskID), "record")
+		if err != nil || run.Status != Preparing || (run.Phase != "uploading" && run.Phase != "verifying" && run.Phase != "assigned") {
+			return err
+		}
+		run.Phase, run.SourceBytes = phase, bytes
+		return writeExecutionRecord(tx, run)
+	})
+	if err != nil && ctx.Err() == nil {
+		log.Printf("Agent 源码上传进度 %s: %v", taskID, err)
+	}
+	if err == nil {
+		g.studio.changed()
+	}
 }
 
 func (g *agentConnections) cancelFileUpload(agentID, commandID string) {

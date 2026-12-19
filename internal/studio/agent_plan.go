@@ -21,13 +21,16 @@ import (
 )
 
 type WorkerSelection struct {
-	Mode         string         `json:"mode,omitempty"`
-	AgentID      string         `json:"agentId,omitempty"`
-	Tags         []string       `json:"tags,omitempty"`
-	SourceMode   string         `json:"sourceMode,omitempty"`
-	Repository   string         `json:"repository,omitempty"`
-	Directory    string         `json:"directory,omitempty"`
-	Requirements p.Requirements `json:"requirements"`
+	Branch         string         `json:"branch,omitempty"`
+	Excludes       string         `json:"excludes,omitempty"`
+	IncludeIgnored bool           `json:"includeIgnored,omitempty"`
+	Mode           string         `json:"mode,omitempty"`
+	AgentID        string         `json:"agentId,omitempty"`
+	Tags           []string       `json:"tags,omitempty"`
+	SourceMode     string         `json:"sourceMode,omitempty"`
+	Repository     string         `json:"repository,omitempty"`
+	Directory      string         `json:"directory,omitempty"`
+	Requirements   p.Requirements `json:"requirements"`
 }
 
 func (w WorkerSelection) remote() bool { return w.Mode != "" && w.Mode != "local" }
@@ -92,7 +95,7 @@ func (s *Studio) selectAgent(plan Plan) (AgentNode, error) {
 func requiredAgentTools(plan Plan) []p.ToolRef {
 	required := remoteToolRefs(plan)
 	for _, step := range plan.Steps {
-		if step.ToolVersion == "" && step.Tool == "" {
+		if step.Local || step.ToolVersion == "" && step.Tool == "" {
 			continue
 		}
 		ref := p.ToolRef{Name: step.Path, Version: step.ToolVersion}
@@ -101,7 +104,7 @@ func requiredAgentTools(plan Plan) []p.ToolRef {
 		}
 	}
 	git := p.ToolRef{Name: "git"}
-	if plan.Worker.SourceMode == p.GitCommit && !slices.Contains(required, git) {
+	if (plan.Worker.SourceMode == p.GitCommit || plan.Worker.SourceMode == p.GitBranch) && !slices.Contains(required, git) {
 		required = append(required, git)
 	}
 	return required
@@ -156,12 +159,16 @@ func hasAgentTool(tools []p.ToolRef, name, version string) bool {
 func remoteToolRefs(plan Plan) []p.ToolRef {
 	result := []p.ToolRef{}
 	for _, name := range slices.Sorted(maps.Keys(plan.Project.ToolVersions)) {
+		if name == "git" && slices.ContainsFunc(plan.Steps, func(step PlannedStep) bool { return step.Local && step.Component == gitComponent }) {
+			// Remote commands with a pinned Git version are added below.
+			continue
+		}
 		if version := plan.Project.ToolVersions[name]; version != "" {
 			result = append(result, p.ToolRef{Name: name, Version: version})
 		}
 	}
 	for _, step := range plan.Steps {
-		if step.ToolVersion == "" {
+		if step.Local || step.ToolVersion == "" {
 			continue
 		}
 		tool := p.ToolRef{Name: step.Path, Version: step.ToolVersion}
@@ -197,12 +204,19 @@ func workerProblems(worker WorkerSelection) []string {
 		problems = append(problems, "未知的执行节点选择方式")
 	}
 	switch worker.SourceMode {
-	case "", p.EmptyWorkspace, p.SourceBundle:
+	case "", p.SourceBundle:
+		if err := agentwire.ValidateExcludes(worker.Excludes); err != nil {
+			problems = append(problems, err.Error())
+		}
+	case p.EmptyWorkspace:
 	case p.AuthorizedDirectory:
 		if !p.ValidLabel(worker.Directory) {
 			problems = append(problems, "请填写 Agent 已授权的目录别名")
 		}
-	case p.GitCommit:
+	case p.GitCommit, p.GitBranch:
+		if worker.SourceMode == p.GitBranch && worker.Branch != "" && !p.ValidGitBranch(worker.Branch) {
+			problems = append(problems, "请输入有效的 Git 分支名，例如 main 或 release/v1")
+		}
 		if worker.Repository != "" && !validWorkerRepository(worker.Repository) {
 			problems = append(problems, "Git 模式要求无内嵌凭据的 HTTPS 仓库地址")
 		}
@@ -220,25 +234,53 @@ func validWorkerRepository(address string) bool {
 
 func (s *Studio) previewRemote(plan *Plan) {
 	plan.Problems = append(plan.Problems, workerProblems(plan.Worker)...)
+	var local, remote bool
+	for _, step := range plan.Steps {
+		if step.PostFor != 0 {
+			continue
+		}
+		if step.Local {
+			if remote {
+				plan.Problems = append(plan.Problems, "本机准备步骤必须连续放在所有 Agent 步骤之前")
+				break
+			}
+			local = true
+		} else {
+			remote = true
+		}
+	}
+	if local && !remote {
+		plan.Problems = append(plan.Problems, "请至少保留一个在 Agent 上执行的步骤")
+	}
 	mode := plan.Worker.SourceMode
 	if mode == "" {
 		mode = p.SourceBundle
-		if plan.Project.Source == standalonePipelineSource {
+		if !local && plan.Project.Source == standalonePipelineSource {
 			mode = p.EmptyWorkspace
 		}
 		plan.Worker.SourceMode = mode
 	}
+	if local && mode != p.SourceBundle {
+		plan.Problems = append(plan.Problems, "有本机准备步骤时，请选择「上传本地源码包」")
+	}
 	switch mode {
 	case p.EmptyWorkspace:
 	case p.SourceBundle:
-		if plan.Project.Source == standalonePipelineSource {
+		if !local && plan.Project.Source == standalonePipelineSource {
 			plan.Problems = append(plan.Problems, "独立流水线没有可打包的本地项目")
 		}
-	case p.GitCommit:
+	case p.GitCommit, p.GitBranch:
 		if plan.Worker.Repository == "" {
 			plan.Worker.Repository = plan.Project.Remote
 		}
-		if !validWorkerRepository(plan.Worker.Repository) || !gitObjectID.MatchString(plan.Project.Commit) {
+		if mode == p.GitBranch {
+			if plan.Worker.Branch == "" {
+				plan.Worker.Branch = plan.Project.Branch
+			}
+			if !p.ValidGitBranch(plan.Worker.Branch) || !validWorkerRepository(plan.Worker.Repository) {
+				plan.Problems = append(plan.Problems, "请指定 HTTPS Git 仓库和要拉取的分支")
+			}
+		} else if !validWorkerRepository(plan.Worker.Repository) || !gitObjectID.MatchString(plan.Project.Commit) {
 			plan.Problems = append(plan.Problems, "Git 模式要求无内嵌凭据的 HTTPS 仓库地址和有效提交")
 		}
 	}
@@ -274,9 +316,17 @@ func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan, tim
 	spec := p.TaskSpec{
 		TaskRef: p.TaskRef{TaskID: run.ID, Attempt: 1}, CommandID: p.ID(), ExecutionID: run.ID, SpecVersion: p.Version,
 		Requirements: plan.Worker.Requirements, TimeoutSeconds: timeoutSeconds, Toolchains: remoteToolRefs(plan), Steps: []p.Step{},
-		Workspace: p.Workspace{Mode: plan.Worker.SourceMode, Repository: plan.Worker.Repository, Commit: plan.Project.Commit},
+		Workspace: p.Workspace{Mode: plan.Worker.SourceMode},
 	}
+	positions := make([]int, len(plan.Steps))
 	for i, step := range plan.Steps {
+		if step.Local {
+			continue
+		}
+		positions[i] = len(spec.Steps) + 1
+		if step.PostFor > 0 {
+			step.PostFor = positions[step.PostFor-1]
+		}
 		item := p.Step{ID: strconv.Itoa(i + 1), Name: step.Stage + " / " + step.Name, Type: "process", Executable: step.Path,
 			Arguments: step.Args, WorkingDirectory: filepath.ToSlash(step.WorkDir), ToolVersion: step.ToolVersion,
 			TimeoutSeconds: step.Timeout, Always: step.Always, PostFor: step.PostFor, Environment: step.Env}
@@ -284,6 +334,9 @@ func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan, tim
 			item.Type, item.ArtifactPatterns = "archive", archivePatterns(step.Pattern)
 		}
 		item.Script, item.ScriptFile, item.ScriptMode = step.Settings["script"], filepath.ToSlash(step.Settings["file"]), step.Settings["remoteScriptMode"]
+		if plan.Worker.SourceMode == p.SourceBundle {
+			item = item.WithCommit(run.SourceCommit)
+		}
 		spec.Steps = append(spec.Steps, item)
 	}
 	var transfer transferRecord
@@ -305,11 +358,12 @@ func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan, tim
 		}
 		relative, err := filepath.Rel(dir, controlRoot)
 		reverse, reverseErr := filepath.Rel(controlRoot, dir)
-		if err == nil && filepath.IsLocal(relative) || reverseErr == nil && filepath.IsLocal(reverse) {
+		standalone := plan.Project.Source == standalonePipelineSource && dir == filepath.Join(controlRoot, pipelineRunsDir, run.ID)
+		if err == nil && filepath.IsLocal(relative) || !standalone && reverseErr == nil && filepath.IsLocal(reverse) {
 			return fmt.Errorf("源码目录与 Build Studio 数据目录重叠")
 		}
 		transfer, err = s.agents.prepareDownload(ctx, plan.AgentID, run.ID, "source.zip", func(w io.Writer) error {
-			return agentwire.Bundle(ctx, dir, w)
+			return agentwire.BundleSource(ctx, plan.Project.Path, dir, w, plan.Worker.IncludeIgnored, plan.Worker.Excludes)
 		})
 		if err != nil {
 			return err
@@ -318,7 +372,14 @@ func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan, tim
 		spec.Workspace.Bundle = &transfer.Transfer
 	case p.AuthorizedDirectory:
 		spec.Workspace.Path = plan.Worker.Directory
-	case p.GitCommit:
+	case p.GitCommit, p.GitBranch:
+		spec.Workspace.Repository = plan.Worker.Repository
+		if spec.Workspace.Mode == p.GitBranch {
+			spec.Workspace.Branch = plan.Worker.Branch
+		} else {
+			spec.Workspace.Commit = plan.Project.Commit
+		}
+		run.Phase = "checkout"
 		spec.Workspace.Path = filepath.ToSlash(plan.Project.WorkDir)
 	}
 	hash, err := spec.Hash()
@@ -335,6 +396,9 @@ func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan, tim
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.closed || s.restarting {
 		return fmt.Errorf("执行引擎正在退出")
 	}
@@ -350,21 +414,33 @@ func (s *Studio) startRemote(ctx context.Context, run *Execution, plan Plan, tim
 		if err != nil || current.Management != agentEnabled {
 			return fmt.Errorf("执行节点已停用")
 		}
-		if err := insertExecutionRecord(tx, run, plan); err != nil {
-			return err
-		}
-		if transfer.ID != "" {
+		var logBytes int64
+		if transfer.ID == "" {
+			if err := insertExecutionRecord(tx, run, plan); err != nil {
+				return err
+			}
+		} else {
+			info, err := os.Stat(s.logPath(run.ID))
+			if err != nil {
+				return err
+			}
+			logBytes = info.Size()
+			run.Phase, run.SourceTotal = "uploading", transfer.Size
+			if err := writeExecutionRecord(tx, *run); err != nil {
+				return err
+			}
 			if err := insertTransfer(tx, transfer); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.Model("agent_remote_task").Insert(gdb.Map{"task_id": run.ID, "agent_id": node.ID, "attempt": 1}); err != nil {
+		if _, err := tx.Model("agent_remote_task").Insert(gdb.Map{"task_id": run.ID, "agent_id": node.ID, "attempt": 1, "log_bytes": logBytes}); err != nil {
 			return err
 		}
 		return queueAgentCommand(tx, node.ID, run.ID, p.TaskAssign, spec.CommandID, data)
 	})
 	if err == nil {
 		cleanup = false
+		delete(s.jobs, run.ID)
 		s.changed()
 	}
 	return err
@@ -402,7 +478,9 @@ func (s *Studio) cancelRemote(id string) error {
 			}
 			run.Status, run.FinishedAt = Cancelled, stamp()
 			for i := range run.Steps {
-				run.Steps[i].Status = Skipped
+				if run.Steps[i].Status == Queued {
+					run.Steps[i].Status = Skipped
+				}
 			}
 			return writeExecutionRecord(tx, run)
 		}

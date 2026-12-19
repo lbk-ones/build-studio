@@ -155,6 +155,11 @@ function emptyStep(name = firstStepName): StepDraft {
   return { name, component: 'process', command: '', selectedTool: '', argsText: '', pattern: '', timeout: 0, always: false }
 }
 
+const remoteBundle = computed(() => {
+  const worker = draft.value?.worker
+  return worker?.mode && worker.mode !== 'local' && (!worker.sourceMode || worker.sourceMode === 'source_bundle')
+})
+
 function chooseComponent(step: StepDraft, component: string) {
   if (step.component === component) return
   step.component = component
@@ -164,7 +169,10 @@ function chooseComponent(step: StepDraft, component: string) {
   else if (component === 'file-operation') step.settings = { operation: 'list' }
   else if (component === 'upload') step.settings = { protocol: 'sftp' }
   else if (component === 'notify') step.settings = { channel: 'desktop', smtpMode: 'starttls' }
-  else if (component === 'git-vcs') step.settings = { operation: 'clone' }
+  else if (component === 'git-vcs') {
+    if (remoteBundle.value) step.local = true
+    step.settings = { operation: remoteBundle.value ? 'pull' : 'clone' }
+  }
   else if (component === 'act') step.settings = { mode: 'docker' }
   else step.settings = {}
 }
@@ -378,12 +386,16 @@ function addStep(stage: StageDraft, stageIndex: number, index = stage.steps.leng
 function addQuickStep(component: Component, label: string) {
   if (!draft.value || busy.value) return
   const { stages } = draft.value
-  const index = shortcutStageIndex.value
+  const index = component.id === 'git-vcs' && remoteBundle.value ? 0 : shortcutStageIndex.value
   if (!stages.length) stages.push({ name: nextOutlineName('阶段'), steps: [] })
   const stage = stages[index]
   const step = emptyStep(nextOutlineName(label, stage.steps))
   chooseComponent(step, component.id)
   if (component.id === 'git-vcs') {
+    if (remoteBundle.value) {
+      insertStep(stage, index, 0, step)
+      return
+    }
     step.post = { ...emptyStep('清理工作目录'), component: 'file-operation', settings: {
       operation: 'delete', source: '${runtime.workspacePath}',
     } }
@@ -684,8 +696,13 @@ async function remove() {
             <el-button class="icon-button" text title="下移步骤" aria-label="下移步骤" :disabled="i === stage.steps.length - 1" @click="move(stage.steps, i, i + 1)"><ArrowDown :size="16" /></el-button>
             <el-button class="icon-button destructive" type="danger" text title="删除步骤" aria-label="删除步骤" @click="removeStep(stage, i)"><Trash2 :size="16" /></el-button>
           </div>
-          <PipelineStepFields :step="step" :path="`stages.${si}.steps.${i}`" :tools="executionTools"
-            :local-build="draft.worker.mode === 'local'" :local-tool-names="localToolNames" :agent-tool-names="agentToolNames" :credentials="credentials"
+          <div class="row-actions">
+            <el-checkbox v-model="step.local">上传前在本机执行</el-checkbox>
+            <small v-if="step.local" class="muted">远程构建时，本机步骤及其 Post 全部成功后上传。<template v-if="step.component === 'git-vcs'">已有项目选 Pull，空目录选 Clone 到「.」。</template></small>
+            <small v-else-if="draft.worker.mode !== 'local'" class="muted">跟随流水线，在 Agent 执行</small>
+          </div>
+          <PipelineStepFields :step="step" :path="`stages.${si}.steps.${i}`" :tools="step.local ? tools : executionTools"
+            :local-build="!!step.local || draft.worker.mode === 'local'" :local-tool-names="localToolNames" :agent-tool-names="step.local ? undefined : agentToolNames" :credentials="credentials"
             :tools-loading="toolsLoading" :tools-problem="toolsProblem" @tool-menu-open="refreshSelectedAgentTools" />
           <details class="step-post">
             <summary>{{ step.post ? 'Post · ' + step.post.name : 'Post' }}</summary>
@@ -704,8 +721,8 @@ async function remove() {
                 </el-form-item>
                 <el-button class="icon-button destructive" type="danger" text title="移除 Post" aria-label="移除 Post" @click="step.post = undefined"><Trash2 :size="16" /></el-button>
               </div>
-              <PipelineStepFields :key="outlineKey(step.post)" :step="step.post" :path="`stages.${si}.steps.${i}.post`" :tools="executionTools"
-                :local-build="draft.worker.mode === 'local'" :local-tool-names="localToolNames" :agent-tool-names="agentToolNames" :credentials="credentials"
+              <PipelineStepFields :key="outlineKey(step.post)" :step="step.post" :path="`stages.${si}.steps.${i}.post`" :tools="step.local ? tools : executionTools"
+                :local-build="!!step.local || draft.worker.mode === 'local'" :local-tool-names="localToolNames" :agent-tool-names="step.local ? undefined : agentToolNames" :credentials="credentials"
                 :tools-loading="toolsLoading" :tools-problem="toolsProblem" post @tool-menu-open="refreshSelectedAgentTools" />
             </div>
             <div v-else class="post-empty">

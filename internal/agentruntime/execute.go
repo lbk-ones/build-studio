@@ -80,10 +80,10 @@ func (r *Runtime) runSteps(ctx context.Context, owner *controller, task *taskJou
 	if err := os.Mkdir(artifactDir, 0700); err != nil {
 		return nil, err
 	}
-	if err := r.prepareWorkspace(ctx, owner, task, spec.Workspace, workspace); err != nil {
+	if err := r.prepareWorkspace(ctx, owner, task, &spec.Workspace, workspace); err != nil {
 		return nil, err
 	}
-	if spec.Workspace.Mode == p.GitCommit {
+	if spec.Workspace.Mode == p.GitCommit || spec.Workspace.Mode == p.GitBranch {
 		workspace, err = scopedDir(workspace, spec.Workspace.Path)
 		if err != nil {
 			return nil, err
@@ -99,6 +99,9 @@ func (r *Runtime) runSteps(ctx context.Context, owner *controller, task *taskJou
 	}
 	failure := workflow.Run(ctx, policies, func(stepCtx context.Context, i int) (error, error) {
 		step := spec.Steps[i]
+		if spec.Workspace.Mode == p.GitBranch {
+			step = step.WithCommit(spec.Workspace.Commit)
+		}
 		if err := r.record(task, p.TaskProgress, p.Event{State: p.Running, StepID: step.ID}); err != nil {
 			return nil, err
 		}
@@ -151,7 +154,7 @@ func scopedDir(root, relative string) (string, error) {
 	return resolved, nil
 }
 
-func (r *Runtime) prepareWorkspace(ctx context.Context, owner *controller, task *taskJournal, w p.Workspace, workspace string) error {
+func (r *Runtime) prepareWorkspace(ctx context.Context, owner *controller, task *taskJournal, w *p.Workspace, workspace string) error {
 	switch w.Mode {
 	case p.EmptyWorkspace:
 		return nil
@@ -181,7 +184,7 @@ func (r *Runtime) prepareWorkspace(ctx context.Context, owner *controller, task 
 			return err
 		}
 		return agentwire.ExtractBundle(ctx, filename, workspace)
-	case p.GitCommit:
+	case p.GitCommit, p.GitBranch:
 		return r.checkout(ctx, task, w, workspace)
 	default:
 		return fmt.Errorf("unsupported workspace mode %q", w.Mode)

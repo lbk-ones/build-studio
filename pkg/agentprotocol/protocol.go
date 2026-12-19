@@ -7,7 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -249,14 +252,18 @@ type Requirements struct {
 const (
 	SourceBundle        = "source_bundle"
 	GitCommit           = "git_commit"
+	GitBranch           = "git_branch"
 	AuthorizedDirectory = "authorized_directory"
 	EmptyWorkspace      = "empty"
+	CommitVariable      = "__BUILDSTUDIO_GIT_COMMIT__"
+	ShortCommitVariable = "__BUILDSTUDIO_GIT_SHORT_COMMIT__"
 	WorkspaceVariable   = "__BUILDSTUDIO_WORKSPACE__"
 	ArtifactVariable    = "__BUILDSTUDIO_ARTIFACT_DIR__"
 )
 
 // Workspace 描述如何在 Agent 上准备任务工作区。
 type Workspace struct {
+	Branch     string    `json:"branch,omitempty"`
 	Mode       string    `json:"mode"`
 	Path       string    `json:"path,omitempty"`
 	Repository string    `json:"repository,omitempty"`
@@ -283,6 +290,26 @@ type Step struct {
 	Always bool `json:"always,omitempty"`
 	// PostFor 所对应主步骤从 1 开始的位置，普通步骤为 0。
 	PostFor int `json:"postFor,omitempty"`
+}
+
+// WithCommit resolves the fetched revision without modifying the approved template.
+func (s Step) WithCommit(commit string) Step {
+	replace := strings.NewReplacer(CommitVariable, commit, ShortCommitVariable, commit[:min(8, len(commit))]).Replace
+	s.Arguments = slices.Clone(s.Arguments)
+	for i, arg := range s.Arguments {
+		s.Arguments[i] = replace(arg)
+	}
+	s.Environment = maps.Clone(s.Environment)
+	for k, v := range s.Environment {
+		s.Environment[k] = replace(v)
+	}
+	s.ArtifactPatterns = slices.Clone(s.ArtifactPatterns)
+	for i, pattern := range s.ArtifactPatterns {
+		s.ArtifactPatterns[i] = replace(pattern)
+	}
+	s.Script, s.ScriptFile = replace(s.Script), replace(s.ScriptFile)
+	s.WorkingDirectory = replace(s.WorkingDirectory)
+	return s
 }
 
 // TaskRef 以任务 ID 和尝试次数唯一标识同一控制端的一次任务执行。
@@ -333,6 +360,9 @@ func (s TaskSpec) Hash() (string, error) {
 
 // Validate 在接收任务前核验身份、快照摘要、超时和每一步的基本配置。
 func (s TaskSpec) Validate() error {
+	if s.Workspace.Mode == GitBranch && !ValidGitBranch(s.Workspace.Branch) {
+		return fmt.Errorf("invalid Git branch")
+	}
 	hash, err := s.Hash()
 	if err != nil || !s.TaskRef.Valid() || !ValidID(s.ExecutionID) || !ValidID(s.CommandID) ||
 		s.SpecVersion != Version || hash != s.SpecHash || s.TimeoutSeconds < 1 || s.TimeoutSeconds > 86400 {
@@ -357,6 +387,25 @@ func (s TaskSpec) Validate() error {
 		}
 	}
 	return nil
+}
+
+// ValidGitBranch accepts short branch names only. The Agent fetches an explicit refs/heads/ ref.
+func ValidGitBranch(name string) bool {
+	if name == "" || name == "@" || name == "HEAD" || strings.HasPrefix(name, "-") || strings.HasPrefix(name, "refs/") ||
+		strings.ContainsAny(name, "~^:?*[\\") || strings.Contains(name, "..") || strings.Contains(name, "@{") || strings.HasSuffix(name, ".") {
+		return false
+	}
+	for _, c := range name {
+		if c <= ' ' || c == 127 {
+			return false
+		}
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 // TaskCommand 标识取消、查询等控制命令及其目标任务。

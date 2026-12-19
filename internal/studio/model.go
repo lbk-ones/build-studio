@@ -88,6 +88,7 @@ type Component struct {
 
 // Step 是流水线中单个步骤的配置，执行前会按组件类型解析为 PlannedStep。
 type Step struct {
+	Local bool `json:"local,omitempty"`
 	// Name 是步骤在编辑器、执行详情和日志中的显示名称。
 	Name string `json:"name"`
 	// Component 是执行该步骤的组件标识，例如本地命令、脚本或制品归档组件的标识。
@@ -237,6 +238,7 @@ type RunRequest struct {
 
 // PlannedStep 是步骤经过变量展开、工具定位和组件校验后的执行配置。
 type PlannedStep struct {
+	Local bool `json:"local,omitempty"`
 	// Stage 是此步骤所属阶段的显示名称。
 	Stage string `json:"stage"`
 	// Name 是步骤在预览、执行详情和日志中的显示名称。
@@ -303,6 +305,7 @@ type Plan struct {
 
 // StepResult 记录一次执行中单个步骤的状态、时间和进程退出结果。
 type StepResult struct {
+	Local bool `json:"local,omitempty"`
 	// Stage 是该步骤所属阶段的名称快照。
 	Stage string `json:"stage"`
 	// Name 是该步骤的名称快照。
@@ -319,8 +322,12 @@ type StepResult struct {
 
 // Execution 是一次流水线运行的持久化记录，包含状态、时间和各步骤的结果。
 type Execution struct {
-	AgentID   string `json:"agentId,omitempty"`
-	AgentName string `json:"agentName,omitempty"`
+	Phase        string `json:"phase,omitempty"`
+	SourceBytes  int64  `json:"sourceBytes,omitempty"`
+	SourceTotal  int64  `json:"sourceTotal,omitempty"`
+	SourceCommit string `json:"sourceCommit,omitempty"`
+	AgentID      string `json:"agentId,omitempty"`
+	AgentName    string `json:"agentName,omitempty"`
 	// ID 是执行的唯一标识，用于关联配置快照、日志及制品。
 	ID string `json:"id"`
 	// Number 是同一项目内递增的执行序号。

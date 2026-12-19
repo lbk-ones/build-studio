@@ -9,7 +9,8 @@ import ProjectSidebar from '../components/ProjectSidebar.vue'
 import { useProjectGroups } from '../projectGroups'
 import { useExecutionLog } from '../executionLog'
 import { returnToPath } from '../router'
-import { activeStatus, api, copyText, duration, errorText, formatTime, statuses, useStudio, type Execution } from '../studio'
+import { activeStatus, api, copyText, duration, errorText, formatBytes, formatTime, statuses, useStudio, type Execution } from '../studio'
+import { sourceProgress } from '../sourceProgress'
 
 const route = useRoute()
 const router = useRouter()
@@ -55,6 +56,7 @@ const scrollLabel = computed(() => {
   return paused.value ? '继续滚动' : '暂停滚动'
 })
 const steps = computed(() => run.value?.steps ?? [])
+const source = computed(() => run.value?.phase ? sourceProgress(run.value) : undefined)
 const completed = computed(() => steps.value.filter(step => !activeStatus.includes(step.status)).length)
 const cleanLog = computed(() => logs.value.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, ''))
 const matchingLines = computed(() => {
@@ -179,11 +181,22 @@ async function action(task: () => Promise<unknown>, success = '') {
       </header>
       <div v-if="problem || loadError || run?.error" class="inline-error" role="alert">{{ problem || loadError || run?.error }}</div>
       <div v-if="run?.standaloneDir" class="preview-location"><strong>工作目录</strong><code>{{ run.standaloneDir }}</code></div>
+      <section v-if="run && source" class="card source-progress" aria-label="远程构建进度">
+        <div class="row-actions">
+          <strong>{{ active ? source.label : run.status === 'SUCCEEDED' ? '构建完成' : '结束于 ' + source.label }}</strong>
+          <span v-if="run.sourceTotal" class="muted">{{ formatBytes(run.sourceBytes || 0) }} / {{ formatBytes(run.sourceTotal) }} · {{ source.percent }}%</span>
+          <code v-if="run.sourceCommit" :title="run.sourceCommit">HEAD {{ run.sourceCommit.slice(0, 12) }}</code>
+        </div>
+        <el-progress v-if="run.phase === 'uploading'" :percentage="source.percent" :stroke-width="6" :show-text="false" aria-label="源码上传进度" />
+        <ol class="source-stages">
+          <li v-for="stage in source.stages" :key="stage.label" :class="[stage.state, { stopped: !active }]">{{ stage.label }}</li>
+        </ol>
+      </section>
       <section v-if="run" class="card steps-card">
         <div class="card-heading"><div><h2>执行步骤</h2><p>{{ completed }} / {{ steps.length }} 个步骤结束</p></div><span class="muted">{{ duration(run.startedAt, run.finishedAt) }}</span></div>
         <el-progress class="build-progress" :percentage="steps.length ? completed / steps.length * 100 : 0" :stroke-width="7" :show-text="false" aria-label="步骤进度" />
         <ul class="step-list">
-          <li v-for="(step, i) in steps" :key="i"><span class="step-index">{{ i + 1 }}</span><strong>{{ step.name }}</strong><span class="muted">{{ step.stage }}</span><Status :status="step.status" /><span class="muted">{{ duration(step.startedAt, step.finishedAt) }}</span><code v-if="step.exitCode != null">退出 {{ step.exitCode }}</code></li>
+          <li v-for="(step, i) in steps" :key="i"><span class="step-index">{{ i + 1 }}</span><strong>{{ step.name }}</strong><span class="muted">{{ run.agentId ? (step.local ? '本机 · ' : 'Agent · ') : '' }}{{ step.stage }}</span><Status :status="step.status" /><span class="muted">{{ duration(step.startedAt, step.finishedAt) }}</span><code v-if="step.exitCode != null">退出 {{ step.exitCode }}</code></li>
         </ul>
       </section>
       <section class="card console-card">
@@ -235,7 +248,7 @@ async function action(task: () => Promise<unknown>, success = '') {
               <template #default="{ row: item }"><RouterLink :to="'/executions/' + item.id" class="table-link"><TerminalSquare :size="16" />{{ item.projectName }} #{{ item.number }}</RouterLink></template>
             </el-table-column>
             <el-table-column label="流水线" min-width="150" show-overflow-tooltip><template #default="{ row: item }">{{ item.pipeline }} · v{{ item.version }}</template></el-table-column>
-            <el-table-column label="执行节点" min-width="100" show-overflow-tooltip><template #default="{ row: item }">{{ item.agentName || '本机' }}</template></el-table-column>
+            <el-table-column label="执行节点" min-width="100" show-overflow-tooltip><template #default="{ row: item }">{{ item.agentName || '本机' }}<div v-if="item.phase && activeStatus.includes(item.status)" class="muted">{{ sourceProgress(item as Execution).label }}{{ item.phase === 'uploading' ? ' ' + sourceProgress(item as Execution).percent + '%' : '' }}</div></template></el-table-column>
             <el-table-column label="环境标签" min-width="115"><template #default="{ row: item }"><PipelineTagBadge :tag="item.tag" /></template></el-table-column>
             <el-table-column label="状态" width="90"><template #default="{ row: item }"><Status :status="item.status" /></template></el-table-column>
             <el-table-column label="耗时" width="100"><template #default="{ row: item }">{{ duration(item.startedAt, item.finishedAt) }}</template></el-table-column>
@@ -263,6 +276,12 @@ async function action(task: () => Promise<unknown>, success = '') {
 </template>
 
 <style scoped>
+.source-progress { display: grid; gap: 12px; padding: 16px; }
+.source-stages { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.source-stages li { flex: 1 0 auto; border-top: 3px solid var(--ep-border-color); padding-top: 6px; color: var(--ep-text-color-secondary); font-size: 12px; }
+.source-stages .done { border-color: var(--ep-color-success); }
+.source-stages .current { border-color: currentColor; color: var(--ep-color-primary); font-weight: 600; }
+.source-stages .current.stopped { color: var(--ep-color-warning); }
 .execution-actions { flex-wrap: wrap; justify-content: flex-end; }
 .execution-toolbar, .execution-filters { flex-wrap: wrap; }
 .execution-filters { flex: 1; }

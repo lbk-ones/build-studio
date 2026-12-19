@@ -52,6 +52,9 @@ func TestCheckoutUsesApprovedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitRun(repo, "commit", "-qam", "new HEAD")
+	gitRun(repo, "branch", "release/latest")
+	latest := gitRun(repo, "rev-parse", "HEAD")
+	gitRun(repo, "checkout", "-q", "--detach", commit)
 	backendName := "git-http-backend"
 	if runtime.GOOS == "windows" {
 		backendName += ".exe"
@@ -81,7 +84,7 @@ func TestCheckoutUsesApprovedCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := t.TempDir()
-	err = agent.checkout(ctx, task, p.Workspace{Repository: server.URL + "/fixture.git", Commit: commit}, target)
+	err = agent.checkout(ctx, task, &p.Workspace{Repository: server.URL + "/fixture.git", Commit: commit}, target)
 	if err != nil {
 		for seq := uint64(1); seq <= task.seq; seq++ {
 			if event, readErr := task.read(seq); readErr == nil {
@@ -93,5 +96,19 @@ func TestCheckoutUsesApprovedCommit(t *testing.T) {
 	content, err := os.ReadFile(filepath.Join(target, "source.txt"))
 	if err != nil || string(content) != "approved\n" {
 		t.Fatalf("checkout: %q, %v", content, err)
+	}
+	branch := p.Workspace{Mode: p.GitBranch, Repository: server.URL + "/fixture.git", Branch: "release/latest"}
+	branchDir := t.TempDir()
+	if err := agent.checkout(ctx, task, &branch, branchDir); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitRun(branchDir, "rev-parse", "HEAD"); got != latest || branch.Commit != latest {
+		t.Fatalf("got %s want %s", got, latest)
+	}
+	for _, invalid := range []string{"", "--upload-pack", "refs/heads/main", "main~1", "a..b", "v1:main", "a//b", ".hidden", "bad name", "foo.lock"} {
+		branch.Branch = invalid
+		if err := agent.checkout(ctx, task, &branch, branchDir); err == nil || !strings.Contains(err.Error(), "invalid Git branch") {
+			t.Fatalf("accepted %q: %v", invalid, err)
+		}
 	}
 }

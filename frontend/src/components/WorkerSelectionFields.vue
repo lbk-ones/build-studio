@@ -24,11 +24,15 @@ const directories = computed(() => [...new Set(nodes.value
 const sourceOptions = computed(() => [
   {
     value: '', label: '使用默认工作区',
-    note: props.standalone ? '独立执行时创建空工作区。' : '项目构建时上传本地源码，独立执行时创建空工作区。',
+    note: '项目或含本机准备步骤时上传源码，其他独立执行使用空工作区。',
   },
   {
-    value: 'source_bundle', label: '上传本地源码包', projectOnly: true,
-    note: '将本机项目工作目录的当前文件打包上传到 Agent。',
+    value: 'source_bundle', label: '上传本地源码包',
+    note: '所有本机准备步骤成功后，将工作目录打包上传到 Agent。',
+  },
+  {
+    value: 'git_branch', label: 'Agent 拉取分支最新代码',
+    note: '由 Agent 在开始构建时直接拉取 HTTPS 仓库指定分支。',
   },
   {
     value: 'git_commit', label: '拉取当前 Git 提交', projectOnly: true,
@@ -109,7 +113,8 @@ function changeSource(sourceMode: string) {
   update({
     sourceMode,
     directory: sourceMode === 'authorized_directory' ? worker.value.directory : undefined,
-    repository: sourceMode === 'git_commit' ? worker.value.repository : undefined,
+    repository: ['git_commit', 'git_branch'].includes(sourceMode) ? worker.value.repository : undefined,
+    branch: sourceMode === 'git_branch' ? worker.value.branch : undefined,
   })
 }
 </script>
@@ -182,8 +187,20 @@ function changeSource(sourceMode: string) {
         </el-option>
       </el-select>
     </el-form-item>
-    <el-form-item v-if="worker.sourceMode === 'git_commit'" label="HTTPS Git 仓库">
-      <el-input :model-value="worker.repository" :placeholder="repository || '留空使用项目的 Git 地址'" @input="update({ repository: $event })" />
+    <template v-if="!worker.sourceMode || worker.sourceMode === 'source_bundle'">
+      <el-form-item label="源码包过滤">
+        <el-checkbox :model-value="!worker.includeIgnored" @change="update({ includeIgnored: !$event })">应用项目 .gitignore 规则</el-checkbox>
+        <el-input :model-value="worker.excludes" type="textarea" :rows="3" aria-label="源码包额外排除规则"
+          :placeholder="'额外排除，每行一条，例如\nnode_modules/\n.env*'" @input="update({ excludes: $event })" />
+        <small class="worker-hint">始终跳过 .git。未提交文件也会上传，请排除密钥和本地配置。独立流水线需先在本机准备源码。</small>
+      </el-form-item>
+    </template>
+    <el-form-item v-if="worker.sourceMode === 'git_commit' || worker.sourceMode === 'git_branch'" label="HTTPS Git 仓库">
+      <el-input :model-value="worker.repository" :placeholder="repository || (standalone ? 'https://example.com/org/repo.git' : '留空使用项目的 Git 地址')" @input="update({ repository: $event })" />
+    </el-form-item>
+    <el-form-item v-if="worker.sourceMode === 'git_branch'" label="Git 分支">
+      <el-input :model-value="worker.branch" :placeholder="standalone ? '例如 main' : '留空使用项目当前分支'" @input="update({ branch: $event.trim() })" />
+      <small class="worker-hint">Agent 需要 Git 和仓库访问权限。本机保存的凭证不会发送到 Agent。</small>
     </el-form-item>
     <el-form-item v-if="worker.sourceMode === 'authorized_directory'" label="授权目录别名">
       <el-select :model-value="worker.directory" filterable allow-create default-first-option

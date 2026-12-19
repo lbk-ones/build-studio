@@ -378,11 +378,6 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	if plan.Tag != nil {
 		values["project.tag"] = plan.Tag.Name + "(" + plan.Tag.Code + ")"
 	}
-	if plan.Worker.remote() {
-		values["project.dir"] = p.WorkspaceVariable
-		values["runtime.workspacePath"] = p.WorkspaceVariable
-		values["runtime.artifactDir"] = p.ArtifactVariable
-	}
 	for key, value := range plan.Params {
 		values["params."+key] = value
 	}
@@ -400,6 +395,21 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 			if _, exists := values[alias]; !exists {
 				values[alias] = variable.Value
 			}
+		}
+	}
+	localValues := values
+	if plan.Worker.remote() {
+		values = maps.Clone(values)
+		values["project.dir"] = p.WorkspaceVariable
+		values["runtime.workspacePath"] = p.WorkspaceVariable
+		values["runtime.artifactDir"] = p.ArtifactVariable
+		if plan.Worker.SourceMode == p.GitBranch && plan.Worker.Branch != "" {
+			values["git.branch"] = plan.Worker.Branch
+		}
+		if plan.Worker.SourceMode == p.GitBranch || slices.ContainsFunc(plan.Pipeline.Stages, func(stage Stage) bool {
+			return slices.ContainsFunc(stage.Steps, func(step Step) bool { return step.Local && step.Component == gitComponent })
+		}) {
+			values["git.commit"], values["git.shortCommit"] = p.CommitVariable, p.ShortCommitVariable
 		}
 	}
 	for _, key := range plan.Pipeline.RequiredParams {
@@ -453,7 +463,7 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 	// 按流水线定义顺序展开阶段和步骤。单步解析错误加入 Problems，供界面在预览中集中展示。
 	var toolSteps int
 	pinnedSteps := make(map[string]int)
-	var posts []PlannedStep
+	var posts, localPosts []PlannedStep
 	var workspaceCleanups []PlannedStep
 	var relativeDir string
 	planOne := func(stage Stage, step Step, inherited string, post bool) (PlannedStep, string) {
@@ -463,8 +473,12 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 				pinnedSteps[tool.toolName(step)]++
 			}
 		}
+		stepPlanning := planning
+		if step.Local {
+			stepPlanning.remote, stepPlanning.values = false, localValues
+		}
 		if step.WorkDir != "" {
-			dir, err := planning.resolve(step.WorkDir)
+			dir, err := stepPlanning.resolve(step.WorkDir)
 			if err != nil || !filepath.IsLocal(dir) {
 				if err == nil {
 					err = fmt.Errorf("工作目录必须是项目内的相对路径")
@@ -474,12 +488,11 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 				inherited = filepath.Clean(dir)
 			}
 		}
-		stepPlanning := planning
 		if post && plan.Project.Source == standalonePipelineSource {
 			stepPlanning.cleanupDir = plan.Dir
 		}
 		if inherited != "" {
-			if planning.remote {
+			if stepPlanning.remote {
 				stepPlanning.dir = p.WorkspaceVariable + "/" + filepath.ToSlash(inherited)
 			} else {
 				stepPlanning.dir = filepath.Join(plan.Dir, inherited)
@@ -489,13 +502,14 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 					plan.Problems = append(plan.Problems, step.Name+" · "+err.Error())
 				}
 			}
-		} else if planning.remote {
+		} else if stepPlanning.remote {
 			stepPlanning.dir = p.WorkspaceVariable
 		}
 		planned, err := stepPlanning.planStep(stage, step)
 		if err != nil {
 			plan.Problems = append(plan.Problems, step.Name+" · "+err.Error())
 		}
+		planned.Local = planning.remote && step.Local
 		planned.WorkDir = inherited
 		return planned, inherited
 	}
@@ -506,16 +520,33 @@ func (s *Studio) preview(ctx context.Context, request RunRequest, build buildVar
 			plan.Steps = append(plan.Steps, planned)
 			if step.Post != nil {
 				post := *step.Post
+				post.Local = step.Local
 				post.Name = step.Name + " / Post / " + post.Name
 				postPlan, _ := planOne(stage, post, relativeDir, true)
 				postPlan.PostFor = len(plan.Steps)
 				if plan.Project.Source == standalonePipelineSource && postPlan.Component == fileComponent &&
 					postPlan.Settings["operation"] == "delete" && sameWorkspacePath(plan.Dir, postPlan.Settings["source"]) {
+					if postPlan.Local {
+						plan.Problems = append(plan.Problems, "本机 Post 会在上传前执行，请移除清理整个工作目录的 Post")
+					}
 					workspaceCleanups = append(workspaceCleanups, postPlan)
+				} else if postPlan.Local {
+					localPosts = append(localPosts, postPlan)
 				} else {
 					posts = append(posts, postPlan)
 				}
 			}
+		}
+	}
+	// Display the local Post steps before the upload boundary, in execution order.
+	if len(localPosts) > 0 {
+		firstRemote := slices.IndexFunc(plan.Steps, func(step PlannedStep) bool { return !step.Local })
+		if firstRemote < 0 {
+			firstRemote = len(plan.Steps)
+		}
+		plan.Steps = slices.Insert(plan.Steps, firstRemote, localPosts...)
+		for i := range posts {
+			posts[i].PostFor += len(localPosts)
 		}
 	}
 	plan.Steps = append(plan.Steps, posts...)

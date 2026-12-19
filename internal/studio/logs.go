@@ -103,7 +103,9 @@ func (s *Studio) ReadLog(id string, offset int64) (LogPage, error) {
 		if err != nil {
 			return LogPage{}, err
 		}
-		size = min(size, committed.Int64())
+		if !committed.IsNil() {
+			size = min(size, committed.Int64())
+		}
 	}
 	offset = min(max(offset, 0), size)
 	buf := make([]byte, min(size-offset, 64*1024))
@@ -153,7 +155,9 @@ func (s *Studio) ExportLog(id, path string) error {
 			_ = os.Remove(path)
 			return queryErr
 		}
-		reader = io.LimitReader(reader, committed.Int64())
+		if !committed.IsNil() {
+			reader = io.LimitReader(reader, committed.Int64())
+		}
 	}
 	_, err = io.Copy(target, reader)
 	if closeErr := target.Close(); err == nil {

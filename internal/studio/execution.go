@@ -2,6 +2,7 @@ package studio
 
 import (
 	"build-studio/internal/workflow"
+	p "build-studio/pkg/agentprotocol"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,11 +64,13 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 		Status:           Queued,
 		CreatedAt:        stamp(),
 	}
-	if !plan.Worker.remote() && plan.Project.Source == standalonePipelineSource {
+	bundle := plan.Worker.remote() && plan.Worker.SourceMode == p.SourceBundle
+	if (!plan.Worker.remote() || bundle) && plan.Project.Source == standalonePipelineSource {
 		run.StandaloneDir = plan.Dir
 	}
 	for _, step := range plan.Steps {
 		run.Steps = append(run.Steps, StepResult{
+			Local:  step.Local,
 			Stage:  step.Stage,
 			Name:   step.Name,
 			Status: Queued,
@@ -76,10 +79,13 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 	timeoutMinutes := s.BuildTimeoutMinutes()
 	if plan.Worker.remote() {
 		run.AgentID, run.AgentName = plan.AgentID, plan.AgentName
-		if err := s.startRemote(ctx, &run, plan, timeoutMinutes*60); err != nil {
-			return Execution{}, err
+		if !bundle {
+			if err := s.startRemote(ctx, &run, plan, timeoutMinutes*60); err != nil {
+				return Execution{}, err
+			}
+			return run, nil
 		}
-		return run, nil
+		run.Phase = "waiting"
 	}
 	// 检查引擎状态、落库和入队与关闭串行。
 	s.mu.Lock()
@@ -164,6 +170,10 @@ func (s *Studio) pump() {
 // 任务使用提交时的整体时限。各步骤继承取消信号和截止时间，可另设更短的时限。
 func (s *Studio) execute(j *job) {
 	run := &j.run
+	remote := j.plan.Worker.remote()
+	if remote {
+		run.Phase = "local"
+	}
 	run.StartedAt, run.Status = stamp(), Preparing
 	s.update(*run)
 	output, failure := s.openLog(run.ID, true)
@@ -192,13 +202,22 @@ func (s *Studio) execute(j *job) {
 		}
 	}
 	if failure == nil && ctx.Err() == nil {
-		run.Status = Running
-		s.update(*run)
-		policies := make([]workflow.Policy, len(j.plan.Steps))
+		var indices []int
+		var policies []workflow.Policy
 		for i, step := range j.plan.Steps {
-			policies[i] = workflow.Policy{TimeoutSeconds: step.Timeout, Always: step.Always, PostFor: step.PostFor}
+			if remote && !step.Local {
+				continue
+			}
+			// Local main steps form a prefix, so their PostFor positions stay valid.
+			indices = append(indices, i)
+			policies = append(policies, workflow.Policy{TimeoutSeconds: step.Timeout, Always: step.Always, PostFor: step.PostFor})
+		}
+		if len(indices) != 0 {
+			run.Status = Running
+			s.update(*run)
 		}
 		failure = workflow.Run(ctx, policies, func(stepCtx context.Context, i int) (error, error) {
+			i = indices[i]
 			step := j.plan.Steps[i]
 			record := &run.Steps[i]
 			record.StartedAt, record.Status = stamp(), Running
@@ -227,6 +246,30 @@ func (s *Studio) execute(j *job) {
 			s.update(*run)
 			return err, nil
 		})
+	}
+	if remote && failure == nil && ctx.Err() == nil {
+		run.Status, run.Phase = Preparing, "packing"
+		s.update(*run)
+		current := j.plan.Project
+		current.Path = j.plan.Dir
+		for _, step := range j.plan.Steps {
+			if step.Local && step.Component == gitComponent && step.Settings["operation"] == "clone" {
+				current.Path = filepath.Join(j.plan.Dir, step.WorkDir, step.Settings["destination"])
+			}
+		}
+		refreshGit(ctx, &current)
+		if gitObjectID.MatchString(current.Commit) {
+			run.SourceCommit = current.Commit
+		}
+		output.Note("打包本地工作区并上传至 %s · %s", run.AgentName, run.SourceCommit)
+		if failure = output.Sync(); failure == nil {
+			deadline, _ := ctx.Deadline()
+			remaining := max(1, int(time.Until(deadline).Round(time.Second)/time.Second))
+			if failure = s.startRemote(ctx, run, j.plan, remaining); failure == nil {
+				// From here the Agent event stream owns the record and appends to the local log.
+				return
+			}
+		}
 	}
 	// 因准备失败、步骤失败或取消而始终未开始的步骤，统一标记为跳过。
 	for i, step := range run.Steps {

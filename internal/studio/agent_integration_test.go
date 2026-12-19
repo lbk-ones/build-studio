@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -282,8 +283,12 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := startAgentTest(t, ctx, s, request)
-	spec, err := readJSON[p.TaskSpec](s.db.Model("agent_command").Where("task_id", run.ID).Where("kind", p.TaskAssign), "payload")
-	if err != nil || spec.TimeoutSeconds != 17*60 {
+	var spec p.TaskSpec
+	waitAgent(t, ctx, func() bool {
+		spec, err = readJSON[p.TaskSpec](s.db.Model("agent_command").Where("task_id", run.ID).Where("kind", p.TaskAssign), "payload")
+		return err == nil
+	})
+	if spec.TimeoutSeconds <= 0 || spec.TimeoutSeconds > 17*60 {
 		t.Fatalf("remote build timeout = %d seconds, want %d: %v", spec.TimeoutSeconds, 17*60, err)
 	}
 	waitAgent(t, ctx, func() bool {
@@ -389,6 +394,180 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 		current, _ := s.Execution(run.ID)
 		return current.Status == Failed && len(current.Steps) == 1 && current.Steps[0].Status == TimedOut
 	})
+	t.Run("local Git then remote archive", func(t *testing.T) { testLocalGitBundle(t, ctx, s, nodeID) })
+}
+
+func testLocalGitBundle(t *testing.T, ctx context.Context, s *Studio, nodeID string) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git unavailable")
+	}
+	origin, projectDir := t.TempDir(), t.TempDir()
+	git := func(dir string, args ...string) string {
+		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "user.name=Build Test", "-c", "user.email=test@example.org", "-c", "commit.gpgSign=false"}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s %v", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(origin, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(origin, "init", "-b", "main")
+	write("latest.txt", "old")
+	git(origin, "add", ".")
+	git(origin, "commit", "-m", "initial")
+	git(projectDir, "clone", origin, ".")
+	write("latest.txt", "new")
+	write("private.txt", "not for upload")
+	write("ignored.txt", "ignored")
+	git(origin, "add", ".")
+	write(".gitignore", "ignored.txt\n")
+	git(origin, "add", ".gitignore")
+	git(origin, "commit", "-m", "new")
+	head := git(origin, "rev-parse", "HEAD")
+	project, err := s.Import(ctx, ImportRequest{Source: "local", Value: projectDir, Name: "Git bundle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := &WorkerSelection{Mode: "agent", AgentID: nodeID, SourceMode: p.SourceBundle, Excludes: "private.txt"}
+	command, args := "echo", []string{"revision-${git.commit}"}
+	if runtime.GOOS == "windows" {
+		command, args = "cmd.exe", []string{"/c", "echo", "revision-${git.commit}"}
+	}
+	build := func(ref string) Execution {
+		pipeline, err := s.SavePipeline(Pipeline{Name: "Prepare " + ref, Worker: worker, Stages: []Stage{{Name: "test", Steps: []Step{
+			{Name: "local pull", Local: true, Component: gitComponent, Settings: map[string]string{"operation": "pull", "ref": ref},
+				Post: &Step{Name: "Check", Component: gitComponent, Settings: map[string]string{"operation": "status"}}},
+			{Name: "remote archive", Component: archiveComponent, Pattern: "*.txt", Post: &Step{Name: "revision", Component: processComponent, Command: command, Args: args}},
+		}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := startAgentTest(t, ctx, s, RunRequest{ProjectID: project.ID, PipelineID: pipeline.ID})
+		waitAgent(t, ctx, func() bool {
+			current, err := s.Execution(run.ID)
+			if err != nil || Active(current.Status) {
+				return false
+			}
+			run = current
+			return true
+		})
+		return run
+	}
+	failed := build("missing")
+	if failed.Status != Failed || failed.Steps[0].Status != Failed || failed.Steps[1].Status != Succeeded || failed.Steps[2].Status != Skipped {
+		t.Fatalf("expected local failure: %+v", failed)
+	}
+	for _, table := range []string{"agent_command", "agent_transfer", "agent_remote_task"} {
+		if n, err := s.db.Model(table).Where("task_id", failed.ID).Count(); err != nil || n != 0 {
+			t.Fatalf("%s after failed pull: %d %v", table, n, err)
+		}
+	}
+	log, err := s.ReadLog(failed.ID, 0)
+	if err != nil || !strings.Contains(log.Text, "local pull") {
+		t.Fatalf("missing local log %+v %v", log, err)
+	}
+	run := build("main")
+	if run.Status != Succeeded || run.SourceCommit != head || run.SourceBytes == 0 || run.SourceBytes != run.SourceTotal || run.Phase != "building" {
+		t.Fatalf("hybrid run: %+v", run)
+	}
+	spec, err := readJSON[p.TaskSpec](s.db.Model("agent_command").Where("task_id", run.ID).Where("kind", p.TaskAssign), "payload")
+	if err != nil || len(spec.Steps) != 2 || spec.Steps[0].ID != "3" || spec.Steps[1].PostFor != 1 || spec.Workspace.Bundle == nil {
+		t.Fatalf("remote steps: %+v %v", spec, err)
+	}
+	log, err = s.ReadLog(run.ID, 0)
+	if err != nil || !strings.Contains(log.Text, "local pull") || !strings.Contains(log.Text, "revision-"+head) {
+		t.Fatalf("combined log %+v %v", log, err)
+	}
+	items, err := s.Artifacts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, item := range items {
+		if item.ExecutionID != run.ID {
+			continue
+		}
+		data, err := os.ReadFile(item.Path)
+		if err != nil || string(data) != "new" {
+			t.Fatalf("unexpected uploaded content %q %v", data, err)
+		}
+		count++
+	}
+	if count != 1 {
+		t.Fatalf("expected one returned file, got %d", count)
+	}
+
+	// An independent pipeline can clone into its empty directory with local credentials.
+	git(origin, "update-server-info")
+	const password = "test-local-clone-token"
+	files := http.StripPrefix("/fixture.git/", http.FileServer(http.Dir(filepath.Join(origin, ".git"))))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, secret, ok := r.BasicAuth(); !ok || user != "builder" || secret != password {
+			w.Header().Set("WWW-Authenticate", "Basic")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		files.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	credential, err := s.SaveCredential(CredentialRequest{Credential: Credential{Name: "Clone token", Kind: "git", Host: server.Listener.Addr().String(), Username: "builder"}, Secret: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipeline, err := s.SavePipeline(Pipeline{Name: "Standalone clone", Worker: worker, Stages: []Stage{{Name: "clone and build", Steps: []Step{
+		{Name: "clone", Local: true, Component: gitComponent, CredentialID: credential.ID, Settings: map[string]string{"operation": "clone", "url": server.URL + "/fixture.git"}},
+		{Name: "archive", Component: archiveComponent, Pattern: "latest.txt"},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := startAgentTest(t, ctx, s, RunRequest{PipelineID: pipeline.ID})
+	waitAgent(t, ctx, func() bool {
+		current, err := s.Execution(clone.ID)
+		if err != nil || Active(current.Status) {
+			return false
+		}
+		clone = current
+		return true
+	})
+	if clone.Status != Succeeded || clone.SourceCommit != head {
+		t.Fatalf("clone run: %+v", clone)
+	}
+	payload, err := s.db.Model("agent_command").Where("task_id", clone.ID).Where("kind", p.TaskAssign).Value("payload")
+	if err != nil || payload.IsEmpty() {
+		t.Fatalf("missing remote spec %v", err)
+	}
+	for _, local := range []string{server.URL, password, credential.ID, clone.StandaloneDir} {
+		if strings.Contains(payload.String(), local) {
+			t.Fatal("local Git inputs sent to agent")
+		}
+	}
+}
+
+func TestLocalPreparationRequiresOneUploadBoundary(t *testing.T) {
+	s := &Studio{}
+	local := PlannedStep{Local: true, Component: gitComponent}
+	remote := PlannedStep{Component: processComponent}
+	for _, test := range []struct {
+		mode  string
+		steps []PlannedStep
+		want  string
+	}{
+		{p.SourceBundle, []PlannedStep{remote, local}, "之前"},
+		{p.SourceBundle, []PlannedStep{local}, "至少保留一个"},
+		{p.GitBranch, []PlannedStep{local, remote}, "上传本地源码包"},
+		{p.EmptyWorkspace, []PlannedStep{local, remote}, "上传本地源码包"},
+	} {
+		plan := Plan{Worker: WorkerSelection{Mode: "auto", SourceMode: test.mode}, Steps: test.steps}
+		s.previewRemote(&plan)
+		if !strings.Contains(strings.Join(plan.Problems, " "), test.want) {
+			t.Errorf("expected %q in %v", test.want, plan.Problems)
+		}
+	}
 }
 
 func TestPipelineWorkerDefaultAndRunOverride(t *testing.T) {

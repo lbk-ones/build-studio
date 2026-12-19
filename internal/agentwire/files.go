@@ -45,6 +45,23 @@ func (r ContextReader) Read(data []byte) (int, error) {
 }
 
 func Bundle(ctx context.Context, source string, out io.Writer) error {
+	return bundle(ctx, source, out, nil)
+}
+
+func BundleSource(ctx context.Context, project, source string, out io.Writer, includeIgnored bool, excludes string) error {
+	filter := &sourceFilter{git: !includeIgnored, rules: map[string][]ignoreRule{}, extra: parseRules(excludes)}
+	if err := ValidateExcludes(excludes); err != nil {
+		return err
+	}
+	if filter.git && project != source {
+		if err := filter.loadParents(project, source); err != nil {
+			return err
+		}
+	}
+	return bundle(ctx, source, out, filter)
+}
+
+func bundle(ctx context.Context, source string, out io.Writer, filter *sourceFilter) error {
 	root, err := os.OpenRoot(source)
 	if err != nil {
 		return err
@@ -56,7 +73,7 @@ func Bundle(ctx context.Context, source string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if entry.Name() == ".git" {
+		if strings.EqualFold(entry.Name(), ".git") || filter != nil && filter.excluded(name, entry.IsDir()) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
@@ -64,6 +81,11 @@ func Bundle(ctx context.Context, source string, out io.Writer) error {
 		}
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if filter != nil && filter.git && entry.IsDir() {
+			if err := filter.load(root, name); err != nil {
+				return err
+			}
 		}
 		if name == "." {
 			return nil

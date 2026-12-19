@@ -305,6 +305,10 @@ export interface Day {
  * Execution 是一次流水线运行的持久化记录，包含状态、时间和各步骤的结果。
  */
 export interface Execution {
+    "phase"?: string;
+    "sourceBytes"?: number;
+    "sourceTotal"?: number;
+    "sourceCommit"?: string;
     "agentId"?: string;
     "agentName"?: string;
 
@@ -638,6 +642,8 @@ export interface Plan {
  * PlannedStep 是步骤经过变量展开、工具定位和组件校验后的执行配置。
  */
 export interface PlannedStep {
+    "local"?: boolean;
+
     /**
      * Stage 是此步骤所属阶段的显示名称。
      */
@@ -916,6 +922,8 @@ export interface Stage {
  * Step 是流水线中单个步骤的配置，执行前会按组件类型解析为 PlannedStep。
  */
 export interface Step {
+    "local"?: boolean;
+
     /**
      * Name 是步骤在编辑器、执行详情和日志中的显示名称。
      */
@@ -981,6 +989,8 @@ export interface Step {
  * StepResult 记录一次执行中单个步骤的状态、时间和进程退出结果。
  */
 export interface StepResult {
+    "local"?: boolean;
+
     /**
      * Stage 是该步骤所属阶段的名称快照。
      */
@@ -1111,6 +1121,9 @@ export interface ToolVersion {
 }
 
 export interface WorkerSelection {
+    "branch"?: string;
+    "excludes"?: string;
+    "includeIgnored"?: boolean;
     "mode"?: string;
     "agentId"?: string;
     "tags"?: string[] | null;

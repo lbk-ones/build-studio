@@ -184,7 +184,7 @@ func (s *Studio) recover() error {
 		return err
 	}
 	for _, run := range runs {
-		if run.AgentID != "" {
+		if run.AgentID != "" && run.Phase != "waiting" && run.Phase != "local" && run.Phase != "packing" {
 			continue
 		}
 		now := stamp()

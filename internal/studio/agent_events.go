@@ -75,7 +75,7 @@ func (g *agentConnections) dispatch(ctx context.Context, agentID string, session
 				}
 				download = spec.Package
 			}
-			if download != nil && !g.uploadAgentFile(ctx, session, agentID, commandID, *download, kind != p.TaskAssign) {
+			if download != nil && !g.uploadAgentFile(ctx, session, agentID, commandID, row["task_id"].String(), *download, kind != p.TaskAssign) {
 				continue
 			}
 			status := "SENT"
@@ -334,7 +334,9 @@ func (g *agentConnections) commandResponse(ctx context.Context, agentID string, 
 				state = Cancelled
 				run.Status, run.FinishedAt = Cancelled, stamp()
 				for i := range run.Steps {
-					run.Steps[i].Status = Skipped
+					if run.Steps[i].Status == Queued {
+						run.Steps[i].Status = Skipped
+					}
 				}
 				if err := writeExecutionRecord(tx, run); err != nil {
 					return err
@@ -364,7 +366,9 @@ func (g *agentConnections) commandResponse(ctx context.Context, agentID string, 
 		}
 		run.Status, run.Error, run.FinishedAt = Failed, ack.Message, stamp()
 		for i := range run.Steps {
-			run.Steps[i].Status = Skipped
+			if run.Steps[i].Status == Queued {
+				run.Steps[i].Status = Skipped
+			}
 		}
 		return writeExecutionRecord(tx, run)
 	})
@@ -417,6 +421,10 @@ func (g *agentConnections) persistEvents(ctx context.Context, agentID, kind stri
 			switch kind {
 			case p.TaskLogBatch:
 				logs.WriteString(event.Data)
+			case p.TransferProgress:
+				if Active(run.Status) && run.SourceTotal > 0 {
+					run.Phase = "extracting"
+				}
 			case p.TaskState, p.TaskProgress:
 				applyAgentState(&run, event, when)
 			case p.TaskResult:
@@ -450,6 +458,12 @@ func applyAgentState(run *Execution, event p.Event, when string) {
 	if event.StepID == "" {
 		switch event.State {
 		case Preparing, Running, Cancelling:
+			if event.State == Running {
+				run.Phase = "building"
+			}
+			if run.Phase == "checkout" && gitObjectID.MatchString(event.Data) {
+				run.SourceCommit = event.Data
+			}
 			if run.StartedAt == "" {
 				run.StartedAt = when
 			}
@@ -464,6 +478,9 @@ func applyAgentState(run *Execution, event p.Event, when string) {
 		return
 	}
 	step := &run.Steps[i-1]
+	if step.Local {
+		return
+	}
 	if event.State == Running {
 		step.Status, step.StartedAt = Running, when
 	} else if p.Terminal(event.State) || event.State == Skipped {
@@ -498,7 +515,7 @@ func (g *agentConnections) applyAgentResult(ctx context.Context, tx gdb.TX, run 
 				run.Status, run.Error = Failed, "Agent 未确认必需步骤完成"
 				break
 			}
-			if step.Component == archiveComponent {
+			if !step.Local && step.Component == archiveComponent {
 				found := false
 				for _, item := range event.Artifacts {
 					found = found || item.StepID == strconv.Itoa(i+1)
@@ -546,7 +563,7 @@ func (g *agentConnections) publishAgentArtifacts(ctx context.Context, tx gdb.TX,
 		}
 		index, err := strconv.Atoi(item.StepID)
 		_, safe := agentwire.LocalPath(record.relative)
-		if err != nil || index < 1 || index > len(plan.Steps) || plan.Steps[index-1].Component != archiveComponent ||
+		if err != nil || index < 1 || index > len(plan.Steps) || plan.Steps[index-1].Local || plan.Steps[index-1].Component != archiveComponent ||
 			!safe || record.ID == "" || seen[record.ID] || record.stepID != item.StepID || record.relative != item.Path ||
 			record.FileName != item.Name || record.SHA256 != item.SHA256 || record.Size != item.Size {
 			return fmt.Errorf("invalid or incomplete Agent artifact")
