@@ -5,6 +5,8 @@ import { ArrowLeft, ArrowRight, Fingerprint, FolderOpen, KeyRound, Terminal, X }
 import Modal from '../components/Modal.vue'
 import RemoteCardGrid, { type RemoteCardItem } from '../components/RemoteCardGrid.vue'
 import RemoteListToolbar from '../components/RemoteListToolbar.vue'
+import SshPanes from '../components/SshPanes.vue'
+import { registerTerminalTabs, useTerminalWorkspace } from '../terminalWorkspace'
 import { api, errorText, useStudio, type AgentNode, type Credential } from '../studio'
 
 const props = withDefaults(defineProps<{ agent?: AgentNode, shown?: boolean }>(), { shown: true })
@@ -16,6 +18,7 @@ const SftpBrowser = defineAsyncComponent(() => import('../components/SftpBrowser
 
 type Session = {
   id: string
+  number: number
   credential: Credential
   filesOnly: boolean
   filesOpen: boolean
@@ -25,6 +28,7 @@ type Session = {
 }
 
 const store = useStudio()
+const workspace = useTerminalWorkspace()
 const route = useRoute()
 const credentials = shallowRef<Credential[]>([])
 const selectedID = ref('')
@@ -41,6 +45,36 @@ const tabs = ref<HTMLElement>()
 let loadVersion = 0
 let openVersion = 0
 let active = false
+let sequence = 0
+
+function tabName(session: Session) {
+  const name = session.credential.name
+  return sessions.value.some(item => item.id !== session.id && item.credential.name === name)
+    ? name + ' #' + session.number : name
+}
+
+function selectSession(session: Session) {
+  cancelOpen()
+  current.value = session.id
+}
+
+function requestClose(session: Session) {
+  if (session.ended) closeSession(session)
+  else closing.value = session
+}
+
+registerTerminalTabs(() => sessions.value.map(session => ({
+  id: session.id,
+  kind: session.filesOnly ? 'files' : 'ssh',
+  agentID: props.agent?.id,
+  name: (props.agent ? props.agent.name + ' · ' : '') + tabName(session),
+  target: session.credential.username + '@' + session.credential.host,
+  active: current.value === session.id && props.shown && (props.agent ? route.path === '/agent-shell' : route.path === '/ssh-shell'),
+  status: session.ended ? '已断开' : '',
+  select: () => selectSession(session),
+  close: () => requestClose(session),
+  newSession: openList,
+})))
 
 const connectionCounts = computed(() => {
   const counts = new Map<string, number>()
@@ -105,7 +139,7 @@ function openList() {
 onActivated(() => {
   if (props.agent) return
   active = true
-  openList()
+  if (!workspace.expanded || !current.value) openList()
 })
 watch(() => props.shown, shown => {
   if (!props.agent) return
@@ -157,7 +191,7 @@ async function connect(credential: Credential, filesOnly: boolean, fingerprint =
       return
     }
     const index = sessions.value.findIndex(item => item.id === replaceID)
-    const tab = { ...result, credential, filesOnly, filesOpen: filesOnly, filesLoaded: filesOnly, ended: '' }
+    const tab = { ...result, number: sessions.value[index]?.number ?? ++sequence, credential, filesOnly, filesOpen: filesOnly, filesLoaded: filesOnly, ended: '' }
     if (index === -1) sessions.value.push(tab)
     else sessions.value[index] = tab
     current.value = result.id
@@ -234,7 +268,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-show="shown" class="ssh-page" :class="{ page: !agent, embedded: agent, 'session-open': current }">
-    <header :class="agent ? 'agent-heading' : 'page-heading'">
+    <header v-if="!workspace.expanded || !current" :class="agent ? 'agent-heading' : 'page-heading'">
       <div v-if="agent" class="agent-identity">
         <span><Terminal :size="14" />SSH 交互</span>
         <strong class="truncate" :title="agent.name">{{ agent.name }}</strong>
@@ -246,15 +280,15 @@ onBeforeUnmount(() => {
         <el-button v-if="current" @click="showChooser"><ArrowLeft :size="15" />{{ agent ? '选择凭证' : '返回列表' }}</el-button>
       </div>
     </header>
-    <div v-if="sessions.length" ref="tabs" class="sessions" aria-label="SSH 会话">
+    <div v-if="sessions.length && !workspace.expanded" ref="tabs" class="sessions" aria-label="SSH 会话">
       <div v-for="session in sessions" :key="session.id" class="session" :class="{ 'is-current': current === session.id }">
         <button :title="session.credential.username + '@' + session.credential.host" :aria-pressed="current === session.id"
-          @click="cancelOpen(); current = session.id">
+          @click="selectSession(session)">
           <component :is="session.filesOnly ? FolderOpen : Terminal" :size="15" />
-          <span class="truncate">{{ session.credential.name }}</span>
+          <span class="truncate">{{ tabName(session) }}</span>
           <small v-if="session.ended">已断开</small>
         </button>
-        <button title="关闭会话" aria-label="关闭会话" @click="session.ended ? closeSession(session) : closing = session"><X :size="14" /></button>
+        <button title="关闭会话" aria-label="关闭会话" @click="requestClose(session)"><X :size="14" /></button>
       </div>
     </div>
 
@@ -293,8 +327,8 @@ onBeforeUnmount(() => {
       </template>
     </template>
 
-    <div v-for="session in sessions" v-show="current === session.id" :key="session.id" class="panes"
-      :class="{ split: !session.filesOnly && session.filesOpen }">
+    <SshPanes v-for="session in sessions" v-show="current === session.id" :key="session.id"
+      :split="!session.filesOnly && session.filesOpen">
       <SshTerminal v-if="!session.filesOnly" :id="session.id" :visible="shown && current === session.id"
         :target="session.credential.username + '@' + session.credential.host" :fingerprint="session.fingerprint"
         :files-open="session.filesOpen" @files="session.filesLoaded = true; session.filesOpen = !session.filesOpen" @ended="ended(session)"
@@ -305,9 +339,11 @@ onBeforeUnmount(() => {
         <p>{{ session.ended }}</p>
         <el-button @click="reconnect(session)">重新连接</el-button>
       </section>
-      <SftpBrowser v-if="session.filesLoaded" v-show="session.filesOpen" :id="session.id" :standalone="session.filesOnly" :fingerprint="session.fingerprint"
-        :host="session.credential.host" @close="session.filesOpen = false" />
-    </div>
+      <template #files>
+        <SftpBrowser v-if="session.filesLoaded" v-show="session.filesOpen" :id="session.id" :standalone="session.filesOnly" :fingerprint="session.fingerprint"
+          :host="session.credential.host" @close="session.filesOpen = false" />
+      </template>
+    </SshPanes>
 
     <Modal v-if="trust" title="核对 SSH 主机指纹" @close="cancelOpen">
       <div class="verify">
@@ -340,20 +376,12 @@ onBeforeUnmount(() => {
   display: flex; flex: 1; flex-direction: column; min-height: 0; height: auto; padding: 0;
   &:not(.session-open) { overflow: auto; }
 }
-.ssh-page:has(.terminal-expanded) {
-  > header, > .sessions { display: none; }
-}
 .agent-heading, .agent-identity, .agent-identity span { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .agent-heading { justify-content: space-between; }
 .agent-heading .row-actions { flex: none; }
 .agent-identity span { padding: 6px 9px; border-radius: 7px; gap: 6px; flex: none; color: #147761; background: #e5f7f1; font-size: 12px; }
 .agent-identity code, .agent-hint { font-size: 12px; color: var(--muted); }
 .agent-identity strong { font-size: 14px; }
-.panes {
-  flex: 1; min-height: 0; display: grid; gap: 14px; grid-template-rows: minmax(0, 1fr);
-  grid-template-columns: minmax(0, 1fr);
-}
-.panes.split { grid-template-columns: minmax(0, 1fr) clamp(345px, 37%, 610px); }
 .sessions { display: flex; overflow-x: auto; gap: 6px; flex-shrink: 0; scrollbar-width: thin; }
 .session {
   display: flex; gap: 3px; align-items: center; border-radius: 8px; background: #ecedf5; padding-right: 6px; color: var(--muted);
@@ -365,8 +393,4 @@ onBeforeUnmount(() => {
 }
 .verify { display: grid; gap: 14px; overflow-wrap: anywhere; line-height: 1.6; }
 .verify code { display: flex; align-items: center; padding: 12px; gap: 8px; background: var(--canvas); border-radius: 8px; font-size: 13px; }
-@container (width < 855px) {
-  .panes.split { grid-template-columns: minmax(0, 1fr); }
-  .panes.split > :first-child { display: none; }
-}
 </style>

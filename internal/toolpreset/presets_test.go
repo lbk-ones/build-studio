@@ -5,14 +5,17 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"build-studio/internal/process"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -21,6 +24,8 @@ func TestResolveForTargetPlatform(t *testing.T) {
 		{"go", "linux", "arm64", "linux-arm64.tar.gz", "go/bin/go"},
 		{"node", "windows", "amd64", "win-x64.zip", "node.exe"},
 		{"node", "darwin", "arm64", "darwin-arm64.tar.gz", "/bin/node"},
+		{"pnpm", "windows", "arm64", ".tgz", "pnpm.cmd"},
+		{"yarn", "linux", "amd64", ".tgz", "yarn"},
 		{"python", "windows", "arm64", "aarch64-pc-windows-msvc-install_only.tar.gz", "python/python.exe"},
 		{"mvn", "linux", "arm64", "-bin.tar.gz", "/bin/mvn"},
 	}
@@ -86,5 +91,70 @@ func TestInstallArchiveChecksPublisherDigest(t *testing.T) {
 	release.Checksum = server.URL + "/invalid.sha512"
 	if _, err := InstallArchive(t.Context(), t.TempDir(), release, nil); err == nil {
 		t.Fatal("installed an archive with the wrong checksum")
+	}
+	sum := sha512.Sum512(data)
+	release.Checksum = "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+	release.NodeEntry, release.Executable = executable, "pnpm"
+	dir := t.TempDir()
+	if _, err := InstallArchive(t.Context(), dir, release, nil); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "pnpm"))
+	if err != nil || !strings.Contains(string(body), `exec node "${0%/*}/bin/tool" "$@"`) {
+		t.Fatalf("missing relative launcher: %q (%v)", body, err)
+	}
+	sum[0] ^= 1
+	release.Checksum = "sha512-" + base64.StdEncoding.EncodeToString(sum[:])
+	if _, err := InstallArchive(t.Context(), t.TempDir(), release, nil); err == nil {
+		t.Fatal("accepted a tampered npm archive")
+	}
+}
+
+func TestNodeCLIPresets(t *testing.T) {
+	for _, name := range []string{"pnpm", "yarn"} {
+		for _, version := range Versions(name, "linux", "amd64") {
+			release, ok := Resolve(name, version, "linux", "amd64")
+			if !ok || !strings.HasPrefix(release.URL, "https://registry.npmjs.org/") ||
+				!strings.HasSuffix(release.URL, "-"+version+".tgz") || !strings.HasPrefix(release.NodeEntry, "package/bin/") ||
+				!strings.HasPrefix(release.Checksum, "sha512-") {
+				t.Fatalf("invalid npm preset: %+v", release)
+			}
+			if _, err := expectedChecksum(t.Context(), release, "", sha512.Size); err != nil {
+				t.Fatal(err)
+			}
+			win, ok := Resolve(name, version, "windows", "amd64")
+			if !ok || win.Executable != name+".cmd" || win.Checksum != release.Checksum {
+				t.Fatalf("invalid Windows preset: %+v", win)
+			}
+			if err := installNodeLauncher(t.TempDir(), win); err == nil {
+				t.Fatal("accepted an archive without its CLI")
+			}
+		}
+	}
+}
+
+func TestNodeCLIRegistryInstall(t *testing.T) {
+	if os.Getenv("BUILDSTUDIO_TEST_NPM_REGISTRY") != "1" {
+		t.Skip("requires npm registry access and Node.js >= 22.13")
+	}
+	for _, name := range []string{"pnpm", "yarn"} {
+		for _, version := range Versions(name, runtime.GOOS, runtime.GOARCH) {
+			t.Run(name+"-"+version, func(t *testing.T) {
+				release, _ := Resolve(name, version, runtime.GOOS, runtime.GOARCH)
+				dir := t.TempDir()
+				if _, err := InstallArchive(t.Context(), dir, release, nil); err != nil {
+					t.Fatal(err)
+				}
+				target := filepath.Join(t.TempDir(), "installed version")
+				if err := os.Rename(dir, target); err != nil {
+					t.Fatal(err)
+				}
+				var output bytes.Buffer
+				err := process.Run(t.Context(), filepath.Join(target, release.Executable), t.TempDir(), []string{"--version"}, nil, &output, &output)
+				if err != nil || strings.TrimSpace(output.String()) != version {
+					t.Fatalf("got %q, %v", output.String(), err)
+				}
+			})
+		}
 	}
 }

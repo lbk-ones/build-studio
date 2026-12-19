@@ -3,6 +3,7 @@ package toolpreset
 import (
 	"fmt"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 )
@@ -30,10 +31,26 @@ var commonToolVersions = map[string][]string{
 	"wails":  {"2.17.1", "2.12.0"},
 }
 
+// Self-contained CLI archives. Pin the npm registry's dist.integrity value so
+// installing a preset never needs npm, Corepack or a global package directory.
+var nodeCLIs = map[string][]struct{ version, pkg, entry, integrity string }{
+	"pnpm": {
+		{"11.29.1", "pnpm", "pnpm.mjs", "sha512-wTrf2/a6mt25cUyk3JU4gZ1JwW7T8UL/HVCcJZ34JTePaISqbGc7DGfe1dCOfKXgUjk6TWOPcu85gUcpiYNscw=="},
+		{"10.34.10", "pnpm", "pnpm.cjs", "sha512-0/VP2B0ZRYbSINWus5ieYnqjzQrYomFiuuKkpuCkF41emQVtjTP2MDSwYz2pQsf1n4Q7q6Nxapg3qCbJqqAeSg=="},
+		{"9.15.9", "pnpm", "pnpm.cjs", "sha512-aARhQYk8ZvrQHAeSMRKOmvuJ74fiaR1p5NQO7iKJiClf1GghgbrlW1hBjDolO95lpQXsfF+UA+zlzDzTfc8lMQ=="},
+	},
+	"yarn": {
+		{"4.19.0", "@yarnpkg/cli-dist", "yarn.js", "sha512-jjv4NIPlz974CUxGIdQDuK7mRb1f26BFIdkCkuFcM/64LT9tTRVj7/UqEv9bcB8DKFvtUw680CVo71bEBsHjuA=="},
+		{"3.8.7", "@yarnpkg/cli-dist", "yarn.js", "sha512-YMoAlLR9f+kxXjK72ggBIidi3ulQQrQpMSxzrLUt0OUk9Xdst2v26LBSYFlzOm+7KRNWgYIJpFjA8uRnCgB5xQ=="},
+		{"1.22.22", "yarn", "yarn.js", "sha512-prL3kGtyG7o9Z9Sv8IPfBNrWTDmXB4Qbes8A9rEzt6wkJV8mUvoirjU0Mp3GGAU06Y0XQyA3/2/RQFVuK7MTfg=="},
+	},
+}
+
 type Release struct {
 	URL             string
 	Checksum        string
 	Executable      string
+	NodeEntry       string
 	GoPackage       string
 	FlutterRevision string
 }
@@ -44,6 +61,13 @@ func Versions(name, osName, arch string) []string {
 	}
 	if arch != "amd64" && arch != "arm64" {
 		return []string{}
+	}
+	if releases := nodeCLIs[name]; len(releases) > 0 {
+		versions := make([]string, len(releases))
+		for i, item := range releases {
+			versions[i] = item.version
+		}
+		return versions
 	}
 	if name == "flutter" {
 		versions := []string{}
@@ -75,6 +99,17 @@ func releaseFor(name, version, osName, arch string) Release {
 	ext, exe := ".tar.gz", ""
 	if osName == "windows" {
 		ext, exe = ".zip", ".exe"
+	}
+	for _, item := range nodeCLIs[name] {
+		if item.version == version {
+			executable := name
+			if osName == "windows" {
+				executable += ".cmd"
+			}
+			file := path.Base(item.pkg) + "-" + version + ".tgz"
+			return Release{URL: "https://registry.npmjs.org/" + item.pkg + "/-/" + file,
+				Checksum: item.integrity, Executable: executable, NodeEntry: "package/bin/" + item.entry}
+		}
 	}
 	switch name {
 	case "act":

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { useTerminalWorkspace } from '../terminalWorkspace'
 import { Clipboard } from '@wailsio/runtime'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -21,7 +23,7 @@ const noMatches = ref(false)
 const pendingPaste = ref('')
 const disconnected = ref('')
 const dimensions = ref('')
-const expanded = ref(false)
+const { expanded } = storeToRefs(useTerminalWorkspace())
 const fontSize = ref(14)
 const terminal = new Terminal({
   cols: 100, rows: 30, scrollback: 5000, cursorBlink: true, fontSize: fontSize.value, lineHeight: 1.18,
@@ -106,10 +108,6 @@ function focus() {
   }
 }
 
-function toggleExpanded() {
-  expanded.value = !expanded.value
-}
-
 function zoom(delta: number) {
   fontSize.value += delta
   terminal.options.fontSize = fontSize.value
@@ -175,7 +173,6 @@ onMounted(() => {
   void read()
 })
 onActivated(focus)
-watch(() => props.visible, visible => { if (!visible) expanded.value = false })
 // 等同级的文件面板也完成显隐，再测量终端，避免按中间布局重排行列。
 watch([() => props.visible, () => props.filesOpen, expanded], () => { void nextTick(focus) })
 onBeforeUnmount(() => {
@@ -187,8 +184,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="terminal" :class="{ 'terminal-expanded': expanded }"
-    @keydown.capture.ctrl.shift.enter.exact.stop.prevent="!$event.repeat && toggleExpanded()">
+  <section class="terminal">
     <header>
       <ShieldCheck :size="16" :class="{ offline: disconnected }" />
       <code class="truncate" :title="target + ' · ' + fingerprint">{{ target }}</code>
@@ -197,7 +193,7 @@ onBeforeUnmount(() => {
       <button title="粘贴 (Ctrl+Shift+V)" aria-label="粘贴" :disabled="!!disconnected" @click="pasteClipboard"><ClipboardPaste :size="15" /></button>
       <button title="清屏" aria-label="清屏" @click="terminal.clear(); focus()"><Eraser :size="15" /></button>
       <button class="files-button" :aria-pressed="filesOpen" :disabled="!!disconnected" @click="emit('files')"><FolderOpen :size="16" />文件</button>
-      <TerminalExpandButton :expanded="expanded" @toggle="toggleExpanded" />
+      <TerminalExpandButton v-if="!expanded" :expanded="false" @toggle="expanded = true" />
     </header>
     <div v-if="searching" class="find">
       <input ref="finder" v-model="query" placeholder="查找终端文本" aria-label="查找终端文本"

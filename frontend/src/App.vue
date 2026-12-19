@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Events, Window } from '@wailsio/runtime'
 import { ElTooltip, type ElTooltipProps } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
@@ -13,10 +13,31 @@ import ImportDialog from './components/ImportDialog.vue'
 import RunDialog from './components/RunDialog.vue'
 import Modal from './components/Modal.vue'
 import UpdateDialog from './components/UpdateDialog.vue'
+import TerminalSessionBar from './components/TerminalSessionBar.vue'
+import { useTerminalNavigation, useTerminalWorkspace } from './terminalWorkspace'
 
 const store = useStudio()
 const update = useUpdate()
 const route = useRoute()
+const terminals = useTerminalWorkspace()
+const { cycle } = useTerminalNavigation(useRouter())
+watch(() => route.path, path => {
+  if (path !== '/ssh-shell' && path !== '/agent-shell') terminals.expanded = false
+})
+
+function terminalShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || !event.shiftKey || event.metaKey || event.altKey || event.isComposing) return
+  if (route.path !== '/ssh-shell' && route.path !== '/agent-shell') return
+  const toggle = event.key === 'Enter' && (terminals.expanded || (terminals.current && terminals.current.kind !== 'files'))
+  const switchTab = terminals.expanded && (event.key === 'PageUp' || event.key === 'PageDown')
+  if (!toggle && !switchTab) return
+  // Handle terminal shortcuts before xterm or a command form consumes them.
+  event.stopPropagation()
+  event.preventDefault()
+  if (event.repeat) return
+  if (toggle) terminals.expanded = !terminals.expanded
+  else void cycle(event.key === 'PageUp' ? -1 : 1)
+}
 const closeRequest = ref(false)
 const maximised = ref(false)
 const emptyValues = [undefined, null]
@@ -114,7 +135,7 @@ async function quit(action: string) {
 
 <template>
   <el-config-provider namespace="ep" :locale="zhCn" :empty-values="emptyValues">
-    <div class="desktop" :class="{ 'platform-mac': mac, 'compact-nav': compact }">
+    <div class="desktop" :class="{ 'platform-mac': mac, 'compact-nav': compact, 'terminal-expanded': terminals.expanded }">
       <header class="titlebar">
         <div v-if="!mac" class="title-brand">
           <img src="/mark.svg" :alt="compact ? 'Build Studio' : ''"><span v-if="!compact">Build Studio</span>
@@ -168,7 +189,8 @@ async function quit(action: string) {
             </ElTooltip>
           </div>
         </aside>
-        <main class="main-area">
+        <main class="main-area" @keydown.capture="terminalShortcut">
+          <TerminalSessionBar v-if="terminals.expanded" />
           <div v-if="store.error" class="inline-error app-error" role="alert"><CircleAlert :size="17" />{{ store.error }}<el-button type="primary" text @click="store.refresh()">重试</el-button></div>
           <RouterView v-slot="{ Component }">
             <KeepAlive include="AgentShell,SshShell">

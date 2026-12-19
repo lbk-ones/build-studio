@@ -281,6 +281,7 @@ async function cancelInstall() {
       <p v-else-if="missing.length && (item.name === 'wails3' || item.name === 'wails') && !tools.some(tool => tool.name === 'go' && tool.path)" class="muted">安装 Wails 需要先配置 Go。</p>
       <p v-else-if="item.name === 'groovy' && !tools.some(tool => tool.name === 'java' && tool.path)" class="muted">运行 Groovy 需要先配置 JDK。</p>
       <p v-else-if="item.name === 'flutter' && !tools.some(tool => tool.name === 'git' && tool.path)" class="muted">安装 Flutter 需要先配置 Git。</p>
+      <p v-else-if="item.name === 'pnpm' || item.name === 'yarn'" class="muted">运行 {{ item.label }} 需要 Node.js。{{ item.name === 'pnpm' ? 'pnpm 11 需要 Node.js 22.13 或更高版本。' : '' }}</p>
       <p v-if="!versions.length" class="muted">暂无已登记的版本。</p>
       <ul v-else class="version-list">
         <li v-for="row in versions" :key="row.name">

@@ -489,6 +489,17 @@ func TestAgentPresetQueueSelectsReportedPlatform(t *testing.T) {
 	if queued, err := s.InstallAgentToolPresets(ctx, node.ID, "go", versions); err != nil || queued != 0 {
 		t.Fatalf("duplicate install queued %d versions, error %v", queued, err)
 	}
+	for _, name := range []string{"pnpm", "yarn"} {
+		versions := toolpreset.Versions(name, "linux", "arm64")
+		if len(versions) == 0 || !slices.ContainsFunc(presets, func(item AgentToolPreset) bool {
+			return item.Name == name && slices.Equal(item.Versions, versions)
+		}) {
+			t.Fatalf("missing %s in Agent presets: %+v", name, presets)
+		}
+		if queued, err := s.InstallAgentToolPresets(ctx, node.ID, name, versions[:1]); err != nil || queued != 1 {
+			t.Fatalf("%s install queued %d versions, error %v", name, queued, err)
+		}
+	}
 }
 
 func TestAgentConfigCreationAndRegistration(t *testing.T) {

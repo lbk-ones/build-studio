@@ -28,7 +28,7 @@ const props = defineProps<{
   disabled?: boolean
   shell?: boolean
   hidden?: boolean
-  runningId?: string
+  runningIds?: Set<string>
   failed?: boolean
 }>()
 defineEmits<{ open: [id: string], refresh: [], update: [nodes: AgentNode[]] }>()
@@ -49,12 +49,11 @@ const cards = computed(() => props.nodes.map((node): NodeCard => {
   }
   const reason = shellUnavailable(node)
   const mode = usesInteractiveSSH(node) ? 'SSH 交互' : '白名单 · ' + (node.capabilities.shell?.commands?.length ?? 0) + ' 条命令'
-  const running = props.runningId === node.id
+  const running = props.runningIds?.has(node.id) ?? false
   return { ...base, available: !reason || running, status: running ? '执行中' : !reason ? '可用' : status === '在线' ? '未就绪' : status,
     tone: running ? 'primary' : !reason ? 'success' : online ? 'warning' : 'neutral',
     detail: running ? '命令运行中' : reason || [platform, mode].filter(Boolean).join(' · '),
-    action: running ? '查看输出' : reason ? '查看状态' : '打开终端',
-    disabled: !!props.runningId && !running }
+    action: running ? '查看输出' : reason ? '查看状态' : '打开终端' }
 }))
 const count = computed(() => cards.value.filter(item => item.available).length)
 const visible = computed(() => {
@@ -118,7 +117,7 @@ watch(() => props.nodes, () => {
         </el-button>
       </div>
       <RemoteCardGrid v-if="visible.length" :items="visible" :kind="shell ? 'shell' : 'agent'" action="查看详情" :disabled="disabled"
-        :selected="runningId" :checked="checkedSet" @open="id => $emit('open', id)">
+        :selected="runningIds?.values().next().value" :checked="checkedSet" @open="id => $emit('open', id)">
         <template v-if="!shell" #meta="{ item: { node } }">
           <div class="version-line">
             <el-checkbox :model-value="checkedSet.has(node.id)" @change="value => selectNodes([node], !!value)" :aria-label="'选择节点 ' + node.name"

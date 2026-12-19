@@ -38,7 +38,7 @@ h1, h2, h3, p { margin: 0; }
 ul, ol { margin: 0; }
 code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF Mono", Consolas, monospace; }
 
-.desktop { --sidebar-width: 218px; height: 100vh; height: 100dvh; display: grid; grid-template-rows: 44px minmax(0, 1fr) 30px; }
+.desktop { --sidebar-width: 194px; height: 100vh; height: 100dvh; display: grid; grid-template-rows: 44px minmax(0, 1fr) 30px; }
 .titlebar {
   display: flex; align-items: stretch; background: #fff; border-bottom: 1px solid var(--line);
   user-select: none; --wails-draggable: drag;
@@ -70,12 +70,12 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 
 .workspace { min-height: 0; display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
 .sidebar {
-  --nav-gutter: 13px;
+  --nav-gutter: 10px;
   --nav-row: clamp(31px, 4.38vh, 41px);
   display: flex; flex-direction: column; min-height: 0; background: var(--sidebar); color: #c7cbdd;
   user-select: none;
 }
-.sidebar-brand { display: flex; align-items: center; gap: 10px; padding: 22px 15px 20px 19px; color: #fff; }
+.sidebar-brand { display: flex; align-items: center; gap: 8px; padding: 22px 10px 20px 15px; color: #fff; }
 .sidebar-brand img { width: 36px; height: 36px; box-shadow: 0 4px 14px rgb(112 92 238 / 25%); border-radius: 10px; }
 .sidebar-brand > div { display: grid; gap: 4px; }
 .sidebar-brand strong { font-size: 15px; letter-spacing: -.3px; white-space: nowrap; }
@@ -127,12 +127,12 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 
 .main-area { overflow: auto; }
 // 仅放大当前显示的终端。保持标题栏和原有窗口尺寸，不移动或重建会话。
-.desktop:has(.terminal-expanded) {
+.desktop.terminal-expanded {
   grid-template-rows: 44px minmax(0, 1fr);
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .sidebar, .statusbar { display: none; }
-  .main-area { display: flex; flex-direction: column; }
-  .main-area > .page { flex: 1; min-height: 0; width: 100%; padding: 12px; }
+  .main-area { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px 12px 12px; }
+  .main-area > .page { flex: 1; min-height: 0; width: 100%; max-width: none; padding: 0; overflow: auto; align-content: start; }
 }
 .page { max-width: 1530px; margin: 0 auto; padding: 29px clamp(23px, 2.45vw, 40px) 35px; display: grid; gap: 20px; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 3px; }
@@ -480,9 +480,9 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 .v-enter-from, .v-leave-to { opacity: 0; transform: translateY(5px); }
 
 @media (max-width: 1080px) {
-  .desktop { --sidebar-width: 180px; }
-  .sidebar { --nav-gutter: 10px; }
-  .sidebar-brand { padding-inline: 14px 10px; gap: 7px; }
+  .desktop { --sidebar-width: 170px; }
+  .sidebar { --nav-gutter: 8px; }
+  .sidebar-brand { padding-inline: 10px 6px; gap: 6px; }
   .sidebar-brand img { width: 30px; height: 30px; border-radius: 8px; }
   .sidebar-brand strong { font-size: 14px; }
   .stats, .dashboard-grid { gap: 11px; }

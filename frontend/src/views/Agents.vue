@@ -531,6 +531,9 @@ function clearOperations() {
             </el-select>
             <small v-if="!missingPresets.length">常用版本已安装。</small>
             <small v-else>在 {{ installNode?.capabilities.platform.os }}/{{ installNode?.capabilities.platform.arch }} 上下载并安装。</small>
+            <small v-if="presetName === 'pnpm' || presetName === 'yarn'" class="install-mode-hint">
+              运行 {{ preset?.label }} 需要 Node.js。{{ presetName === 'pnpm' ? 'pnpm 11 需要 Node.js 22.13 或更高版本。' : '' }}旧版 Agent 请先更新。
+            </small>
           </el-form-item>
           <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
           <div class="dialog-actions">

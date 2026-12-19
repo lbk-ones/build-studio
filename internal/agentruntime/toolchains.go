@@ -217,6 +217,7 @@ func (r *Runtime) resolveTool(name, version, cwd string, requirements []p.ToolRe
 	var bins, env []string
 	var executable string
 	javaConfigured := false
+	nodeConfigured := false
 	for _, ref := range requirements {
 		if ref.Version == "" || ref.Name == name && ref.Version != version && version != "" {
 			continue
@@ -242,6 +243,9 @@ func (r *Runtime) resolveTool(name, version, cwd string, requirements []p.ToolRe
 		if ref.Name == name && ref.Version == version {
 			executable = file
 		}
+		if ref.Name == "node" {
+			nodeConfigured = true
+		}
 		if ref.Name == "java" || ref.Name == "jdk" {
 			javaConfigured = true
 			env = append(env, "JAVA_HOME="+filepath.Dir(bin))
@@ -262,6 +266,13 @@ func (r *Runtime) resolveTool(name, version, cwd string, requirements []p.ToolRe
 		}
 		if err != nil {
 			return "", nil, err
+		}
+	}
+	if !nodeConfigured && (name == "pnpm" || name == "yarn") {
+		if _, err := systemTool("node"); err != nil {
+			if node, err := r.defaultManagedTool("node"); err == nil {
+				bins = append(bins, filepath.Dir(node))
+			}
 		}
 	}
 	if !javaConfigured && os.Getenv("JAVA_HOME") == "" && (name == "mvn" || name == "gradle" || name == "groovy") {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -82,20 +83,31 @@ func tailOutput(value string) string {
 	return value[max(0, len(value)-3000):]
 }
 
-func InstallArchive(ctx context.Context, dir string, release Release, report agentwire.ToolProgress) (string, error) {
-	report.Step(p.ToolDownloading, 0, 0)
+func expectedChecksum(ctx context.Context, release Release, filename string, size int) ([]byte, error) {
+	if encoded, ok := strings.CutPrefix(release.Checksum, "sha512-"); ok {
+		want, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || len(want) != size {
+			return nil, fmt.Errorf("安装包校验值无效：%s", filename)
+		}
+		return want, nil
+	}
 	checksum, err := fetchTool(ctx, release.Checksum)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer checksum.Body.Close()
+	return archiveChecksum(checksum.Body, filename, size)
+}
+
+func InstallArchive(ctx context.Context, dir string, release Release, report agentwire.ToolProgress) (string, error) {
+	report.Step(p.ToolDownloading, 0, 0)
 	sha := sha256.New()
 	var digest hash.Hash = sha
-	if strings.HasSuffix(release.Checksum, ".sha512") {
+	if strings.HasSuffix(release.Checksum, ".sha512") || strings.HasPrefix(release.Checksum, "sha512-") {
 		digest = sha512.New()
 	}
 	filename := path.Base(release.URL)
-	want, err := archiveChecksum(checksum.Body, filename, digest.Size())
+	want, err := expectedChecksum(ctx, release, filename, digest.Size())
 	if err != nil {
 		return "", err
 	}
@@ -126,7 +138,31 @@ func InstallArchive(ctx context.Context, dir string, release Release, report age
 	if err := agentwire.UnpackTool(ctx, archive.Name(), dir, strings.HasSuffix(filename, ".zip")); err != nil {
 		return "", err
 	}
+	if release.NodeEntry != "" {
+		if err := installNodeLauncher(dir, release); err != nil {
+			return "", err
+		}
+	}
 	return hex.EncodeToString(sha.Sum(nil)), nil
+}
+
+// The Agent moves the whole directory after verification. Resolve the script
+// relative to the launcher and use the Node selected for the build at runtime.
+func installNodeLauncher(dir string, release Release) error {
+	entry := filepath.FromSlash(release.NodeEntry)
+	if info, err := os.Stat(filepath.Join(dir, entry)); err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("安装包缺少入口文件 %s", release.NodeEntry)
+	}
+	script := "#!/bin/sh\nexec node \"${0%/*}/" + release.NodeEntry + "\" \"$@\"\n"
+	if strings.HasSuffix(release.Executable, ".cmd") {
+		script = "@echo off\r\nsetlocal\r\nset \"NoDefaultCurrentDirectoryInExePath=1\"\r\nnode.exe \"%~dp0" + entry + "\" %*\r\n"
+	}
+	file, err := os.OpenFile(filepath.Join(dir, release.Executable), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(script)
+	return errors.Join(err, file.Close())
 }
 
 func fetchTool(ctx context.Context, address string) (*http.Response, error) {

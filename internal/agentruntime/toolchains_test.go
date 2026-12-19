@@ -67,4 +67,25 @@ func TestResolveManagedToolAndBundledCommand(t *testing.T) {
 			t.Fatalf("%s resolved to %q, %v, %v", tc.name, path, env, err)
 		}
 	}
+	for _, name := range []string{"pnpm", "yarn"} {
+		manager := p.ToolRef{Name: name, Version: "1.2.3"}
+		root := filepath.Join(agent.root, "toolchains", name, manager.Version)
+		if err := os.MkdirAll(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte("fixture"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := agentwire.WriteJSON(filepath.Join(root, ".buildstudio-tool.json"), installedTool{ToolRef: manager, Executable: name}); err != nil {
+			t.Fatal(err)
+		}
+		for _, requirements := range [][]p.ToolRef{{manager}, {manager, ref}} {
+			_, env, err := agent.resolveTool(name, manager.Version, "", requirements)
+			sep := string(os.PathListSeparator)
+			want := "PATH=" + root + sep + filepath.Join(dir, "bin") + sep + os.Getenv("PATH")
+			if err != nil || !slices.Contains(env, want) {
+				t.Fatalf("managed Node missing or duplicated for %s: %v, %v", name, env, err)
+			}
+		}
+	}
 }
