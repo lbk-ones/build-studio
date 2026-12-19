@@ -167,11 +167,11 @@ func defaultAgentConfig(id, password string) agentruntime.Config {
 }
 
 func (s *Studio) AddAgent(request AgentNodeRequest) (AgentNode, error) {
-	return s.saveAgent(request, true, "")
+	return s.saveAgent(request, true, "", nil)
 }
 
 func (s *Studio) SaveAgent(request AgentNodeRequest) (AgentNode, error) {
-	return s.saveAgent(request, false, "")
+	return s.saveAgent(request, false, "", nil)
 }
 
 func (request *AgentNodeRequest) normalize(adding bool) error {
@@ -205,7 +205,7 @@ func (request *AgentNodeRequest) normalize(adding bool) error {
 	return nil
 }
 
-func (s *Studio) saveAgent(request AgentNodeRequest, adding bool, sshCredentialID string) (AgentNode, error) {
+func (s *Studio) saveAgent(request AgentNodeRequest, adding bool, sshCredentialID string, replaced *AgentNode) (AgentNode, error) {
 	var node AgentNode
 	if err := request.normalize(adding); err != nil {
 		return node, err
@@ -267,6 +267,11 @@ func (s *Studio) saveAgent(request AgentNodeRequest, adding bool, sshCredentialI
 		} else if address != "" {
 			current.Management = agentEnabled
 		}
+		if replaced != nil {
+			if err := revokeAgent(tx, replaced.ID, replaced.Address); err != nil {
+				return err
+			}
+		}
 		if err := writeAgentNode(tx, current); err != nil {
 			return err
 		}
@@ -279,6 +284,9 @@ func (s *Studio) saveAgent(request AgentNodeRequest, adding bool, sshCredentialI
 		return nil
 	})
 	if err == nil {
+		if replaced != nil {
+			s.agents.reload(replaced.ID)
+		}
 		s.agents.reload(nodeID)
 		s.changed()
 	}
@@ -299,31 +307,39 @@ func (s *Studio) DeleteAgent(agentID string) error {
 		return errors.New("Agent 正在更新或重启，请稍后移除节点")
 	}
 	err := s.db.Transaction(context.Background(), func(_ context.Context, tx gdb.TX) error {
-		node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
-		if err != nil {
-			return err
-		}
-		count, err := tx.Model("agent_remote_task t").InnerJoin("execution e", "e.id=t.task_id").Where("t.agent_id", agentID).
-			WhereIn("e.status", []string{Queued, Preparing, Running, Cancelling}).Count()
-		if err != nil {
-			return err
-		}
-		if count > 0 {
-			return fmt.Errorf("节点仍有未结束的任务")
-		}
-		node.Management = agentRevoked
-		node.TLSCertificate = nil
-		node.SSHCredentialID = ""
-		if _, err := tx.Model("agent_connection").Where("agent_id", agentID).Delete(); err != nil {
-			return err
-		}
-		return writeAgentNode(tx, node)
+		return revokeAgent(tx, agentID, "")
 	})
 	if err == nil {
 		s.agents.reload(agentID)
 		s.changed()
 	}
 	return err
+}
+
+// 仅撤销旧身份和连接凭据，历史构建记录仍关联原节点 ID。
+func revokeAgent(tx gdb.TX, agentID, expectedAddress string) error {
+	node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
+	if err != nil {
+		return err
+	}
+	if expectedAddress != "" && (node.Address != expectedAddress || node.Management == agentRevoked) {
+		return errors.New("原节点登记信息已改变，请刷新后重试")
+	}
+	count, err := tx.Model("agent_remote_task t").InnerJoin("execution e", "e.id=t.task_id").Where("t.agent_id", agentID).
+		WhereIn("e.status", []string{Queued, Preparing, Running, Cancelling}).Count()
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("节点仍有未结束的任务")
+	}
+	node.Management = agentRevoked
+	node.TLSCertificate = nil
+	node.SSHCredentialID = ""
+	if _, err := tx.Model("agent_connection").Where("agent_id", agentID).Delete(); err != nil {
+		return err
+	}
+	return writeAgentNode(tx, node)
 }
 
 func secretHash(value string) string {

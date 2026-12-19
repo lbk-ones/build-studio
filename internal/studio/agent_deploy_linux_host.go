@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	p "build-studio/pkg/agentprotocol"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -177,9 +178,8 @@ kill -0 "$pid"
 		ctl := target.systemctl()
 		script += fmt.Sprintf(`%[1]s enable %[2]s/%[3]s &&
 %[1]s start %[3]s &&
-%[1]s is-enabled --quiet %[3]s &&
-%[1]s is-active --quiet %[3]s
-`, ctl, target.dir, target.service)
+%[1]s is-enabled --quiet %[3]s || exit 1
+`, ctl, target.dir, target.service) + target.waitForService()
 		log = "journalctl -u " + target.service
 		if !target.root {
 			log = "journalctl --user -u " + target.service
@@ -216,13 +216,26 @@ pid=$(%[1]s show --property=MainPID --value %[2]s) &&
 	return nil
 }
 
+// Type=simple 可能在 exec 完成前就返回 active。只轮询状态和目标程序的 inode，
+// 不重复发送启动命令。真正的可用性还需通过新的 WebSocket 握手和 Ping 验证。
+func (target deployHost) waitForService() string {
+	return fmt.Sprintf(`i=0
+while [ "$i" -lt 50 ]; do
+  if %[1]s is-active --quiet %[2]s &&
+     pid=$(%[1]s show --property=MainPID --value %[2]s) &&
+     [ "$pid" -gt 0 ] && [ "/proc/$pid/exe" -ef buildstudio-agent ]; then
+    exit 0
+  fi
+  i=$((i+1))
+  sleep 0.1
+done
+exit 1
+`, target.systemctl(), target.service)
+}
+
 func (target deployHost) restart(conn *ssh.Client, old string) error {
 	if target.service != "" {
-		return target.runInDirectory(conn, fmt.Sprintf(`%[1]s restart %[2]s &&
-%[1]s is-active --quiet %[2]s &&
-pid=$(%[1]s show --property=MainPID --value %[2]s) &&
-[ "/proc/$pid/exe" -ef buildstudio-agent ]
-`, target.systemctl(), target.service))
+		return target.runInDirectory(conn, target.systemctl()+" restart "+target.service+" || exit 1\n"+target.waitForService())
 	}
 	// 历史版本的 nohup 安装没有 PID 文件。原地重启用当前程序，更新或回退用备份的 inode 核对进程，
 	// 不以进程名或端口批量停止，也不影响同一程序的构建辅助进程。
@@ -233,7 +246,7 @@ pid=$(%[1]s show --property=MainPID --value %[2]s) &&
 	return target.runInDirectory(conn, "old="+exe+"\n"+restartBackground)
 }
 
-const restartBackground = `pid=
+const stopBackground = `pid=
 for exe in /proc/[0-9]*/exe; do
   [ "$exe" -ef "$old" ] || continue
   proc=${exe%/exe}
@@ -254,8 +267,97 @@ if [ -n "$pid" ] && [ "/proc/$pid/exe" -ef "$old" ]; then
     i=$((i+1))
   done
 fi
-nohup ./buildstudio-agent --home "$PWD" </dev/null >>agent.log 2>&1 &
+`
+
+const restartBackground = stopBackground + `nohup ./buildstudio-agent --home "$PWD" </dev/null >>agent.log 2>&1 &
 pid=$!
 sleep 1
 [ "/proc/$pid/exe" -ef buildstudio-agent ]
 `
+
+// 工作区可能含单独挂载或 bind mount。检查实际路径并拒绝跨挂载点清理。
+const checkOverwriteDirectory = `[ "$(pwd -P)" = "$PWD" ] && [ ! -L "$PWD" ] &&
+awk -v dir="$PWD" '$5 == dir || index($5, dir "/") == 1 { exit 1 }' /proc/self/mountinfo || exit 1
+`
+
+// 手动移走安装目录后，systemd 可能仍缓存旧 unit，且 disable 无法解析失效的链接。
+// 只处理一键部署创建、仍精确指向原 unit 的悬空链接，不接管其他同名服务。
+func (target deployHost) clearOrphanedUnit(conn *ssh.Client) error {
+	unit := path.Base(target.dir) + ".service"
+	base, wanted := "/etc/systemd/system", "multi-user.target.wants"
+	if !target.root {
+		base, wanted = path.Join(path.Dir(target.dir), ".config/systemd/user"), "default.target.wants"
+	}
+	session, err := conn.NewSession()
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	script := fmt.Sprintf(`dir=%[1]s
+unit=%[2]s
+link=%[3]s/$unit
+wants=%[3]s/%[4]s/$unit
+[ ! -e "$dir" ] && [ ! -L "$dir" ] || exit 1
+[ -L "$link" ] || [ -L "$wants" ] || exit 0
+for file in "$link" "$wants"; do
+  [ ! -e "$file" ] || exit 1
+  [ ! -L "$file" ] || [ "$(readlink "$file")" = "$dir/$unit" ] || exit 1
+done
+fragment=$(%[5]s show --property=FragmentPath --value "$unit")
+case "$fragment" in ""|"$link"|"$dir/$unit") ;; *) exit 1 ;; esac
+state=$(%[5]s show --property=ActiveState --value "$unit")
+case "$state" in
+  inactive) ;;
+  failed) %[5]s reset-failed "$unit" || exit 1 ;;
+  *) exit 1 ;;
+esac
+for file in "$wants" "$link"; do
+  [ -L "$file" ] || continue
+  [ ! -e "$file" ] && [ "$(readlink "$file")" = "$dir/$unit" ] && unlink "$file" || exit 1
+done
+%[5]s daemon-reload && [ "$(%[5]s show --property=LoadState --value "$unit")" = not-found ]
+`, target.dir, unit, base, wanted, target.systemctl())
+	if err := session.Run(script); err != nil {
+		return fmt.Errorf("无法确认或清理 %s 残留的 systemd 链接，请核对原服务状态和归属：%w", unit, err)
+	}
+	return nil
+}
+
+func (target deployHost) stopForOverwrite(conn *ssh.Client) error {
+	script := checkOverwriteDirectory + `command -v flock >/dev/null && [ -f agent.lock ] && [ ! -L agent.lock ] || exit 1
+`
+	// Agent 在运行期间独占 agent.lock，停服后再次确认没有进程使用旧目录。
+	const stopped = "flock -n agent.lock true || exit 1\n"
+	if target.service == "" {
+		script += "old=./buildstudio-agent\n" + stopBackground + stopped
+	} else {
+		// enable 使用目录内的 unit 绝对路径。disable 同时移除自启和 unit 链接，
+		// 即使本次改为 nohup，也必须确认旧服务已从 systemd 卸载。
+		script += fmt.Sprintf(`%[1]s stop %[2]s || exit 1
+%[3]sif %[1]s is-failed --quiet %[2]s; then
+  %[1]s reset-failed %[2]s || exit 1
+fi
+%[1]s disable %[2]s &&
+%[1]s daemon-reload &&
+[ "$(%[1]s show --property=LoadState --value %[2]s)" = not-found ]
+`, target.systemctl(), target.service, stopped)
+	}
+	if err := target.runInDirectory(conn, script); err != nil {
+		return fmt.Errorf("无法安全停止并清除原服务，请检查安装目录的挂载点、agent.lock 和服务状态；未清空 %s：%w", target.dir, err)
+	}
+	return nil
+}
+
+// 只清理本次移走、带维护锁的旧安装。禁止清理当前安装、符号链接或其他路径。
+func (target deployHost) removePrevious(conn *ssh.Client, previous string) error {
+	suffix, ok := strings.CutPrefix(previous, target.dir+".previous-")
+	if !ok || !p.ValidID(suffix) {
+		return errors.New("旧安装路径无效")
+	}
+	target.dir = previous
+	return target.runInDirectory(conn, checkOverwriteDirectory+`
+[ -d .buildstudio-update ] && [ ! -L .buildstudio-update ] &&
+[ -f buildstudio-agent ] && [ -f agent.json ] &&
+[ "$PWD" = `+previous+` ] && cd .. &&
+rm -rf --one-file-system -- `+previous)
+}

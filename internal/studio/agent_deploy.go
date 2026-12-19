@@ -28,6 +28,7 @@ type AgentDeployRequest struct {
 	Revision             string           `json:"revision"`
 	ConfirmedFingerprint string           `json:"confirmedFingerprint"`
 	Autostart            bool             `json:"autostart"`
+	Overwrite            bool             `json:"overwrite,omitempty"`
 	ShellEnabled         *bool            `json:"shellEnabled,omitempty"`
 }
 
@@ -39,6 +40,7 @@ type AgentDeployResult struct {
 	Service     string `json:"service"`
 	UserService bool   `json:"userService"`
 	TestError   string `json:"testError"`
+	Warning     string `json:"warning,omitempty"`
 }
 
 // 新装、更新和重启共用任务槽，避免同时操作同一台机器或在维护时重启桌面端。
@@ -92,7 +94,7 @@ func (target deployHost) program(programs fs.FS) ([]byte, error) {
 	return program, nil
 }
 
-// DeployAgent 只做新装。SSH 首次信任、凭证修订号和主机范围沿用交互终端的检查。
+// DeployAgent 默认仅新装。覆盖部署同样需要确认 SSH 主机并使用新生成的节点身份。
 func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, cert AgentCertificate, programs fs.FS, report func(string)) (AgentDeployResult, error) {
 	var result AgentDeployResult
 	ctx, done, err := s.beginAgentDeployment(ctx)
@@ -119,15 +121,23 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 	if err != nil {
 		return result, err
 	}
+	port := deployPort(node.Address)
+	var replaced *AgentNode
 	for _, existing := range nodes {
-		if existing.ID == node.ID || strings.EqualFold(existing.Address, node.Address) {
-			return result, errors.New("此节点或地址已登记，请在已有节点中测试连接")
+		if existing.ID == node.ID {
+			return result, errors.New("此节点 ID 已登记，请重新生成配置")
 		}
-	}
-	endpoint, _ := url.Parse(node.Address)
-	port := endpoint.Port()
-	if port == "" {
-		port = "443"
+		existingHost, err := AgentCertificateHost(existing.Address)
+		if err != nil || existingHost != host || deployPort(existing.Address) != port {
+			continue
+		}
+		if !request.Overwrite {
+			return result, errors.New("此地址已登记，请在已有节点中测试连接，或选择覆盖已有服务")
+		}
+		if replaced != nil {
+			return result, errors.New("此地址已登记多个节点，无法确定要覆盖的节点")
+		}
+		replaced = &existing
 	}
 	report("验证 SSH 主机并登录")
 	client, fingerprint, err := s.agentDeploySSH(ctx, host, request.CredentialID, request.Revision, request.ConfirmedFingerprint)
@@ -140,8 +150,12 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 	if err != nil {
 		return result, err
 	}
-	if err := target.check(client, port); err != nil {
-		return result, err
+	if replaced != nil {
+		release, err := s.reserveOverwrite(*replaced)
+		if err != nil {
+			return result, err
+		}
+		defer release()
 	}
 	program, err := target.program(programs)
 	if err != nil {
@@ -177,22 +191,57 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 	if target.service != "" {
 		files = append(files, deployFile{target.service, []byte(target.unit()), 0600})
 	}
-	if err := target.install(client, files, report); err != nil {
-		return result, err
+	remote, err := sftp.NewClient(client)
+	if err != nil {
+		return result, fmt.Errorf("打开 SFTP 失败：%w", err)
+	}
+	defer remote.Close()
+	var previous *deployHost
+	if request.Overwrite {
+		report("核对原安装目录、节点身份和服务归属")
+		previous, err = target.previousInstallation(client, remote, port, replaced, nodes, node.ID)
+		if err != nil {
+			return result, err
+		}
+	}
+	if previous == nil {
+		if err := target.check(client, port); err != nil {
+			return result, err
+		}
+		if err := target.install(client, remote, files, report); err != nil {
+			return result, err
+		}
+	} else {
+		result.Warning, err = target.overwrite(ctx, client, remote, *previous, files, port, report)
+		if err != nil {
+			return result, err
+		}
 	}
 	// 断开 SSH 后再测试，确保 Agent 不依赖部署用的会话。
 	_ = client.Close()
 	report("登记节点并绑定 HTTPS 证书")
-	if _, err := s.saveAgent(node, true, request.CredentialID); err != nil {
+	if _, err := s.saveAgent(node, true, request.CredentialID, replaced); err != nil {
 		return result, fmt.Errorf("Agent 已在 %s 启动，但节点登记失败，请保留配置并手动添加：%w", target.dir, err)
 	}
-	result = AgentDeployResult{NodeID: node.ID, Arch: target.arch, Directory: target.dir, Service: target.service, UserService: target.service != "" && !target.root}
+	result.NodeID, result.Arch, result.Directory = node.ID, target.arch, target.dir
+	result.Service, result.UserService = target.service, target.service != "" && !target.root
 	report("等待 Agent 上线并测试连接")
 	// 已启动的服务可能还在初始化。保留登记结果，避免网络故障时重复部署。
 	if err := s.waitAgent(ctx, node.ID); err != nil {
 		result.TestError = err.Error()
 	}
 	return result, nil
+}
+
+func deployPort(address string) string {
+	endpoint, _ := url.Parse(address) // 调用前已规范化地址。
+	if port := endpoint.Port(); port != "" {
+		return port
+	}
+	if endpoint.Scheme == "http" {
+		return "80"
+	}
+	return "443"
 }
 
 func (s *Studio) waitAgent(ctx context.Context, id string) error {
@@ -250,24 +299,23 @@ func (d deployFile) upload(client *sftp.Client, dst string) error {
 	return err
 }
 
-func (target deployHost) install(conn *ssh.Client, files []deployFile, report func(string)) error {
-	client, err := sftp.NewClient(conn)
-	if err != nil {
-		return fmt.Errorf("打开 SFTP 失败：%w", err)
+func (target deployHost) install(conn *ssh.Client, client *sftp.Client, files []deployFile, report func(string)) error {
+	if err := target.upload(conn, client, files, report); err != nil {
+		return err
 	}
-	defer client.Close()
+	report("启动 Agent")
+	return target.start(conn)
+}
+
+func (target deployHost) upload(conn *ssh.Client, client *sftp.Client, files []deployFile, report func(string)) error {
 	if err := client.Mkdir(target.dir); err != nil {
 		return fmt.Errorf("无法新建 %s，请检查权限或已有安装：%w", target.dir, err)
 	}
-	starting := false
+	verified := false
 	uploaded := 0
 	defer func() {
-		// 只清理本次成功创建的文件。启动命令已经发出时保留现场。
-		if !starting {
-			for _, file := range files[:uploaded] {
-				_ = client.Remove(path.Join(target.dir, file.name))
-			}
-			_ = client.RemoveDirectory(target.dir)
+		if !verified {
+			target.removeUpload(client, files[:uploaded])
 		}
 	}()
 	if err := client.Chmod(target.dir, 0700); err != nil {
@@ -292,9 +340,16 @@ func (target deployHost) install(conn *ssh.Client, files []deployFile, report fu
 			return err
 		}
 	}
-	report("启动 Agent")
-	starting = true
-	return target.start(conn)
+	verified = true
+	return nil
+}
+
+// 只清理本次成功上传的文件。
+func (target deployHost) removeUpload(client *sftp.Client, files []deployFile) {
+	for _, file := range files {
+		_ = client.Remove(path.Join(target.dir, file.name))
+	}
+	_ = client.RemoveDirectory(target.dir)
 }
 
 func verifyDeployFiles(conn *ssh.Client, dir, hashes string) error {

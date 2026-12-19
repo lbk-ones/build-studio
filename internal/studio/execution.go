@@ -93,6 +93,9 @@ func (s *Studio) Start(ctx context.Context, request RunRequest) (Execution, erro
 	if s.closed || s.restarting {
 		return Execution{}, fmt.Errorf("执行引擎正在退出")
 	}
+	if run.AgentID != "" && s.agents.isUpdating(run.AgentID) {
+		return Execution{}, fmt.Errorf("执行节点正在维护，请稍后重试")
+	}
 	// 初始记录与计划快照提交成功后才开始调度，后台更新和后续重跑都依赖该记录。
 	if err := s.insertExecution(&run, plan); err != nil {
 		return Execution{}, err

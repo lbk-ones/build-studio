@@ -26,6 +26,8 @@ const credentialID = ref('')
 const ssh = computed(() => credentials.value.find(item => item.id === credentialID.value))
 const autostart = ref(true)
 const shellEnabled = ref(true)
+const overwrite = ref(false)
+const reviewingOverwrite = ref(false)
 const fingerprint = ref('')
 const progress = ref('')
 const deployment = ref<AgentDeployResult>()
@@ -33,7 +35,8 @@ const json = computed(() => setup.value
   ? agentConfigJSON(setup.value.template, setup.value.address, ssh.value ? undefined : directory.value, shellEnabled.value)
   : '')
 const ready = computed(() => !!name.value.trim() && !!max.value && (ssh.value ? !!target.value.trim() : !!json.value))
-const remoteDirectory = computed(() => '~/buildstudio-agent-' + (agentPort(target.value) || '443'))
+const port = computed(() => agentPort(target.value) || '443')
+const remoteDirectory = computed(() => '~/buildstudio-agent-' + port.value)
 
 let unsubscribe: (() => void) | undefined
 onMounted(async () => {
@@ -45,7 +48,13 @@ onMounted(async () => {
   } catch (error) { problem.value = errorText(error) }
 })
 onUnmounted(() => unsubscribe?.())
-watch([target, credentialID, autostart, shellEnabled], () => { fingerprint.value = ''; problem.value = '' })
+// 覆盖确认只对选定的主机、账户和端口有效。
+watch([target, credentialID], () => { overwrite.value = false })
+watch([target, credentialID, autostart, shellEnabled, overwrite, name, tags, max], () => {
+  reviewingOverwrite.value = false
+  fingerprint.value = ''
+  problem.value = ''
+})
 watch(ssh, (item, previous) => {
   if (!item) return
   // SSH 端口只用于上传，不是 Agent 的监听端口。
@@ -81,12 +90,21 @@ async function copy(value: string, config = false) {
   } catch (error) { problem.value = errorText(error) }
 }
 
-async function add(confirmed = '') {
+async function add(step: 'start' | 'overwrite' | 'fingerprint' = 'start') {
   if (!ready.value || busy.value || addedID.value) return
+  if (step === 'overwrite' && !reviewingOverwrite.value || step === 'fingerprint' && !fingerprint.value) return
   if (ssh.value && !setup.value) await generate()
   const current = setup.value
   if (!current || !ready.value || busy.value || addedID.value) return
   const credential = ssh.value
+  // 核对 SSH 指纹后继续当前已确认的请求。
+  if (credential && overwrite.value && step === 'start') {
+    problem.value = ''
+    reviewingOverwrite.value = true
+    return
+  }
+  const confirmed = step === 'fingerprint' ? fingerprint.value : ''
+  reviewingOverwrite.value = false
   busy.value = credential ? 'deploy' : 'add'
   problem.value = ''
   progress.value = ''
@@ -103,7 +121,7 @@ async function add(confirmed = '') {
     }
     const result = await api.DeployAgent({
       node, credentialId: credential.id, revision: credential.revision,
-      confirmedFingerprint: confirmed, autostart: autostart.value, shellEnabled: shellEnabled.value,
+      confirmedFingerprint: confirmed, autostart: autostart.value, shellEnabled: shellEnabled.value, overwrite: overwrite.value,
     })
     if (result.fingerprint) {
       fingerprint.value = result.fingerprint
@@ -159,7 +177,7 @@ async function retryTest() {
             <small>证书指纹 <code>{{ setup.cert.fingerprint }}</code></small>
           </div>
         </template>
-        <p v-else>Agent 默认端口为 18765。{{ ssh ? '也可直接点击「一键部署并测试」，选择证书保存目录后自动继续。' : '选择本机保存目录后，会生成证书和私钥，并创建节点配置。' }}</p>
+        <p v-else>Agent 默认端口为 18765。{{ ssh ? '也可直接点击部署按钮，选择证书保存目录后继续。' : '选择本机保存目录后，会生成证书和私钥，并创建节点配置。' }}</p>
       </section>
 
       <section class="config">
@@ -170,6 +188,10 @@ async function retryTest() {
           <div class="deploy-options">
             <el-checkbox v-model="autostart" :disabled="!!busy || !!addedID">开机自启（systemd）</el-checkbox>
             <el-checkbox v-model="shellEnabled" :disabled="!!busy || !!addedID">开启 Agent Shell</el-checkbox>
+            <el-checkbox v-model="overwrite" :disabled="!!busy || !!addedID">覆盖已有服务</el-checkbox>
+          </div>
+          <div v-if="overwrite && !addedID" class="overwrite-warning" role="alert">
+            将停止旧 Agent，移除其 systemd 服务和自启链接，清空 <code>{{ remoteDirectory }}</code> 下的配置、证书、日志及全部工作数据。
           </div>
           <p v-if="autostart">普通账户使用用户服务并启用 linger，root 使用系统服务。</p>
           <p v-else>使用 nohup 后台启动，服务器重启后需手动启动。</p>
@@ -194,7 +216,7 @@ async function retryTest() {
           <div v-else class="placeholder">{{ setup ? '填写证书目录后预览配置' : '生成证书后将在这里显示配置' }}</div>
         </div>
         <p v-if="copied && json && copied !== json" class="warning" role="status">配置已更改，请重新复制。</p>
-        <p v-if="ssh">通过 SFTP 上传程序、证书、私钥和配置。以 SSH 账户启动并启用节点，自动测试 HTTPS 连接。已有目录不会覆盖。</p>
+        <p v-if="ssh">通过 SFTP 上传程序、证书、私钥和配置。以 SSH 账户启动并启用节点，自动测试 HTTPS 连接。<template v-if="!overwrite">已有目录不会覆盖。</template></p>
         <p v-else>将 <code>server.crt</code> 和 <code>server.key</code> 安全传到上述目录，将配置保存为 Agent 数据目录下的 <code>agent.json</code>，然后启动 Agent。请妥善保管私钥和口令。</p>
         <details>
           <summary>配置参数说明</summary>
@@ -220,6 +242,11 @@ async function retryTest() {
     </div>
     <template #footer>
       <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
+      <div v-if="reviewingOverwrite && ssh && setup" class="overwrite-warning" role="alert">
+        <strong>确认覆盖 {{ setup.address }} 的已有服务？此操作无法撤销。</strong>
+        <div>将以 <code>{{ ssh.username }}@{{ ssh.host }}</code> 停止旧 Agent 并移除其 systemd 服务，清空 <code>{{ remoteDirectory }}</code> 的全部内容，再按当前表单部署。请先备份。</div>
+        <div>该地址已有的本机接入信息将被替换。指定旧节点的流水线需重新选择节点。</div>
+      </div>
       <div v-if="fingerprint && ssh" class="info-line" role="alert">
         <div>请通过服务器控制台或管理员核对 {{ ssh.host }} 的 SSH 主机指纹。确认仅对本次部署有效。<br /><code>{{ fingerprint }}</code></div>
       </div>
@@ -227,21 +254,26 @@ async function retryTest() {
         <div>Linux {{ deployment.arch }} · {{ deployment.directory }}
           <span v-if="deployment.service"> · {{ deployment.userService ? '用户服务' : '系统服务' }} {{ deployment.service }}</span>
         </div>
+        <div v-if="deployment.warning" class="warning" role="alert">{{ deployment.warning }}</div>
         <div v-if="deployment.testError" class="inline-error">节点已登记，连接测试未通过。{{ deployment.testError }} 请检查服务状态与 Agent 端口是否可达。</div>
       </div>
       <div class="row-actions dialog-footer-actions">
         <span v-if="busy === 'deploy'" class="stage" role="status">{{ progress || '正在连接 SSH…' }}</span>
         <span v-else-if="addedID && !deployment?.testError" class="bound" role="status"><Check :size="16" />{{ deployment ? '部署完成，连接测试通过' : '节点已添加，请在关闭前保存配置。' }}</span>
-        <template v-if="fingerprint">
+        <template v-if="reviewingOverwrite">
+          <el-button type="danger" @click="add('overwrite')">确认清空并部署</el-button>
+          <el-button @click="reviewingOverwrite = false">返回修改</el-button>
+        </template>
+        <template v-else-if="fingerprint">
           <el-button @click="fingerprint = ''">取消部署</el-button>
-          <el-button type="primary" @click="add(fingerprint)">指纹一致，继续部署</el-button>
+          <el-button :type="overwrite ? 'danger' : 'primary'" @click="add('fingerprint')">{{ overwrite ? '指纹一致，继续覆盖部署' : '指纹一致，继续部署' }}</el-button>
         </template>
         <template v-else>
           <el-button :disabled="!!busy" @click="emit('close', '')">{{ addedID ? '关闭' : '取消' }}</el-button>
           <el-button v-if="deployment?.testError" :loading="busy === 'test'" @click="retryTest">重新测试</el-button>
           <el-button v-if="addedID" type="primary" :disabled="!!busy" @click="emit('close', addedID)">查看节点</el-button>
-          <el-button v-else type="primary" :disabled="!ready || !!busy" :loading="busy === 'add' || busy === 'deploy'" @click="add()">
-            <UploadCloud v-if="ssh && !busy" :size="15" />{{ ssh ? '一键部署并测试' : '添加节点' }}
+          <el-button v-else :type="ssh && overwrite ? 'danger' : 'primary'" :disabled="!ready || !!busy" :loading="busy === 'add' || busy === 'deploy'" @click="add()">
+            <UploadCloud v-if="ssh && !busy" :size="15" />{{ !ssh ? '添加节点' : overwrite ? '核对覆盖部署' : '一键部署并测试' }}
           </el-button>
         </template>
       </div>
@@ -271,6 +303,7 @@ pre { overflow: auto; padding: 12px; white-space: pre-wrap; overflow-wrap: anywh
 .placeholder { display: grid; place-items: center; }
 .registration { padding-top: 15px; border-top: 1px solid var(--line); }
 .warning { color: #a16a21; }
+.overwrite-warning { margin: 6px 0 10px; padding: 9px 12px; text-align: left; color: #a8223b; background: #fcecef; border-radius: 8px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 summary { cursor: pointer; color: var(--accent-dark); font-size: 12px; }
 details[open] summary { margin-bottom: 10px; }
 details :deep(.agent-controllers-hint) { margin-top: 10px; }

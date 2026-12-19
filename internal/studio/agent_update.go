@@ -9,7 +9,6 @@ import (
 	"io"
 	"io/fs"
 	"net"
-	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -40,6 +39,20 @@ func (g *agentConnections) isUpdating(id string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return id != "" && g.updating == id
+}
+
+// 调用方持有部署任务槽。维护期间不再向此节点派发命令或打开新终端。
+func (s *Studio) reserveMaintenance(id string) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g := s.agents
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if session := g.sessions[id]; session != nil && (len(session.terminals) > 0 || session.shell != nil && session.shell.update.State == p.Running && time.Now().Before(session.shell.expires)) {
+		return nil, errors.New("请先关闭该节点的原生会话并等待 Shell 命令结束")
+	}
+	g.updating = id
+	return func() { g.mu.Lock(); g.updating = ""; g.mu.Unlock() }, nil
 }
 
 func (s *Studio) updateNode(id string) (AgentNode, error) {
@@ -78,15 +91,21 @@ func (s *Studio) checkAgentIdle(node AgentNode, expected, bundled string) error 
 			return errors.New("无法确认此节点可安全批量更新，已跳过")
 		}
 	}
-	count, err := s.db.Model("agent_remote_task t").InnerJoin("execution e", "e.id=t.task_id").Where("t.agent_id", node.ID).
+	return s.checkAgentWork(current)
+}
+
+func (s *Studio) checkAgentWork(current AgentNode) error {
+	// 本机正在准备上传的构建可能还没有 agent_remote_task 记录。
+	count, err := s.db.Model("execution e").LeftJoin("agent_remote_task t", "e.id=t.task_id").
+		Where("COALESCE(t.agent_id, json_extract(e.record, '$.agentId')) = ?", current.ID).
 		WhereIn("e.status", []string{Queued, Preparing, Running, Cancelling}).Count()
 	if err != nil {
 		return err
 	}
-	if count > 0 || current.Health.RunningTasks > 0 && s.agents.online(node.ID) {
+	if count > 0 || current.Health.RunningTasks > 0 && s.agents.online(current.ID) {
 		return errors.New("节点有未结束的构建任务，请稍后再试")
 	}
-	count, err = s.db.Model("agent_command").Where("agent_id", node.ID).
+	count, err = s.db.Model("agent_command").Where("agent_id", current.ID).
 		WhereIn("kind", []string{p.ToolInstall, p.ToolUpdate, p.ToolRemove}).
 		WhereIn("status", []string{"PENDING", "SENT", "ACKNOWLEDGED"}).Count()
 	if err != nil {
@@ -129,17 +148,7 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 	if err != nil {
 		return result, err
 	}
-	endpoint, err := url.Parse(node.Address)
-	if err != nil {
-		return result, err
-	}
-	port := endpoint.Port()
-	if port == "" {
-		port = "443"
-		if endpoint.Scheme == "http" {
-			port = "80"
-		}
-	}
+	port := deployPort(node.Address)
 	var bundled string
 	if req.ExpectedVersion != "" {
 		bundled = bundledAgentVersion(programs)
@@ -208,15 +217,11 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 		}
 	}
 
-	g := s.agents
-	g.mu.Lock()
-	if session := g.sessions[node.ID]; session != nil && (len(session.terminals) > 0 || session.shell != nil && session.shell.update.State == p.Running && time.Now().Before(session.shell.expires)) {
-		g.mu.Unlock()
-		return result, errors.New("请先关闭该节点的原生会话并等待 Shell 命令结束")
+	release, err := s.reserveMaintenance(node.ID)
+	if err != nil {
+		return result, err
 	}
-	g.updating = node.ID
-	g.mu.Unlock()
-	defer func() { g.mu.Lock(); g.updating = ""; g.mu.Unlock() }()
+	defer release()
 	if err := s.checkAgentIdle(node, req.ExpectedVersion, bundled); err != nil {
 		return result, err
 	}
@@ -335,30 +340,42 @@ func (target deployHost) checkInstalledVersion(conn *ssh.Client, expected string
 	return nil
 }
 
-// 配置只用于核对身份和重启前检查，不将内容返回给界面或写回服务器。
-func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client, id string, restartOnly bool) error {
+// 只读取真实安装目录内的常规文件，不跟随指向其他位置的链接。
+func (target deployHost) readInstallation(files *sftp.Client) ([]byte, error) {
 	info, err := files.Lstat(target.dir)
 	if err != nil || !info.IsDir() {
-		return fmt.Errorf("未找到一键部署目录 %s，请检查 SSH 账户和 Agent 端口", target.dir)
+		return nil, fmt.Errorf("未找到一键部署目录 %s，请检查 SSH 账户和 Agent 端口", target.dir)
 	}
 	for _, name := range []string{"buildstudio-agent", "agent.json"} {
 		info, err := files.Lstat(path.Join(target.dir, name))
 		if err != nil || !info.Mode().IsRegular() {
-			return fmt.Errorf("安装目录缺少常规文件 %s，已停止操作", name)
+			return nil, fmt.Errorf("安装目录缺少常规文件 %s，已停止操作", name)
 		}
 	}
 	config, err := files.Open(path.Join(target.dir, "agent.json"))
 	if err != nil {
-		return errors.New("无法读取远端 agent.json")
+		return nil, errors.New("无法读取远端 agent.json")
 	}
 	defer config.Close()
 	const limit = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(config, limit+1))
+	if err != nil || len(data) > limit {
+		clear(data)
+		return nil, errors.New("无法读取远端 agent.json 或文件过大")
+	}
+	return data, nil
+}
+
+func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client, id string, restartOnly bool) error {
+	data, err := target.readInstallation(files)
+	if err != nil {
+		return err
+	}
 	defer clear(data)
 	var identity struct {
 		AgentID string `json:"agentId"`
 	}
-	if err != nil || len(data) > limit || json.Unmarshal(data, &identity) != nil || identity.AgentID != id {
+	if json.Unmarshal(data, &identity) != nil || identity.AgentID != id {
 		return errors.New("远端 agent.json 无效或节点 ID 不匹配，已停止操作")
 	}
 	if restartOnly {
@@ -376,6 +393,10 @@ func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client
 			return errors.New("请将 agent.json 中的 shell.directory 设为绝对路径，未重启 Agent")
 		}
 	}
+	return target.checkLaunchMethod(conn, files)
+}
+
+func (target *deployHost) checkLaunchMethod(conn *ssh.Client, files *sftp.Client) error {
 	unit, err := files.Lstat(path.Join(target.dir, target.service))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):

@@ -12,7 +12,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +26,58 @@ import (
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
+
+func deployTestShell(t *testing.T) string {
+	t.Helper()
+	if sh, err := exec.LookPath("sh"); err == nil {
+		return sh
+	}
+	if runtime.GOOS == "windows" {
+		sh := filepath.Join(os.Getenv("ProgramFiles"), "Git", "bin", "sh.exe")
+		if _, err := os.Stat(sh); err == nil {
+			return sh
+		}
+	}
+	t.Skip("需要 POSIX sh")
+	return ""
+}
+
+func TestDeployWaitForService(t *testing.T) {
+	sh := deployTestShell(t)
+	target := deployHost{service: "buildstudio-agent-18765.service"}
+	// 模拟 systemd 已报告 active，但前两次读到空 PID 或仍指向旧程序。
+	root := t.TempDir()
+	for _, name := range []string{"1", "2"} {
+		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name, "buildstudio-agent"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const stub = `checks=0
+sleep() { checks=$((checks+1)); }
+systemctl() {
+  case "$*" in
+    *is-active*) return 0 ;;
+    *MainPID*) echo "$checks" ;;
+    *) exit 2 ;;
+  esac
+}
+`
+	for _, match := range []bool{true, false} {
+		pid := "../$pid/buildstudio-agent"
+		if !match {
+			pid = "../1/buildstudio-agent"
+		}
+		script := strings.ReplaceAll(target.waitForService(), "/proc/$pid/exe", pid)
+		cmd := exec.CommandContext(t.Context(), sh, "-c", stub+script)
+		cmd.Dir = filepath.Join(root, "2")
+		if out, err := cmd.CombinedOutput(); (err == nil) != match {
+			t.Fatalf("match=%t: %v %s", match, err, out)
+		}
+	}
+}
 
 func TestDeployHost(t *testing.T) {
 	for _, input := range []string{
@@ -58,11 +112,12 @@ func TestDeployHost(t *testing.T) {
 
 // 在内存 SFTP 服务器上检查上传的文件。模拟 Linux 命令，使用收到的配置、证书和私钥启动真实 Agent。
 func TestAgentSSHDeployment(t *testing.T) {
-	t.Run("default", func(t *testing.T) { testAgentSSHDeployment(t, nil) })
-	t.Run("shell disabled", func(t *testing.T) { testAgentSSHDeployment(t, new(false)) })
+	t.Run("default", func(t *testing.T) { testAgentSSHDeployment(t, nil, true) })
+	t.Run("systemd to nohup", func(t *testing.T) { testAgentSSHDeployment(t, nil, false) })
+	t.Run("shell disabled", func(t *testing.T) { testAgentSSHDeployment(t, new(false), true) })
 }
 
-func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
+func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart bool) {
 	wantShell := shellEnabled == nil || *shellEnabled
 	s, err := Open(t.TempDir(), nil)
 	if err != nil {
@@ -89,8 +144,8 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 	if err := files.FileCmd.Filecmd(sftp.NewRequest("Mkdir", "/tester")); err != nil {
 		t.Fatal(err)
 	}
-	read := func(name string) ([]byte, error) {
-		r := sftp.NewRequest("Get", remote+"/"+name)
+	readAt := func(dir, name string) ([]byte, error) {
+		r := sftp.NewRequest("Get", dir+"/"+name)
 		r.Flags = 1 // SSH_FXF_READ
 		file, err := files.FileGet.Fileread(r)
 		if err != nil {
@@ -98,16 +153,24 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 		}
 		return io.ReadAll(io.NewSectionReader(file, 0, 1<<20))
 	}
+	read := func(name string) ([]byte, error) { return readAt(remote, name) }
+	stat := func(name string) error {
+		_, err := files.FileList.Filelist(sftp.NewRequest("Stat", name))
+		return err
+	}
 	program := bytes.Repeat([]byte("test-agent"), 20000)
 	programs := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64": &fstest.MapFile{Data: program}}
-	root := t.TempDir()
+	root, replacementRoot := t.TempDir(), t.TempDir()
+	replacementPassword := s.GenerateAgentPassword()
 	var commands, starts, linger, restarts atomic.Int32
+	var stops, cleanups, stagedChecks atomic.Int32
+	var running, denyOwnership, denyRemoval atomic.Bool
 	var failChecksum, denyLinger, failRestart atomic.Bool
 	updated := bytes.Repeat([]byte("new-agent"), 13000)
 	done := make(chan error, 1)
 	firstCtx, stopFirst := context.WithCancel(ctx)
 	defer stopFirst()
-	startAgent := func(parent context.Context, socket net.Listener, initial bool) error {
+	startAgent := func(parent context.Context, socket net.Listener, dir string, initial bool) error {
 		var cfg agentruntime.Config
 		data, err := read("agent.json")
 		if err != nil || json.Unmarshal(data, &cfg) != nil || cfg.Listen != "0.0.0.0:"+port ||
@@ -117,12 +180,23 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 		if initial && (cfg.Shell.Enabled != wantShell || cfg.Shell.AllowlistEnabled) {
 			return fmt.Errorf("deployed shell enabled=%t allowlist=%t, want %t and false", cfg.Shell.Enabled, cfg.Shell.AllowlistEnabled, wantShell)
 		}
-		cfg.TLSCertFile = filepath.Join(root, cfg.TLSCertFile)
-		cfg.TLSKeyFile = filepath.Join(root, cfg.TLSKeyFile)
-		agent, err := agentruntime.Open(root, "deploy-test", cfg)
+		// 从切换后的正式目录读取证书，预上传和校验失败不能覆盖运行中实例的证书。
+		for _, name := range []string{cfg.TLSCertFile, cfg.TLSKeyFile} {
+			b, err := read(name)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
+				return err
+			}
+		}
+		cfg.TLSCertFile = filepath.Join(dir, cfg.TLSCertFile)
+		cfg.TLSKeyFile = filepath.Join(dir, cfg.TLSKeyFile)
+		agent, err := agentruntime.Open(dir, "deploy-test", cfg)
 		if err != nil {
 			return err
 		}
+		running.Store(true)
 		go func() {
 			err := agent.Serve(parent, socket)
 			agent.Close()
@@ -130,10 +204,28 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 		}()
 		return nil
 	}
+	stopAgent := func() error {
+		if !running.Swap(false) {
+			return errors.New("no running agent")
+		}
+		stopFirst()
+		return <-done
+	}
+	startOnSamePort := func(dir string) error {
+		socket, err := net.Listen("tcp", listener.Addr().String())
+		if err != nil {
+			return err
+		}
+		if err := startAgent(ctx, socket, dir, false); err != nil {
+			socket.Close()
+			return err
+		}
+		return nil
+	}
 	var reloadConfig atomic.Bool
 	run := func(cmd string, channel ssh.Channel) error {
 		commands.Add(1)
-		if strings.Contains(cmd, node.Password) || strings.Contains(cmd, "PRIVATE KEY") {
+		if strings.Contains(cmd, node.Password) || strings.Contains(cmd, replacementPassword) || strings.Contains(cmd, "PRIVATE KEY") {
 			t.Error("secret in SSH command")
 			return errors.New("secret")
 		}
@@ -144,6 +236,45 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 		case cmd == "cd "+remote+" && ./buildstudio-agent --version":
 			_, err := io.WriteString(channel, "1.2.0\n")
 			return err
+		case strings.Contains(cmd, "rm -rf"):
+			_, target, ok := strings.Cut(cmd, "rm -rf --one-file-system -- ")
+			target = strings.TrimSpace(target)
+			suffix, previous := strings.CutPrefix(target, remote+".previous-")
+			if !ok || !previous || !p.ValidID(suffix) {
+				t.Error("cleanup targeted an unexpected directory")
+				return errors.New("wrong cleanup path")
+			}
+			if err := stat(target + "/old-data"); err != nil {
+				t.Error("cleanup did not target the previous installation")
+				return errors.New("wrong installation")
+			}
+			cleanups.Add(1)
+			return nil
+		case strings.Contains(cmd, "systemctl --user --no-ask-password stop "+unit):
+			for _, action := range []string{"reset-failed " + unit, "disable " + unit, "daemon-reload", "show --property=LoadState --value " + unit} {
+				if !strings.Contains(cmd, "systemctl --user --no-ask-password "+action) {
+					t.Errorf("missing systemd cleanup action %s", action)
+					return errors.New("incomplete systemd cleanup")
+				}
+			}
+			if denyRemoval.Load() {
+				return errors.New("service cleanup denied")
+			}
+			stops.Add(1)
+			return stopAgent()
+		case strings.Contains(cmd, "command -v sha256sum") && strings.Contains(cmd, "command -v nohup"):
+			return nil
+		case strings.Contains(cmd, "nohup ./buildstudio-agent") && strings.Contains(cmd, " >agent.log"):
+			if replaceAutostart || stops.Load() != 1 || stat(remote+"/"+unit) == nil {
+				return errors.New("old systemd service still present")
+			}
+			starts.Add(1)
+			return startOnSamePort(replacementRoot)
+		case strings.Contains(cmd, "show --property=FragmentPath --value "+unit):
+			if denyOwnership.Load() {
+				return errors.New("unrelated service")
+			}
+			return nil
 		case strings.Contains(cmd, "LoadState") && !strings.Contains(cmd, "enable-linger"):
 			return nil
 		case strings.Contains(cmd, "enable-linger"):
@@ -151,8 +282,6 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 			if denyLinger.Load() {
 				return errors.New("permission denied")
 			}
-			return nil
-		case strings.Contains(cmd, "show --property=FragmentPath --value "+unit):
 			return nil
 		case strings.Contains(cmd, "[ -f agent.log ]") && strings.Contains(cmd, "command -v nohup"):
 			return nil
@@ -179,31 +308,28 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 			}
 			if reloadConfig.Swap(false) {
 				// 模拟 systemd 停止旧实例并在原地址用修改后的配置启动真实 Agent。
-				stopFirst()
-				if err := <-done; err != nil {
-					done <- err
+				if err := stopAgent(); err != nil {
 					return err
 				}
-				socket, err := net.Listen("tcp", listener.Addr().String())
-				if err == nil {
-					err = startAgent(ctx, socket, false)
-				}
-				if err != nil {
-					if socket != nil {
-						socket.Close()
-					}
-					done <- err
-					return err
-				}
+				return startOnSamePort(root)
 			}
 			return nil
 		case strings.Contains(cmd, "sha256sum --check"):
+			dir := remote
+			if strings.Contains(cmd, "cd "+remote+".install && sha256sum --check") {
+				dir += ".install"
+				stagedChecks.Add(1)
+			}
 			manifest, err := io.ReadAll(channel)
 			if err != nil || failChecksum.Load() {
 				return errors.New("checksum failed")
 			}
-			for _, name := range []string{"server.key", "server.crt", "agent.json", "buildstudio-agent", unit} {
-				b, err := read(name)
+			names := []string{"server.key", "server.crt", "agent.json", "buildstudio-agent"}
+			if dir == remote || replaceAutostart {
+				names = append(names, unit)
+			}
+			for _, name := range names {
+				b, err := readAt(dir, name)
 				if err != nil || !bytes.Contains(manifest, fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(b), name)) {
 					t.Errorf("missing or invalid %s: %v", name, err)
 					return errors.New("invalid upload")
@@ -211,17 +337,14 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 				if name == "buildstudio-agent" && !bytes.Equal(b, program) {
 					return errors.New("wrong program")
 				}
-				if name == "server.key" || name == "server.crt" {
-					if err := os.WriteFile(filepath.Join(root, name), b, 0600); err != nil {
-						return err
-					}
-				}
 			}
 			return nil
 		case strings.Contains(cmd, "systemctl --user") && strings.Contains(cmd, "enable "+remote+"/"+unit) &&
 			strings.Contains(cmd, "start "+unit) && strings.Contains(cmd, "is-enabled --quiet "+unit) && strings.Contains(cmd, "is-active --quiet "+unit):
-			starts.Add(1)
-			return startAgent(firstCtx, listener, true)
+			if starts.Add(1) == 1 {
+				return startAgent(firstCtx, listener, root, true)
+			}
+			return startOnSamePort(replacementRoot)
 		}
 		return errors.New("unexpected SSH command")
 	}
@@ -285,8 +408,10 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 	}
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Fatal(err)
+		if running.Load() {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
 		}
 	}()
 	checkShell := func(t *testing.T, enabled bool) {
@@ -301,10 +426,102 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool) {
 		}
 	}
 	checkShell(t, wantShell)
-	// 另用显式关闭 Shell 的节点验证更新不依赖 Shell，并在重启后加载开启配置。
 	if wantShell {
+		t.Run("overwrite", func(t *testing.T) {
+			if err := files.FileCmd.Filecmd(sftp.NewRequest("Mkdir", remote+"/old-data")); err != nil {
+				t.Fatal(err)
+			}
+			before := map[string][]byte{}
+			for _, name := range []string{"agent.json", "server.crt", "server.key", "buildstudio-agent", unit} {
+				data, err := read(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[name] = data
+			}
+			assertOriginal := func() {
+				t.Helper()
+				if starts.Load() != 1 || stops.Load() != 0 || cleanups.Load() != 0 || stat(remote+"/old-data") != nil {
+					t.Fatal("failed replacement interrupted the existing installation")
+				}
+				if err := s.TestAgent(ctx, node.ID); err != nil {
+					t.Fatal("original Agent is no longer reachable", err)
+				}
+				for name, original := range before {
+					if got, err := read(name); err != nil || !bytes.Equal(original, got) {
+						t.Fatalf("failed replacement changed %s: %v", name, err)
+					}
+				}
+				if err := stat(remote + ".install"); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("staging directory left after failed deployment: %v", err)
+				}
+			}
+
+			cert, err = GenerateAgentCertificate("127.0.0.1", t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Node.ID, req.Node.Password, req.Node.TLSCertificate = p.ID(), replacementPassword, &cert.PEM
+			if _, err := deploy(); err == nil {
+				t.Fatal("same address accepted without overwrite")
+			}
+			assertOriginal()
+			req.Overwrite, req.Autostart = true, replaceAutostart
+			denyOwnership.Store(true)
+			if _, err := deploy(); err == nil {
+				t.Fatal("unverified service ownership accepted")
+			}
+			denyOwnership.Store(false)
+			assertOriginal()
+			checked := stagedChecks.Load()
+			failChecksum.Store(true)
+			if _, err := deploy(); err == nil || !strings.Contains(err.Error(), "SHA-256") || stagedChecks.Load() != checked+1 {
+				t.Fatalf("staged checksum failure did not block replacement: %v", err)
+			}
+			failChecksum.Store(false)
+			assertOriginal()
+
+			denyRemoval.Store(true)
+			if _, err := deploy(); err == nil || !strings.Contains(err.Error(), "未清空") {
+				t.Fatalf("systemd cleanup failure did not block replacement: %v", err)
+			}
+			denyRemoval.Store(false)
+			assertOriginal()
+
+			result, err := deploy()
+			if err != nil || result.NodeID != req.Node.ID || result.TestError != "" || result.Warning != "" || result.Directory != remote ||
+				(result.Service == unit) != replaceAutostart || result.UserService != replaceAutostart {
+				t.Fatalf("replacement result: %+v, %v", result, err)
+			}
+			if stops.Load() != 1 || starts.Load() != 2 || cleanups.Load() != 1 || stagedChecks.Load() != checked+3 {
+				t.Fatalf("unexpected replacement sequence: stops=%d starts=%d cleanups=%d staging=%d", stops.Load(), starts.Load(), cleanups.Load(), stagedChecks.Load())
+			}
+			if err := stat(remote + "/old-data"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("old data carried over into the new installation: %v", err)
+			}
+			var cfg agentruntime.Config
+			raw, err := read("agent.json")
+			if err != nil || json.Unmarshal(raw, &cfg) != nil || cfg.AgentID != req.Node.ID || cfg.Password != replacementPassword || !cfg.Shell.Enabled || cfg.Shell.AllowlistEnabled {
+				t.Fatal("replacement did not use the new identity and shell settings")
+			}
+			if pem, err := read("server.crt"); err != nil || string(pem) != cert.PEM || bytes.Equal(pem, before["server.crt"]) {
+				t.Fatal("replacement did not install a new certificate")
+			}
+			nodes, err := s.Agents()
+			if err != nil || len(nodes) != 1 || nodes[0].ID != req.Node.ID || nodes[0].Address != node.Address ||
+				nodes[0].SSHCredentialID != credential.ID || nodes[0].TLSCertificate == nil || nodes[0].TLSCertificate.PEM != cert.PEM {
+				t.Fatal("replacement did not replace the local registration and trust binding", err)
+			}
+			if count, err := s.db.Model("agent_connection").Where("agent_id", node.ID).Count(); err != nil || count != 0 {
+				t.Fatal("old connection credentials were retained", err)
+			}
+			if err := s.TestAgent(ctx, req.Node.ID); err != nil {
+				t.Fatal("replacement Agent is unreachable", err)
+			}
+		})
 		return
 	}
+	// 另用显式关闭 Shell 的节点验证更新不依赖 Shell，并在重启后加载开启配置。
 	if _, err := deploy(); err == nil || starts.Load() != 1 {
 		t.Fatal("duplicate installation accepted")
 	}

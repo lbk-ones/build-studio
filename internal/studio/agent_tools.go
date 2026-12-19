@@ -172,6 +172,22 @@ func (s *Studio) AgentToolPresets(agentID string) ([]AgentToolPreset, error) {
 	return presets, nil
 }
 
+// 与节点维护互斥，避免在覆盖部署检查完空闲状态后又向旧身份提交工具链操作。
+func (s *Studio) agentToolTransaction(ctx context.Context, id string, fn func(gdb.TX, AgentNode) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.agents.isUpdating(id) {
+		return fmt.Errorf("节点正在维护，请稍后重试")
+	}
+	return s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+		node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", id), "record")
+		if err != nil || node.Management != agentEnabled {
+			return fmt.Errorf("节点未启用")
+		}
+		return fn(tx, node)
+	})
+}
+
 func (s *Studio) InstallAgentToolPresets(ctx context.Context, agentID, name string, requested []string) (int, error) {
 	if !s.agents.online(agentID) {
 		return 0, fmt.Errorf("节点未连接")
@@ -183,12 +199,8 @@ func (s *Studio) InstallAgentToolPresets(ctx context.Context, agentID, name stri
 		return 0, fmt.Errorf("请选择要安装的版本")
 	}
 	queued := 0
-	err := s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
-		node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
-		if err != nil {
-			return err
-		}
-		if node.Management != agentEnabled || !node.Capabilities.ToolPresets {
+	err := s.agentToolTransaction(ctx, agentID, func(tx gdb.TX, node AgentNode) error {
+		if !node.Capabilities.ToolPresets {
 			return fmt.Errorf("请启用支持一键安装的 Agent")
 		}
 		platform := node.Capabilities.Platform
@@ -303,11 +315,7 @@ func (s *Studio) InstallAgentTool(ctx context.Context, request AgentToolInstall)
 	if request.Update {
 		kind = p.ToolUpdate
 	}
-	err = s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
-		current, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", node.ID), "record")
-		if err != nil || current.Management != agentEnabled {
-			return fmt.Errorf("节点未启用")
-		}
+	err = s.agentToolTransaction(ctx, node.ID, func(tx gdb.TX, _ AgentNode) error {
 		if transfer.ID != "" {
 			if err := insertTransfer(tx, transfer); err != nil {
 				return err
@@ -331,7 +339,9 @@ func (s *Studio) RemoveAgentTool(agentID, name, version string) error {
 	if err != nil {
 		return err
 	}
-	return queueAgentCommand(s.db, agentID, "", p.ToolRemove, cmd.CommandID, data)
+	return s.agentToolTransaction(context.Background(), agentID, func(tx gdb.TX, _ AgentNode) error {
+		return queueAgentCommand(tx, agentID, "", p.ToolRemove, cmd.CommandID, data)
+	})
 }
 
 type AgentExecutionPage struct {

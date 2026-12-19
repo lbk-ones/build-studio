@@ -58,6 +58,12 @@ func (s *Studio) selectAgent(plan Plan) (AgentNode, error) {
 		if specific && node.ID != worker.AgentID {
 			continue
 		}
+		if s.agents.isUpdating(node.ID) {
+			if specific {
+				return AgentNode{}, errors.New("指定的 Agent 正在维护，请稍后再试")
+			}
+			continue
+		}
 		if problem := agentReadinessProblem(node, worker, required); problem != "" {
 			if specific {
 				return AgentNode{}, fmt.Errorf("Agent「%s」%s", node.Name, problem)

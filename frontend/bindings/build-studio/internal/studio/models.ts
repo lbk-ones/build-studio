@@ -23,6 +23,7 @@ export interface AgentDeployRequest {
     "revision": string;
     "confirmedFingerprint": string;
     "autostart": boolean;
+    "overwrite"?: boolean;
     "shellEnabled"?: boolean | null;
 }
 
@@ -34,6 +35,7 @@ export interface AgentDeployResult {
     "service": string;
     "userService": boolean;
     "testError": string;
+    "warning"?: string;
 }
 
 export interface AgentExecutionPage {
