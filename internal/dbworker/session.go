@@ -144,7 +144,7 @@ var errClosed = errors.New("数据库连接已关闭，请重新连接")
 func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, error) {
 	var empty p.DBResponse
 	switch req.Action {
-	case "query", "export", "fetch", "release", "batch", "begin", "commit", "rollback",
+	case "query", "browse", "export", "fetch", "release", "batch", "begin", "commit", "rollback",
 		"catalogs", "schemas", "tables", "describe", "ddl", "explain":
 	default:
 		return empty, errors.New("不支持的数据库操作")

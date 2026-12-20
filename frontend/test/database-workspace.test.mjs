@@ -83,6 +83,130 @@ test('forward cursors allow previous/next without re-querying and release on clo
   assert.equal(ws.tab.value.kind, 'query')
 })
 
+test('PostgreSQL table browsing delegates paging to the Agent and keeps the exact SELECT for export', async t => {
+  const requests = []
+  const books = { ...table, schema: 'biz', name: 'Book"List' }
+  const target = { catalog: 'shop', schema: 'biz', table: books.name, objectType: 'TABLE' }
+  const sql = 'SELECT * FROM "biz"."Book""List"'
+  const columns = [{ name: 'id', type: 'INTEGER', primaryKey: true }]
+  const ws = open(t, async (_, req) => {
+    requests.push(req)
+    if (req.action === 'browse') return response({ columns, rows: [['1'], ['2']], more: true, cursor: 'pg-page' })
+    if (req.action === 'fetch') return response({ columns, rows: [['3']], more: false })
+    return response({ columns })
+  })
+  ws.session.profile.engine = 'postgresql'
+  ws.pageSize.value = 1000
+  ws.timeout.value = 120
+  await ws.openObject(books, 'data')
+  assert.deepEqual(requests, [
+    { action: 'describe', ...target },
+    { action: 'browse', ...target, sql, limit: 1000, timeout: 120 },
+  ])
+  const tab = ws.tab.value
+  tab.filter = "payload ? 'key;1' /* ; */ AND id > 0 -- bound"
+  tab.order = '"name" DESC NULLS LAST -- ties'
+  await ws.browse(tab)
+  const filtered = sql + '\nWHERE ' + tab.filter + '\nORDER BY ' + tab.order
+  assert.deepEqual(requests.slice(2), [
+    { action: 'release', cursor: 'pg-page' },
+    { action: 'browse', ...target, sql: filtered, limit: 1000, timeout: 120 },
+  ])
+  assert.equal(tab.sql, filtered)
+  assert.equal(ws.result.value.sql, filtered)
+  assert.equal(ws.history.value.length, 0)
+  tab.filter = 'id = 9' // A draft must not change an existing result or export.
+  await ws.flip(1)
+  assert.deepEqual(requests[4], { action: 'fetch', cursor: 'pg-page', limit: 1000, timeout: 120 })
+  assert.equal(ws.page.value.number, 2)
+  assert.equal(ws.result.value.cursor, '')
+  await ws.flip(-1)
+  assert.equal(ws.page.value.number, 1)
+  await ws.flip(1)
+  await ws.flip(1)
+  assert.equal(requests.length, 5)
+  const plan = range => exportRequest('a', 'postgresql', books, ws.result.value.sql, ws.page.value.response,
+    selection, exportOptions, range, true)
+  assert.equal(plan('query').sql, filtered)
+  assert.equal(plan('table').sql, sql)
+  assert.deepEqual(plan('page').rows, [['3']])
+  assert.equal(plan('page').sql, '')
+  await ws.browse(tab)
+  assert.equal(ws.page.value.number, 1)
+  assert.equal(requests.at(-1).action, 'browse')
+  ws.closeTab(tab)
+  await ws.metadata({ action: 'tables' })
+  assert.deepEqual(requests.at(-2), { action: 'release', cursor: 'pg-page' })
+})
+
+test('PostgreSQL keyless tables and views show the Agent preview warning without an unbounded retry', async t => {
+  const { default: ResultPane } = await server.ssrLoadModule('/src/database/ResultPane.vue')
+  const message = '当前对象没有主键，请开启事务查看其余行'
+  for (const type of ['TABLE', 'VIEW', 'MATERIALIZED VIEW']) {
+    const sent = []
+    const ws = open(t, async (_, req) => {
+      sent.push(req)
+      if (type === 'VIEW' && req.action === 'describe') throw new Error('metadata unavailable')
+      return response({ columns: [{ name: 'id', type: 'INTEGER' }], message, more: false })
+    })
+    ws.session.profile.engine = 'postgresql'
+    await ws.openObject({ ...table, schema: 'public', type }, 'data')
+    await ws.flip(1)
+    assert.deepEqual(sent.map(r => r.action), ['describe', 'browse'])
+    assert.equal(sent[1].objectType, type)
+    assert.equal(sent[1].sql, 'SELECT * FROM "public"."books"')
+    const html = await renderToString(h(ResultPane, {
+      session: ws.session, tab: ws.tab.value, busy: false, gridBusy: false, fullscreen: false, collapsed: false,
+    }))
+    assert.ok(html.includes(message))
+    assert.match(html, /aria-label="下一页" disabled/)
+    if (type !== 'TABLE') assert.doesNotMatch(html, /aria-label="编辑行"/)
+  }
+})
+
+test('PostgreSQL transaction and expiry invalidate browse cursors without changing manual SQL or other engines', async t => {
+  let transaction = false
+  const sent = []
+  const ws = open(t, async (_, req) => {
+    sent.push(req)
+    if (req.action === 'begin') transaction = true
+    if (req.action === 'rollback') transaction = false
+    return response({ inTransaction: transaction, cursor: req.sql ? 'live' : '', more: !!req.sql })
+  })
+  ws.session.profile.engine = 'postgresql'
+  const manual = 'SELECT * FROM "books"'
+  await ws.execute(ws.tab.value, splitSQL(manual, 'postgresql'), 'statement')
+  assert.deepEqual(sent[0], { action: 'query', sql: manual, limit: 200, timeout: 60 })
+  await ws.openObject(table, 'data')
+  assert.equal(sent.at(-1).action, 'browse')
+  await ws.transaction('begin')
+  await ws.flip(1)
+  assert.equal(sent.at(-1).action, 'begin')
+  assert.equal(ws.page.value.response.more, false)
+  await ws.browse(ws.tab.value)
+  assert.deepEqual(sent.at(-1), sent[0])
+  await ws.transaction('rollback')
+  assert.equal(ws.result.value.cursor, '')
+  await ws.browse(ws.tab.value)
+  assert.equal(sent.at(-1).action, 'browse')
+  assert.deepEqual(ws.history.value.map(log => log.sql), [manual])
+  ws.session.expired = true
+  await nextTick()
+  assert.equal(ws.result.value.cursor, '')
+  assert.equal(ws.page.value.response.more, false)
+  ws.session.connection = response({ sessionId: 'reconnected' })
+  ws.session.expired = false
+  await nextTick()
+  await ws.flip(1)
+  assert.equal(sent.at(-1).action, 'browse')
+  for (const engine of ['mysql', 'opengauss', 'gaussdb', 'kingbase']) {
+    const ordinary = open(t, async (_, req) => { sent.push(req); return response() })
+    ordinary.session.profile.engine = engine
+    await ordinary.openObject(table, 'data')
+    assert.equal(sent.at(-1).action, 'query', engine)
+  }
+})
+
 test('script stops on the first failure and preserves the server transaction state', async t => {
   const sent = []
   const ws = open(t, async (_, req) => {

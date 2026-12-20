@@ -50,7 +50,9 @@
 - 在独立容器中复现 Doris 一体化镜像的地址问题。FE 和 BE 都公告 `127.0.0.1` 时，Agent 可以连接入口，但首次执行 `USE` 时驱动尝试连接 Agent 本机的 8070 端口。新版保留驱动原始错误并提示核对公告地址。改为独立 FE 和 BE，分别公告数据库专网的 8070 和 8071 端口后，两版 Flight 和两版 FE 驱动的通用、原生测试均通过。桌面通过 Flight 查看到了 `DUPLICATE KEY`、分桶和属性原文。
 - [StarRocks 与 TiDB](internal/studio/database_compatible_test.go) 分别实测。StarRocks 验证主键更新、数组、`UNNEST`、分区和手动刷新物化视图，解决普通视图定义丢失物化视图刷新策略的问题。TiDB 校验 `AUTO_RANDOM`、`CLUSTERED`、优化器提示、Region、`ADMIN CHECK`、`ADMIN CHECKSUM` 和事务隔离，重放带 `/*T!…*/` 的定义后核对分配方式。
 - [openGauss](internal/studio/database_compatible_test.go) 的六种驱动和模式组合都执行了列存压缩、按分区查询、`pg_get_tabledef`、`MERGE` 和冲突更新。A 模式增加 `NVL`、`DECODE`、`LISTAGG`、函数和匿名块。PG 模式增加 JSONB、数组、嵌套注释。B 模式增加反引号中的分号、`IFNULL`、`GROUP_CONCAT`、`SHOW CREATE TABLE`、`VALUES(v)`、自增列和多列外键。区分 `DATETIME` 和带时区的 `TIMESTAMP`。
-- [PostgreSQL](internal/studio/database_postgres_test.go) 实测 `pg_stat_ssl`、只读事务、搜索路径、美元引号代码块、JSONB、UUID、数组、BYTEA、GIN、时区、超大数与 `UPDATE RETURNING`。[工作进程专项](internal/dbworker/postgres_test.go)另测目录重建和脚本回放、分区、物化视图、跨模式复合外键、取消和取数上限。首次读取 125 行时，两版驱动均只在服务端生成了 50,000 行中的 253 行。
+- [PostgreSQL](internal/studio/database_postgres_test.go) 实测 `pg_stat_ssl`、只读事务、搜索路径、美元引号代码块、JSONB、UUID、数组、BYTEA、GIN、时区、超大数与 `UPDATE RETURNING`。[工作进程专项](internal/dbworker/postgres_test.go)另测目录重建和脚本回放、分区、物化视图、跨模式复合外键、取消和取数上限。首次读取 125 行时，两版驱动均只在服务端生成了 50,000 行中的 128 行。
+- [PostgreSQL 表浏览](internal/dbworker/java/PostgresBrowse.java)在 16.16 的 TLS 连接和 17.12 的分网连接各测两版驱动。覆盖复合主键顺序、超过 2⁵³ 的整数、翻页期间在前页插入记录或删除原锚点、更换主键、继承表和无主键表的预览。带 JSONB 的 `?` 条件及排序同值时的翻页通过。按传输体积提前结束的页面返回 43 行，下一页从第 44 行开始。
+- 另测前 16 行很短、之后每行突然增加到 384 KiB 的数据，复现了驱动自适应批次过大导致的断连。首次和后续 JDBC 取数批次上限降至 16 行，表浏览、显式事务和截断标记均通过。大字段仍受驱动和传输预算限制。
 - [Hive](internal/studio/database_hive_test.go) 实测 `DESCRIBE FORMATTED`、`SHOW PARTITIONS`、`ADD COLUMNS`、`LATERAL VIEW explode`、数组与 map、执行计划、2,001 行游标及带二进制、高精度小数的写入。两版均拒绝未知 CA 和同一 CA 签发的错误主机名，包括回环连接。另在 Linux JDK 17 上使用 4.1.0、JDK 21 上使用 4.1.0 和 4.2.1，分别完成基础和专项回归。另有[独立 TLS 测试](internal/dbworker/hive_tls_test.go)。
 - [IRIS](internal/studio/database_iris_test.go) 实测 `TOP`、`%ID`、`%STARTSWITH`、`$PIECE`、`$LENGTH`、`INSERT OR UPDATE` 和 XML 计划。重放表和视图，核对包含单引号的默认值和 `CURRENT_DATE`。两版均在 JDK 17 和 21 上验证了 TLS 成功连接、拒绝未知 CA 和错误主机名。旧驱动 3.10.5 未通过错误主机名检查，已排除。
 - [企业数据库](internal/studio/database_enterprise_test.go) 覆盖 Oracle PL/SQL、层次查询、`DBMS_XPLAN`，Db2 SQL PL、`FINAL TABLE`、`WITH UR`，SQL Server T-SQL、`MERGE OUTPUT` 和 `SHOWPLAN_XML`。自动提交和显式事务均验证执行计划前后的旧游标。Db2 分别验证缺少计划表和已有计划表的情况。SQL Server 带参数计划按类型声明估算，不应用实际参数值。
@@ -80,6 +82,7 @@
 - 在 H2 结果第 2 页选择全量导出，从桌面文件选择器读取 CSV，将 12 列按名称映射至 SQLite 表并以每批 200 行导入。两端按主键排序导出的 1,250 行中文订单逐字节一致，各 165,151 字节。重启应用后回读 SQLite，行数和最大主键均为 1,250，数量合计 3,750。
 - [冷启动重连](internal/studio/database_test.go)复现首次读取连接配置与 Agent 自动重连争用本地 SQLite 连接的问题。迁移提交后先加载应用表的元数据，避免在事务内等待 GoFrame 缓存锁。[升级回归](internal/studio/store_test.go)额外覆盖旧库中大写表名及含空格的外部备份表。Windows 和 Ubuntu 各连续通过 25 轮。
 - 分网测试使用两个无外网路由的 Kiri 内部网络。桌面只接入控制网，数据库只接入数据库网，Agent 同时接入两网。桌面到 9 个数据库端口全部不可达，Agent 到相同端口均可达。桌面同时打开 PostgreSQL、openGauss B、TiDB、StarRocks、Hive、Doris FE、Doris Flight 和 IRIS 共 8 个会话。PostgreSQL 和 openGauss 的 `inet_client_addr()` 均返回 Agent 的数据库网地址。
+- Ubuntu 桌面双击 PostgreSQL 的 36,000 行订单表，修复前自动提交查询在接收 32,000,662 字节后断开，报 `08S01`。修复后首屏显示 200 行，面板计时 26 ms。另一个连接插入 0 号订单并修改 201 号订单后，第二页从 201 开始，显示修改后的内容。翻页间用 `pg_stat_activity` 确认连接空闲且没有活动事务。筛选 500 行倒序显示 3 页，末页 100 行。35,901 行视图在预览提示后开启事务并刷新，可继续浏览第二页，回滚后事务释放。
 - [连接栏测试](frontend/test/database-session-tabs.test.mjs)覆盖标签溢出、查找和键盘切换。另在上述 8 个会话中实测滚轮横向滚动、输入 `pg` 后回车切到被遮住的 PostgreSQL 标签、切回 TiDB 后保留事务标记和查询结果。关闭测试 Agent 后 8 个会话均标为已断开，SQL 草稿保留。重启 Agent 后重连 TiDB，原查询可再次执行。
 - 桌面实测 JSONB、含分号的反引号列别名、`TIDB_IS_DDL_OWNER()`、`ARRAY_SUM`、Hive 数组与映射、IRIS 的 `%UPPER`、`$PIECE` 和 `$LENGTH`。Doris 两种协议的 `QUALIFY` 窗口查询均返回最高值 320。另在 Agent 容器中按 16 个驱动选项和 openGauss 三种模式执行 20 组通用及原生测试，共 40 项通过。IRIS 临时账号初次缺少 DDL 权限，补齐建表、改表、删表及创建和删除视图权限后两版均通过。
 - Vue / CodeMirror 的交互测试使用模拟 Wails 通信，覆盖跨库补全、别名与 JOIN、片段跳位、选区执行、脚本、格式化、打开与另存、收藏、历史上下文、导入停止和切页状态。复杂嵌套子查询及 CTE 的局部列推断有局限。每次补全最多自动读取 4 张表的结构、发起 3 次远程表查找。
@@ -95,13 +98,13 @@
 | Linux amd64 容器，JDK 21 | 233 ms | 555 ms |
 | Linux amd64 容器，JDK 25 | 298 ms | 676 ms |
 
-另以 PostgreSQL 16.16 测试 36,000 行、37,284,910 字节的 CSV，超过 pgJDBC 自动提交普通查询配置的 32 MiB 结果预算。42.7.15 和 42.5.7 从自动提交连接导出分别用时 1,011 ms 和 950 ms，在显式只读事务中分别用时 1,309 ms 和 937 ms。导出、取消和 SQL 错误后验证原有游标、目标文件和连接事务状态。
+另以 PostgreSQL 16.16 测试 36,000 行、37,284,910 字节的 CSV，超过 pgJDBC 自动提交普通查询配置的 32,000,000 字节结果预算。42.7.15 和 42.5.7 从自动提交连接导出分别用时 1,532 ms 和 1,338 ms，在显式只读事务中分别用时 1,421 ms 和 1,292 ms。导出、取消和 SQL 错误后验证原有游标、目标文件和连接事务状态。
 
 结果反映该样例的本机链路，无法预测公网、生产库、大字段和高并发的吞吐。驱动缓冲、资源估算和适用边界见[大结果集](internal/dbworker/README.md#大结果集)。
 
 ## 构建与复测
 
-Windows 全量 Go 测试和 `go vet` 通过。前端 95 项测试、`vue-tsc` 和 Vite 生产构建通过。Linux amd64 在 Kiri 的 Go 1.26.9、Temurin 21 容器中执行 `go test -mod=readonly -race -tags purego ./...`，并另外启用真实 Agent 的生命周期、文件库和空闲回收测试。Ubuntu 24.04 使用 Node.js 24、Wails 3.1.0 和 CGO 编译桌面生产包，另跑全量 Go 测试。Windows 和 Linux amd64 桌面包均逐字节核对嵌入的工作台资源、两份 Linux Agent 和版本文件。独立 Agent 在 Windows、Linux、macOS 各通过 amd64 和 arm64 构建，依赖检查未引入桌面或 Wails 包。在 Windows amd64 与 Linux amd64 执行了版本检查。
+Windows 全量 Go 测试和 `go vet` 通过。前端 98 项测试、`vue-tsc` 和 Vite 生产构建通过。Linux amd64 在 Kiri 的 Go 1.26.9、Temurin 21 容器中执行 `go test -mod=readonly -race -tags purego ./...`，并另外启用真实 Agent 的生命周期、文件库和空闲回收测试。Ubuntu 24.04 使用 Node.js 24、Wails 3.1.0 和 CGO 编译桌面生产包，另跑全量 Go 测试。Windows 和 Linux amd64 桌面包均逐字节核对嵌入的工作台资源、两份 Linux Agent 和版本文件。独立 Agent 在 Windows、Linux、macOS 各通过 amd64 和 arm64 构建，依赖检查未引入桌面或 Wails 包。在 Windows amd64 与 Linux amd64 执行了版本检查。
 
 Linux 桌面交互测试使用无宿主挂载、无公网路由的临时容器和普通用户。容器内不能再创建 WebKit 需要的用户命名空间，仅对该隔离测试进程关闭 WebKit 内层沙箱。应用代码和发布设置未改变。该环境未覆盖普通 Linux 桌面的系统总线、休眠唤醒及默认 WebKit 沙箱启动，也未做 macOS 原生桌面交互测试。
 

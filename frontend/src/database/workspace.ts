@@ -273,7 +273,12 @@ export function useWorkspace(session: Session) {
         const started = performance.now()
         const entry = makeResult(title, sql)
         try {
-          const response = await request({ action, sql, limit: pageSize.value, timeout: timeout.value })
+          // pgJDBC buffers auto-commit queries. Let the Agent bound generated
+          // table reads while retaining the original SQL for editing and export.
+          const operation = mode === 'statement' && item.kind === 'table' && item.table &&
+            engine.value === 'postgresql' && !inTransaction
+            ? { action: 'browse', ...objectRequest(item.table) } : { action }
+          const response = await request({ ...operation, sql, limit: pageSize.value, timeout: timeout.value })
           appendPage(entry, response)
           if (write && mode !== 'explain' && !/^(INSERT|DELETE|UPDATE|MERGE|UPSERT|REPLACE)$/.test(verb)) changed = true
           if (syncContext(response)) changed = true

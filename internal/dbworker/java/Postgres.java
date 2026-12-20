@@ -7,6 +7,11 @@ import java.util.*;
 final class Postgres {
     private Postgres() {}
 
+    // The pgJDBC adaptive estimate is based on previous rows. A narrow
+    // prefix followed by large values can fill maxResultBuffer in a single
+    // fetch. Bound both the initial fetch and subsequent adaptive fetches.
+    static final int FETCH_ROWS = 16;
+
     static boolean bind(PreparedStatement stmt, int position, String type, String value) throws SQLException {
         if (value == null) {
             stmt.setNull(position,Types.NULL);
@@ -45,10 +50,14 @@ final class Postgres {
     }
 
     static void checkContext(Metadata m) throws SQLException {
-        if (!m.catalog.equals(m.db.catalog))
-            throw new SQLException("PostgreSQL 跨库浏览需要连接目标数据库","3D000");
+        checkCatalog(m.db,m.catalog);
         if (m.schema.isEmpty() && !m.req.action.equals("catalogs") && !m.req.action.equals("schemas"))
             throw new SQLException("当前 search_path 没有可用模式，请选择目标模式","3F000");
+    }
+
+    static void checkCatalog(DbSession db, String catalog) throws SQLException {
+        if (!catalog.isEmpty() && !catalog.equals(db.catalog))
+            throw new SQLException("PostgreSQL 跨库浏览需要连接目标数据库","3D000");
     }
 
     private static final String SCHEMAS = """

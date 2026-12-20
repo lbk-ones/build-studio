@@ -20,7 +20,7 @@ final class SqlText {
     private static final Set<String> PLAN = Set.of("SELECT","WITH","VALUES","TABLE");
     private static final Set<String> SHOW_CREATE = Set.of("TABLE","VIEW","DATABASE","SCHEMA");
 
-    record Parsed(String sql, String verb, List<Integer> planMarkers) {}
+    record Parsed(String sql, String verb, List<Integer> planMarkers, boolean ordered) {}
 
     static Parsed single(String raw, String engine, boolean readOnly, boolean explain, boolean batch)
             throws SQLException {
@@ -61,6 +61,8 @@ final class SqlText {
         ShowPrefix show = ShowPrefix.NONE;
         List<Integer> planMarkers = null;
         int end = -1;
+        int depth = 0;
+        boolean ordered = false;
         boolean backslash = false;
         for (int i=0; i<sql.length();) {
             char c = sql.charAt(i);
@@ -163,6 +165,8 @@ final class SqlText {
                 if (planMarkers.size() >= 2100) throw new SQLException("SQL Server 计划最多支持 2100 个参数");
                 planMarkers.add(i);
             }
+            if (c == '(') depth++;
+            if (c == ')') depth--;
             if (!Character.isLetter(c) && c != '_') { i++; continue; }
             int start = i++;
             // PostgreSQL permits $ inside an unquoted identifier. Treating
@@ -170,6 +174,9 @@ final class SqlText {
             while (i<sql.length() && (Character.isLetterOrDigit(sql.charAt(i)) || sql.charAt(i)=='_'
                     || pg && sql.charAt(i)=='$')) i++;
             String word = sql.substring(start,i).toUpperCase(Locale.ROOT);
+            // ORDER is reserved in PostgreSQL. Ignore subqueries, window
+            // functions, quoted identifiers, strings and comments.
+            if (depth == 0 && word.equals("ORDER")) ordered = true;
             backslash = pg && word.equals("E");
             if (restricted) {
                 afterFetch = word.equals("FETCH");
@@ -203,7 +210,7 @@ final class SqlText {
         if (explain && !PLAN.contains(first)) throw new SQLException("执行计划仅支持查询语句");
         if (batch && !BATCH.contains(first)) throw new SQLException("批量执行仅支持参数化 DML 语句");
         String statement = end < 0 ? sql : sql.substring(0,end).stripTrailing();
-        return new Parsed(compound == null ? statement : compound.finish(statement),first,planMarkers);
+        return new Parsed(compound == null ? statement : compound.finish(statement),first,planMarkers,ordered);
     }
 
     private static SQLException denied() {

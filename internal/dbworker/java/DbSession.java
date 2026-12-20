@@ -12,7 +12,7 @@ final class DbSession {
     String engine, password, catalog, schema;
     String compatibility = "";
     boolean transaction, readOnly, mysql, sqlite, flight;
-    private final Map<String,Cursor> cursors = new HashMap<>();
+    private final Map<String,PageSource> cursors = new HashMap<>();
     private String exportCursor;
     private static final Set<String> MYSQL = Set.of("mysql","mariadb","doris","starrocks","tidb","oceanbase");
     // Their JDBC adapters may emulate MySQL metadata, but setting autocommit
@@ -58,8 +58,8 @@ final class DbSession {
             if (readOnly) props.setProperty("readOnlyMode","always");
             props.putIfAbsent("maxResultBuffer","32M");
             props.putIfAbsent("adaptiveFetch","true");
-            props.putIfAbsent("adaptiveFetchMaximum","128");
-            props.putIfAbsent("defaultRowFetchSize","128");
+            props.putIfAbsent("adaptiveFetchMaximum",Integer.toString(Postgres.FETCH_ROWS));
+            props.putIfAbsent("defaultRowFetchSize",Integer.toString(Postgres.FETCH_ROWS));
         }
         if (engine.equals("opengauss")) {
             // The -og driver's extended Statement parser splits semicolons
@@ -232,11 +232,12 @@ final class DbSession {
         Reply out = switch (req.action) {
             case "begin","commit","rollback" -> changeTransaction(req.action);
             case "fetch","release" -> fetch(op,req);
-            case "query","batch","explain","export" -> {
+            case "query","batch","explain","export","browse" -> {
                 boolean explain = req.action.equals("explain");
                 boolean batch = req.action.equals("batch");
                 boolean export = req.action.equals("export");
-                SqlText.Parsed parsed = SqlText.single(req.sql,engine,compatibility,readOnly || export,explain,batch);
+                boolean browse = req.action.equals("browse");
+                SqlText.Parsed parsed = SqlText.single(req.sql,engine,compatibility,readOnly || export || browse,explain,batch);
                 String sql = parsed.sql();
                 if (export && !parsed.verb().equals("SELECT"))
                     throw new SQLException("全量导出仅支持单条 SELECT 查询");
@@ -245,6 +246,7 @@ final class DbSession {
                     throw new SQLException("Doris Flight SQL 不支持通用 JDBC 参数绑定，请使用面板导入或 FE 驱动");
                 if (cursors.size() >= 8) throw new SQLException("最多保留 8 个结果集，请关闭其他结果后再执行");
                 if (explain) yield explain(op,req,parsed);
+                if (browse) yield firstPage(op,req.limit,new PostgresBrowse(this,req,parsed));
                 if (export && !transaction && engine.equals("postgresql")) yield streamExport(op,req,sql);
                 Reply result = query(op,req,sql);
                 // Do not issue a second SELECT after DML. It would invalidate
@@ -265,8 +267,17 @@ final class DbSession {
         return withContext(out);
     }
 
+    private Reply firstPage(Operation op, int limit, PageSource source) throws Exception {
+        Reply page = source.page(op,limit);
+        if (page.more) {
+            page.cursor = UUID.randomUUID().toString();
+            cursors.put(page.cursor,source);
+        }
+        return page;
+    }
+
     private Reply fetch(Operation op, Request req) throws Exception {
-        Cursor current = cursors.remove(req.cursor);
+        PageSource current = cursors.remove(req.cursor);
         if (current == null && req.action.equals("release")) return new Reply();
         if (current == null) throw new SQLException("结果集已释放，请重新执行查询");
         try {
@@ -287,12 +298,8 @@ final class DbSession {
     // read-only transaction for a full export, without changing an existing
     // user transaction or releasing other (already buffered) editor results.
     private Reply streamExport(Operation op, Request req, String sql) throws Exception {
-        conn.setAutoCommit(false);
+        beginPrivateRead(op);
         try {
-            try (Statement control = conn.createStatement()) {
-                op.watch(control);
-                control.execute("SET TRANSACTION READ ONLY");
-            }
             Reply page = query(op,req,sql);
             exportCursor = page.cursor;
             return page;
@@ -303,11 +310,30 @@ final class DbSession {
 
     private void finishExport() throws SQLException {
         if (exportCursor != null) {
-            Cursor cursor = cursors.remove(exportCursor);
+            PageSource cursor = cursors.remove(exportCursor);
             if (cursor != null) cursor.close();
             exportCursor = null;
         }
+        endPrivateRead();
+    }
+
+    void beginPrivateRead(Operation op) throws SQLException {
+        if (transaction || !conn.getAutoCommit()) throw new SQLException("已有活动事务，请使用普通查询");
+        conn.setAutoCommit(false);
+        try (Statement control = conn.createStatement()) {
+            op.watch(control);
+            control.execute("SET TRANSACTION READ ONLY");
+        } catch (SQLException | RuntimeException failed) {
+            endPrivateRead();
+            throw failed;
+        }
+    }
+
+    void endPrivateRead() throws SQLException {
         try {
+            // A fatal pgJDBC buffer/transport error may already have closed
+            // the socket. Preserve the original diagnostic, not "closed".
+            if (conn.isClosed()) return;
             conn.rollback();
             conn.setAutoCommit(true);
         } catch (SQLException failed) {
@@ -331,7 +357,8 @@ final class DbSession {
             // JDBC defaults to forward-only. Keep the positive network fetch
             // hint independent of the UI/export page size. Drivers may ignore
             // it, especially in PostgreSQL-compatible autocommit mode.
-            try { stmt.setFetchSize(Math.min(128,req.limit)); }
+            int fetchRows = engine.equals("postgresql") ? Postgres.FETCH_ROWS : 128;
+            try { stmt.setFetchSize(Math.min(fetchRows,req.limit)); }
             catch (SQLException | UnsupportedOperationException ignored) {}
             if (bind) SqlText.bind((PreparedStatement)stmt,req.params,req.types,engine);
             op.check();
@@ -342,10 +369,8 @@ final class DbSession {
                 return out;
             }
             Cursor cursor = new Cursor(stmt,stmt.getResultSet(),sqlite);
-            Reply page = cursor.page(op,req.limit);
+            Reply page = firstPage(op,req.limit,cursor);
             if (page.more) {
-                page.cursor = UUID.randomUUID().toString();
-                cursors.put(page.cursor,cursor);
                 held = true;
                 if (isPg(engine) && !transaction && !req.action.equals("export"))
                     page.message = "自动提交时驱动可能缓存全部结果，大查询可按主键范围分批，或开启事务查询并在读取后及时结束事务";
@@ -440,7 +465,7 @@ final class DbSession {
     }
 
     private void releaseAll() {
-        for (Cursor c : cursors.values()) c.close();
+        for (PageSource c : cursors.values()) c.close();
         cursors.clear();
     }
 

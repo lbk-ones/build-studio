@@ -3,11 +3,18 @@ import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.util.*;
 
+// Both JDBC cursors and resumable table reads share the same lifetime,
+// per-session limit, cancellation and release protocol.
+interface PageSource extends AutoCloseable {
+    Reply page(Operation op, int limit) throws Exception;
+    @Override void close();
+}
+
 // Forward-only JDBC cursor. Keep at most one pending row across a byte boundary,
 // so a second page never re-runs SQL or loses the first row of the next page.
-final class Cursor implements AutoCloseable {
+final class Cursor implements PageSource {
     private static final int CELL_BYTES = 64 << 10;
-    private static final String CUT = "…[已截断]";
+    static final String CUT = "…[已截断]";
     private final Statement stmt;
     private final ResultSet rows;
     private final boolean sqlite;
@@ -41,7 +48,7 @@ final class Cursor implements AutoCloseable {
         }
     }
 
-    Reply page(Operation op, int limit) throws Exception {
+    @Override public Reply page(Operation op, int limit) throws Exception {
         // Do not mutate a running statement's JDBC timeout or fetch options.
         // A fetch has its own wall-clock deadline in the Agent.
         op.track(stmt);
