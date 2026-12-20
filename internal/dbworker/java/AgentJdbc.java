@@ -62,7 +62,7 @@ public final class AgentJdbc {
                 if (data.kind == 1) reply = db.open(data);
                 else reply = db.execute(op, new Request(data));
             } catch (Exception | LinkageError ex) {
-                reply = Reply.failure(ex, db.password);
+                reply = Reply.failure(ex, db.password, db.flight);
                 if (db.conn != null && DbSession.optional(db.conn::isClosed,false)) {
                     disconnected = true;
                     if ("postgresql".equals(db.engine) && reply.error.contains("maxResultBuffer"))

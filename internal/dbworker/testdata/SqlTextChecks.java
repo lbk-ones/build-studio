@@ -52,7 +52,21 @@ final class SqlTextChecks {
         return expected;
     }
 
+    private static void flightDiagnostics() {
+        var cause = new RuntimeException("io exception", new java.net.ConnectException("private endpoint"));
+        var failed = new SQLException("USE test_password: io exception","08001",42,cause);
+        Reply reply = Reply.failure(failed,"test_password",true);
+        if (!reply.error.contains("arrow_flight_sql_port") || !reply.error.contains("USE ******")
+                || reply.error.contains("private endpoint") || reply.error.contains("test_password")
+                || !"08001".equals(reply.sqlState) || reply.errorCode != 42)
+            throw new AssertionError("missing or unsafe Flight SQL diagnostic");
+        if (!"USE ******: io exception".equals(Reply.failure(failed,"test_password",false).error)
+                || !"io exception".equals(Reply.failure(new SQLException("io exception"),"",true).error))
+            throw new AssertionError("unrelated SQL error was classified as a Flight connection failure");
+    }
+
     public static void main(String[] args) throws Exception {
+        flightDiagnostics();
         enterpriseBlocks();
         for (String engine : checkCatalog(args)) {
             reject(engine,"COMMIT",false);

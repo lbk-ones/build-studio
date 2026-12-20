@@ -155,6 +155,7 @@ Db2 默认权限下 `db2start` 报 `SQL1042C`，单独增加共享内存无法�
 使用 Kiri 运行[厂商社区版容器](https://hub.docker.com/r/intersystems/iris-community) `intersystems/iris-community:latest-cd`，本次解析为 IRIS 2026.3.0.212、xDBC 69。仅将容器 1972 端口发布至本机回环地址，使用 `USER` 命名空间和临时测试账号。两个驱动均通过明文和 TLS 两组测试。
 
 - [通用测试](../studio/database_server_test.go)覆盖主外键、级联、批量插入、回滚、分页、CSV 和 JSON 导出、预览、映射导入及回读。
+- 另在 Kiri 数据库专网中使用独立 Agent 连接 1972 端口。IRIS 2026.3.0.212 的临时账号具备 `%SQL` 和 `%DB_USER` 两个角色时能执行查询，无法运行建表用例。在测试命名空间单独授予 `%CREATE_TABLE`、`%ALTER_TABLE`、`%DROP_TABLE`、`%CREATE_VIEW` 和 `%DROP_VIEW` 后，两版驱动均通过通用及原生测试。这些权限用于测试夹具创建和清理对象，普通查询账号不需要照此配置。
 - [原生语句测试](../studio/database_iris_test.go)覆盖 `INSERT OR UPDATE`、`TOP`、`%ID`、`%STARTSWITH`、`$PIECE`、`$LENGTH`、`$NAMESPACE`、`EXPLAIN`、读写隔离和复合索引。表定义基于 JDBC 元数据重建并标注来源，已实测回放带单引号字符串、定点数和日期默认值。任意 ObjectScript 默认表达式不会直接拼入 SQL。视图定义来自 [INFORMATION_SCHEMA.VIEWS](https://docs.intersystems.com/irislatest/csp/documatic/%25CSP.Documatic.cls?CLASSNAME=INFORMATION.SCHEMA.VIEWS)，已验证带列别名的视图可回放。服务器的 [ExportDDL](https://docs.intersystems.com/irislatest/csp/documatic/%25CSP.Documatic.cls?CLASSNAME=%25SYSTEM.SQL.Schema) 会写服务器文件，面板不调用它。
 - TLS 测试为 [SuperServer](https://community.intersystems.com/post/programmatic-configuration-ssl-connections-superserver) 配置临时 CA 签发的证书。3.11.1 和 3.11.0 均能连接主机名匹配且 CA 受信任的服务器，均拒绝无关 CA 和受信 CA 签发的其他主机证书。本次 3.10.5 对主机名不匹配的证书未拒绝，因此未列入目录。
 

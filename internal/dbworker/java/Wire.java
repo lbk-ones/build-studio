@@ -188,7 +188,7 @@ final class Reply {
     final List<DbIndex> indexes = new ArrayList<>();
     final List<DbForeignKey> foreignKeys = new ArrayList<>();
 
-    static Reply failure(Throwable err, String secret) {
+    static Reply failure(Throwable err, String secret, boolean flight) {
         Reply out = new Reply();
         if (err instanceof SQLException sql) {
             out.errorCode = sql.getErrorCode();
@@ -197,8 +197,23 @@ final class Reply {
         String msg = err.getMessage();
         if (msg == null || msg.isBlank()) msg = err.getClass().getSimpleName();
         if (secret != null && !secret.isEmpty()) msg = msg.replace(secret, "******");
+        if (flight && connectionFailure(err))
+            msg = "Doris Flight SQL 无法连接节点。请确认 Agent 能访问 FE 和 BE 公告的地址及 arrow_flight_sql_port。"
+                + "跨主机部署时请检查是否误用了 127.0.0.1 或 localhost。" + msg;
         out.error = msg.length() > 4096 ? msg.substring(0, 4096) + "…" : msg;
         return out;
+    }
+
+    // Arrow can authenticate with the configured FE and then fail on the
+    // first USE or fetch. Inspect types only: nested messages can contain
+    // credentials, and an arbitrary driver can return a cyclic cause chain.
+    private static boolean connectionFailure(Throwable err) {
+        for (int i = 0; err != null && i < 16; i++, err = err.getCause()) {
+            if (err instanceof java.net.ConnectException || err instanceof java.net.NoRouteToHostException
+                    || err instanceof java.net.UnknownHostException || err instanceof java.nio.channels.UnresolvedAddressException)
+                return true;
+        }
+        return false;
     }
 }
 

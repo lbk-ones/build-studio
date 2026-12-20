@@ -3,6 +3,7 @@ package studio
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -33,6 +34,56 @@ func TestDatabaseCertificateFile(t *testing.T) {
 		if _, err := agentwire.DatabaseCertificate(cert.PEM+extra, true, cert.Host); err == nil {
 			t.Error("accepted additional data after PEM certificate")
 		}
+	}
+}
+
+func TestDatabaseColdStartDuringAgentReconnect(t *testing.T) {
+	db, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(context.Background())
+	pool, err := db.Master()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// Keep both models cold: the first profile read can race the initial
+	// connection lookup when reopening the desktop with saved connections.
+	profile := DatabaseProfile{ID: p.ID(), Name: "demo", AgentID: p.ID(), Engine: "h2", DriverID: "h2@2.5.252", Database: ":memory:"}
+	data, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("INSERT INTO agent_node (id, record) VALUES (?, '{}')", profile.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("INSERT INTO agent_database_profile (id, agent_id, record, secret) VALUES (?, ?, ?, '')", profile.ID, profile.AgentID, string(data)); err != nil {
+		t.Fatal(err)
+	}
+	waits := pool.Stats().WaitCount
+	reconnected := make(chan error, 1)
+	go func() {
+		_, err := db.Model("agent_connection").Ctx(ctx).Where("agent_id", profile.AgentID).One()
+		reconnected <- err
+	}()
+	waitAgent(t, ctx, func() bool { return pool.Stats().WaitCount > waits })
+	s := &Studio{db: db}
+	got, _, _, err := s.databaseSettings(tx, DatabaseSettings{Profile: DatabaseProfile{ID: profile.ID}}, true)
+	if err != nil || got != profile {
+		t.Fatalf("read saved profile during reconnect: %+v, %v", got, err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-reconnected; err != nil {
+		t.Fatalf("resume Agent reconnect: %v", err)
 	}
 }
 

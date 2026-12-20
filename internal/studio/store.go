@@ -232,6 +232,26 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
+	// GoFrame 首次读取表名和字段时会持有元数据缓存锁并向连接池借用连接。
+	// 本地库只有一个连接。迁移提交后、启动后台重连前预热，避免事务持有
+	// 连接等待缓存锁，同时重连持有缓存锁等待连接。
+	if _, err := db.GetCore().GetTablesWithCache(); err != nil {
+		db.Close(ctx)
+		return nil, fmt.Errorf("读取本地数据库表名: %w", err)
+	}
+	// SQLite 保留建表时的大小写，GoFrame 的缓存键区分大小写。
+	// 只按模型中的规范名称预热，跳过其他工具留下的表。
+	for _, table := range []string{
+		"app_setting", "project", "project_import_history", "project_order", "project_pipeline",
+		"pipeline", "pipeline_version", "pipeline_tag", "execution", "artifact",
+		"toolchain", "tool_version", "custom_tool", "credential", "global_variable",
+		"agent_node", "agent_connection", databaseProfiles, "agent_remote_task", "agent_command", "agent_transfer",
+	} {
+		if _, err := db.TableFields(ctx, table); err != nil {
+			db.Close(ctx)
+			return nil, fmt.Errorf("读取本地表 %s 的字段: %w", table, err)
+		}
+	}
 	return db, nil
 }
 

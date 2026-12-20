@@ -164,5 +164,6 @@ CSV 使用 UTF-8，导出包含 BOM，可选逗号、分号或制表符。`\N` �
 - openGauss 等驱动也可能忽略取数提示。JVM 的堆、直接缓冲、元空间和本地库分别占用内存。按主机容量调整最大会话数。
 - **驱动不可用**　确认当前选择的 Agent 在线并开启了数据库能力，检查 Agent 的 DNS、代理、Maven 出站网络和本地缓存。仅桌面联网无法完成下载。
 - **MySQL 首次认证失败**　遇到 `Public Key Retrieval is not allowed` 时，使用可信的数据库 TLS 和与证书匹配的主机名。不同驱动的 TLS 能力见[连接差异](internal/dbdrivers/README.md#连接差异)。
-- **Doris Flight SQL 无法取数**　核对 FE 和 BE 的 Flight 服务端口、公告地址和 Agent 出站权限。也可选择 FE 的 MySQL 协议驱动。StarRocks 连接可填写 `catalog.database`。openGauss 使用 `org.opengauss.Driver` 的 `-og` 构建。
+- **Doris Flight SQL 无法取数**　即使已连上 FE 入口，`USE` 和取数还可能使用集群公告的其他地址。用具备权限的账号查看 `SHOW FRONTENDS` 和 `SHOW BACKENDS`，核对两端的主机名、`arrow_flight_sql_port` 及 Agent 出站权限。跨主机或跨容器时，公告中的 `127.0.0.1` 和 `localhost` 会指向 Agent 自己。也可选择 FE 的 MySQL 协议驱动。
+- **其他兼容协议**　StarRocks 连接可填写 `catalog.database`。openGauss 使用 `org.opengauss.Driver` 的 `-og` 构建。
 - **表或 DDL 不可见**　核对目录、模式、对象大小写和登录账号的元数据权限。H2 事务内为避免隐式提交会显示重建 DDL。对于特殊版本或厂商定制驱动，可按[本地扩展说明](internal/dbdrivers/README.md#安装校验与离线扩展)配置。
