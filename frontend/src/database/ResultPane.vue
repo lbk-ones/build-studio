@@ -1,0 +1,131 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, LoaderCircle, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
+import type { Session, Tab } from './workspace'
+import { touch } from './paging'
+import DataGrid from './DataGrid.vue'
+
+const props = defineProps<{
+  tab: Tab
+  session: Session
+  busy: boolean
+  gridBusy: boolean
+  fullscreen: boolean
+  collapsed: boolean
+}>()
+const emit = defineEmits<{
+  close: [index: number]
+  flip: [step: 1 | -1]
+  refresh: []
+  sql: [text: string]
+  sort: [clause: string]
+  filter: [clause: string]
+  running: [active: boolean]
+  transaction: [active: boolean]
+  collapse: []
+  fullscreen: []
+}>()
+const strip = ref<HTMLElement>()
+const result = computed(() => props.tab.results[props.tab.selected])
+const page = computed(() => result.value?.pages[result.value.page])
+const data = computed(() => page.value?.response)
+function activate(index: number) {
+  if (props.gridBusy) return
+  props.tab.selected = index
+  touch(props.tab.results[index])
+  if (props.collapsed) emit('collapse')
+}
+watch(() => result.value?.id, () => {
+  strip.value?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
+</script>
+
+<template>
+  <section class="results" :class="{ contracted: collapsed }">
+    <div class="result-head">
+      <div v-if="result" ref="strip" class="result-strip" role="tablist" aria-label="执行结果">
+        <div v-for="(item, i) in tab.results" :key="item.id" role="tab" tabindex="0"
+          :class="{ failed: item.error }" :title="item.sql.slice(0, 600)" :aria-selected="i === tab.selected"
+          @click="activate(i)" @keydown.enter.self="activate(i)">
+          <CircleAlert v-if="item.error" :size="13" />
+          <Table2 v-else-if="item.pages[item.page]?.response.columns.length" :size="13" />
+          <CheckCircle2 v-else :size="13" />
+          {{ item.title }}
+          <button v-if="tab.kind === 'query'" class="db-btn" :disabled="busy" title="关闭此结果并释放游标" aria-label="关闭结果" @click.stop="emit('close', i)"><X :size="12" /></button>
+        </div>
+      </div>
+      <span v-else class="result-label"><Table2 :size="14" />查询结果</span>
+      <div v-if="result" class="timing">
+        <span v-if="result.pages[0]?.number > 1" title="较早的结果页已从缓存中清理">缓存自第 {{ result.pages[0].number }} 页</span>
+        <span v-if="data?.columns.length">{{ data.columns.length }} 列</span>
+        <Clock3 :size="12" />{{ result.duration.toLocaleString() }} ms
+      </div>
+      <template v-if="tab.kind === 'query'">
+        <button class="db-btn" :title="fullscreen ? '还原布局' : '最大化结果'" aria-label="切换最大化结果" @click="emit('fullscreen')">
+          <Minimize2 v-if="fullscreen" :size="13" /><Maximize2 v-else :size="13" />
+        </button>
+        <button class="db-btn" :title="collapsed ? '展开结果' : '收起结果'" aria-label="切换展开结果" @click="emit('collapse')">
+          <ChevronUp v-if="collapsed" :size="14" /><ChevronDown v-else :size="14" />
+        </button>
+      </template>
+    </div>
+
+    <div v-if="result?.warning" class="result-warning" role="status">{{ result.warning }}</div>
+    <div v-else-if="data?.columns.length && data.message" class="result-warning" role="status">{{ data.message }}</div>
+    <div v-if="result?.error" class="result-error" role="alert">
+      <div><CircleAlert :size="16" /><b>语句执行失败</b></div>
+      <pre>{{ result.error }}</pre>
+      <details><summary>查看提交的 SQL</summary><pre>{{ result.sql }}</pre></details>
+    </div>
+    <div v-else-if="data?.columns.length && page" class="grid-host">
+      <DataGrid :key="result.id" :result="data" :profile="session.profile" :session-id="session.connection.sessionId"
+        :table="tab.kind === 'table' ? tab.table : undefined" :description="tab.description"
+        :source-sql="result.title === '执行计划' ? '' : result.sql" :busy="busy"
+        :page="page.number" :can-previous="result.page > 0" :in-transaction="session.transaction"
+        @refresh="emit('refresh')" @next="emit('flip', 1)" @previous="emit('flip', -1)"
+        @sql="text => emit('sql', text)" @running="active => emit('running', active)"
+        @sort="clause => emit('sort', clause)" @filter="clause => emit('filter', clause)"
+        @transaction="active => emit('transaction', active)" />
+    </div>
+    <div v-else-if="data" class="result-info">
+      <CheckCircle2 class="succeeded" :size="24" />
+      <b>{{ data.affected >= 0 ? '影响 ' + data.affected.toLocaleString() + ' 行' : '执行成功' }}</b>
+      <small>{{ data.message || (session.transaction ? '当前事务尚未提交' : '语句未返回结果集') }}</small>
+    </div>
+    <div v-else-if="session.busy" class="result-info">
+      <LoaderCircle :size="20" class="db-spin" /><span>{{ session.busy }}…</span>
+    </div>
+    <div v-else class="result-info">
+      <Table2 :size="23" />
+      <b>运行 SQL 后在这里查看结果</b>
+      <small><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 运行当前语句或选区　 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd> 运行脚本</small>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.results { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+.results.contracted > :not(.result-head) { display: none; }
+.result-head { height: 34px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 7px; border-bottom: 1px solid var(--line); background: #f9fafe; }
+.result-label, .timing, .result-strip, .result-strip > div { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.result-label, .result-strip { flex: 1; min-width: 0; }
+.result-label { padding-left: 6px; color: var(--muted); font-weight: 600; }
+.result-strip { height: 100%; overflow-x: auto; scrollbar-width: thin; gap: 1px; }
+.result-strip > div { padding: 0 8px; height: 100%; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; }
+.result-strip > div[aria-selected=true] { background: white; color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.result-strip > div.failed { color: var(--ep-color-danger); }
+.result-strip .db-btn { width: 18px; min-width: 18px; height: 18px; padding: 0; }
+.timing { flex-shrink: 0; color: var(--muted); font-size: 11px; padding-right: 5px; }
+.timing span { padding-right: 8px; margin-right: 4px; border-right: 1px solid #d8dbe8; }
+.grid-host { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+.result-warning { padding: 5px 11px; color: #9c6715; background: #fff7e5; font-size: 11px; }
+.result-info { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 10px 18px; text-align: center; color: #8a93ae; overflow: auto; }
+.result-info b { font-size: 13px; color: #606984; }
+.result-info small { line-height: 2; color: #768098; font-size: 11px; }
+.result-info .succeeded { color: var(--ep-color-success); }
+kbd { background: #f8f9fc; border: 1px solid #e3e5ef; border-radius: 4px; font: 11px "Segoe UI", sans-serif; padding: 1px 4px; }
+.result-error { padding: 14px 19px; color: var(--ep-color-danger); overflow: auto; }
+.result-error > div { display: flex; gap: 7px; align-items: center; }
+.result-error pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }
+.result-error details { color: var(--muted); cursor: pointer; }
+</style>

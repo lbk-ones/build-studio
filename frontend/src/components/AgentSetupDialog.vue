@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Events } from '@wailsio/runtime'
 import { Check, Copy, FileKey2, FileJson, ShieldCheck, UploadCloud } from 'lucide-vue-next'
-import { agentConfigJSON, agentHTTPSAddress, agentPort, agentTags, type AgentTemplate } from '../agentSetup'
+import { agentConfigJSON, agentHTTPSAddress, agentPort, agentTags, databaseSetupIssue, type AgentTemplate } from '../agentSetup'
 import { api, copyText, errorText, useStudio, type AgentCertificate, type AgentDeployResult, type Credential } from '../studio'
 import Modal from './Modal.vue'
 import AgentConfigHelp from './AgentConfigHelp.vue'
@@ -26,15 +26,30 @@ const credentialID = ref('')
 const ssh = computed(() => credentials.value.find(item => item.id === credentialID.value))
 const autostart = ref(true)
 const shellEnabled = ref(true)
+const databaseEnabled = ref(false)
+const databaseFileAccess = ref(false)
+const databaseReadOnly = ref(false)
+const databaseMaxSessions = ref(6)
+const databaseIdleMinutes = ref(30)
+const databaseHosts = ref('')
+const database = computed(() => ({
+  enabled: databaseEnabled.value,
+  fileAccess: databaseFileAccess.value,
+  readOnly: databaseReadOnly.value,
+  maxSessions: databaseMaxSessions.value,
+  idleMinutes: databaseIdleMinutes.value,
+  allowedHosts: agentTags(databaseHosts.value),
+}))
+const databaseIssue = computed(() => databaseSetupIssue(database.value))
 const overwrite = ref(false)
 const reviewingOverwrite = ref(false)
 const fingerprint = ref('')
 const progress = ref('')
 const deployment = ref<AgentDeployResult>()
 const json = computed(() => setup.value
-  ? agentConfigJSON(setup.value.template, setup.value.address, ssh.value ? undefined : directory.value, shellEnabled.value)
+  ? agentConfigJSON(setup.value.template, setup.value.address, ssh.value ? undefined : directory.value, shellEnabled.value, database.value)
   : '')
-const ready = computed(() => !!name.value.trim() && !!max.value && (ssh.value ? !!target.value.trim() : !!json.value))
+const ready = computed(() => !databaseIssue.value && !!name.value.trim() && !!max.value && (ssh.value ? !!target.value.trim() : !!json.value))
 const port = computed(() => agentPort(target.value) || '443')
 const remoteDirectory = computed(() => '~/buildstudio-agent-' + port.value)
 
@@ -50,7 +65,7 @@ onMounted(async () => {
 onUnmounted(() => unsubscribe?.())
 // 覆盖确认只对选定的主机、账户和端口有效。
 watch([target, credentialID], () => { overwrite.value = false })
-watch([target, credentialID, autostart, shellEnabled, overwrite, name, tags, max], () => {
+watch([target, credentialID, autostart, shellEnabled, database, overwrite, name, tags, max], () => {
   reviewingOverwrite.value = false
   fingerprint.value = ''
   problem.value = ''
@@ -122,6 +137,7 @@ async function add(step: 'start' | 'overwrite' | 'fingerprint' = 'start') {
     const result = await api.DeployAgent({
       node, credentialId: credential.id, revision: credential.revision,
       confirmedFingerprint: confirmed, autostart: autostart.value, shellEnabled: shellEnabled.value, overwrite: overwrite.value,
+      database: databaseEnabled.value ? database.value : undefined,
     })
     if (result.fingerprint) {
       fingerprint.value = result.fingerprint
@@ -202,9 +218,25 @@ async function retryTest() {
         <el-form v-else label-position="top" :disabled="!!busy || !!addedID" @submit.prevent>
           <el-form-item label="服务器上的证书目录">
             <el-input v-model="directory" placeholder="/etc/buildstudio/tls 或 D:\Agent\tls" />
-            <small v-if="setup && !json" class="warning" role="alert">请填写服务器上的绝对路径。</small>
+            <small v-if="setup && !json && !databaseIssue" class="warning" role="alert">请填写服务器上的绝对路径。</small>
           </el-form-item>
         </el-form>
+        <div class="deploy-options">
+          <el-checkbox v-model="databaseEnabled" :disabled="!!busy || !!addedID">开启数据库中转</el-checkbox>
+          <el-checkbox v-if="databaseEnabled" v-model="databaseReadOnly" :disabled="!!busy || !!addedID">强制只读</el-checkbox>
+          <el-checkbox v-if="databaseEnabled" v-model="databaseFileAccess" :disabled="!!busy || !!addedID">允许 H2 和 SQLite</el-checkbox>
+        </div>
+        <div v-if="databaseEnabled" class="db-policy">
+          <p>Agent 需 JDK 17+。目标列表留空时，所有已授权控制端可连接 Agent 能访问的数据库。</p>
+          <el-input v-model="databaseHosts" :disabled="!!busy || !!addedID" aria-label="允许的数据库目标"
+            placeholder="限制目标，如 db:3306, pg:5432" clearable />
+          <div class="form-grid">
+            <label>连接上限 <el-input-number v-model="databaseMaxSessions" :min="1" :max="32" :precision="0" :disabled="!!busy || !!addedID" size="small" /></label>
+            <label>空闲分钟 <el-input-number v-model="databaseIdleMinutes" :min="1" :max="1440" :precision="0" :disabled="!!busy || !!addedID" size="small" /></label>
+          </div>
+          <small v-if="databaseIssue" class="warning" role="alert">{{ databaseIssue }}</small>
+        </div>
+        <p v-if="databaseEnabled && databaseFileAccess" class="warning">文件库 SQL 可能访问 Agent 本地文件或执行代码。仅向可信控制端开放，建议使用专用低权限账户。</p>
         <div class="preview">
           <header>
             <strong><FileJson :size="15" />agent.json</strong>
@@ -213,7 +245,7 @@ async function retryTest() {
             </el-button>
           </header>
           <pre v-if="json" tabindex="0" aria-label="Agent JSON 配置">{{ json }}</pre>
-          <div v-else class="placeholder">{{ setup ? '填写证书目录后预览配置' : '生成证书后将在这里显示配置' }}</div>
+          <div v-else class="placeholder">{{ databaseIssue ? '请检查数据库中转参数' : setup ? '填写证书目录后预览配置' : '生成证书后将在这里显示配置' }}</div>
         </div>
         <p v-if="copied && json && copied !== json" class="warning" role="status">配置已更改，请重新复制。</p>
         <p v-if="ssh">通过 SFTP 上传程序、证书、私钥和配置。以 SSH 账户启动并启用节点，自动测试 HTTPS 连接。<template v-if="!overwrite">已有目录不会覆盖。</template></p>
@@ -310,6 +342,9 @@ details :deep(.agent-controllers-hint) { margin-top: 10px; }
 .deploy-info { padding: 10px 12px; border-radius: 9px; background: #f5f2ff; font-size: 12px; overflow-wrap: anywhere; }
 .deploy-options { display: flex; flex-wrap: wrap; column-gap: 16px; }
 .deploy-options .ep-checkbox { margin-right: 0; }
+.db-policy { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.db-policy label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 12px; }
+.db-policy .ep-input-number { flex: 1; min-width: 85px; max-width: 120px; }
 .deploy-info strong { color: var(--accent-dark); }
 .deployment, .info-line, .inline-error { margin-bottom: 10px; text-align: left; overflow-wrap: anywhere; }
 .deployment { display: grid; gap: 6px; font-size: 12px; }

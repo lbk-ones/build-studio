@@ -48,6 +48,9 @@ func (s *Studio) reserveMaintenance(id string) (func(), error) {
 	g := s.agents
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if session := g.sessions[id]; session != nil && session.databaseBusy() {
+		return nil, errors.New("请先断开该节点的数据库连接并等待驱动下载结束")
+	}
 	if session := g.sessions[id]; session != nil && (len(session.terminals) > 0 || session.shell != nil && session.shell.update.State == p.Running && time.Now().Before(session.shell.expires)) {
 		return nil, errors.New("请先关闭该节点的原生会话并等待 Shell 命令结束")
 	}

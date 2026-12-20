@@ -7,6 +7,7 @@ export {
 };
 
 export type {
+    DatabaseScript,
     DesktopInfo,
     UpdateInfo
 } from "./models.js";

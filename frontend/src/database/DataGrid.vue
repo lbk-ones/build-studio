@@ -1,0 +1,532 @@
+<script setup lang="ts">
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { Braces, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns3, Copy, CopyPlus,
+  Download, Eye, EyeOff, FileText, KeyRound, Maximize2, Pencil, Pin, PinOff, Plus, RefreshCw, Search,
+  Sigma, Table2, Trash2, Upload, X } from 'lucide-vue-next'
+import Modal from '../components/Modal.vue'
+import { copyText, errorText, useStudio } from '../studio'
+import type { Column, DBObject, Profile, Response } from './api'
+import { quote, tableSQL } from './dialect'
+import { columnWindow, copyRange, filterDraft, gridLayout, gutter, headerHeight, inside, measuredWidth, rectangle,
+  prettyJSON, rowHeight, rowWindow, searchRows, selectionStats, type CopyFormat, type LayoutColumn, type Point } from './grid'
+import { editBlock, type EditMode } from './gridEdit'
+import GridRowEditor from './GridRowEditor.vue'
+import TransferDialog from './TransferDialog.vue'
+
+const props = defineProps<{
+  result: Response; profile: Profile; sessionId: string; table?: DBObject; description?: Response
+  sourceSql?: string; busy: boolean; page: number; canPrevious: boolean; inTransaction: boolean
+}>()
+const emit = defineEmits<{
+  next: []; previous: []; refresh: []; sql: [text: string]; running: [active: boolean]; transaction: [active: boolean]
+  sort: [clause: string]; filter: [clause: string]
+}>()
+const store = useStudio()
+const databaseActive = inject('databaseActive', computed(() => true))
+const viewport = ref<HTMLElement>()
+const columnBox = ref<HTMLInputElement>()
+const searchBox = ref<HTMLInputElement>()
+const surface = ref<HTMLElement>()
+const pos = reactive({ left: 0, top: 0, width: 780, height: 250 })
+const widths = ref<number[]>([])
+const hidden = ref(new Set<number>())
+const pin = ref(-1)
+const columnsOpen = ref(false)
+const columnQuery = ref('')
+const columnTop = ref(0)
+const columnList = ref<HTMLElement>()
+const showSearch = ref(false)
+const keyword = ref('')
+const filter = ref('')
+const match = ref(0)
+const inspecting = ref(false)
+const statsOpen = ref(false)
+const pretty = ref(true)
+const transfer = ref<'import' | 'export'>()
+const editing = ref<EditMode>()
+const menu = ref<{ x: number; y: number }>()
+const anchor = ref<Point>({ row: 0, col: 0 })
+const focus = ref<Point>({ row: 0, col: 0 })
+const focused = computed(() => layout.value.fields[focus.value.col])
+const cell = computed(() => props.result.rows[focus.value.row]?.[focused.value?.index])
+const range = computed(() => rectangle(anchor.value, focus.value))
+const selection = computed(() => {
+  const { top, left, bottom, right } = range.value
+  const fields = layout.value.fields.slice(left, right + 1)
+  return { columns: fields.map(field => field.column.name),
+    rows: props.result.rows.slice(top, bottom + 1).map(row => fields.map(field => row[field.index])) }
+})
+const layout = computed(() => gridLayout(props.result.columns, widths.value, hidden.value, pin.value, pos.width))
+const stats = computed(() => selectionStats(selection.value.rows))
+const rowIds = computed(() => rowWindow(props.result.rows.length, pos.top, pos.height))
+const visible = computed(() => columnWindow(layout.value.fields, pos.left, pos.width, pin.value))
+const pinWidth = computed(() => layout.value.fields[0]?.index === pin.value ? layout.value.fields[0].width : 0)
+const hasRows = computed(() => !!props.result.rows.length)
+const writable = computed(() => props.table && /^(BASE )?TABLE$/i.test(props.table.type)
+  && !props.profile.readOnly && !props.result.readOnly && !props.description?.readOnly)
+const metadata = computed(() => props.description?.columns ?? [])
+const ready = computed(() => !!writable.value && metadata.value.length > 0 && !props.description?.truncated)
+const byName = computed(() => new Map(metadata.value.map(col => [col.name, col])))
+const blocked = computed(() => editBlock(props.profile.engine, metadata.value, props.result, focus.value.row))
+const hitList = computed(() => searchRows(props.result.rows, layout.value.fields, filter.value))
+const namedColumns = computed(() => {
+  const q = columnQuery.value.trim().toLowerCase()
+  return props.result.columns.map((column, index) => ({ column, index }))
+    .filter(({ column }) => !q || (column.name + ' ' + column.type + ' ' + (byName.value.get(column.name)?.comment || '')).toLowerCase().includes(q))
+})
+const listed = computed(() => {
+  const start = Math.max(0, Math.floor(columnTop.value / 40) - 3)
+  return namedColumns.value.slice(start, start + 40).map((field, i) => ({ ...field, top: (i + start) * 40 }))
+})
+const jsonText = computed(() => prettyJSON(cell.value ?? ''))
+
+let dragging = false
+let resizing: { index: number; origin: number; width: number } | undefined
+let searchTimer: ReturnType<typeof setTimeout>
+let observer: ResizeObserver | undefined
+function measure() {
+  const el = viewport.value
+  if (el) Object.assign(pos, { top: el.scrollTop, left: el.scrollLeft, width: el.clientWidth, height: el.clientHeight })
+}
+function dragColumn(event: PointerEvent) {
+  if (!resizing) return
+  widths.value[resizing.index] = Math.min(1200, Math.max(74, resizing.width + event.clientX - resizing.origin))
+}
+function stopDrag() { dragging = false; resizing = undefined }
+function onOutside(e: Event) {
+  if (!(e.target as Element)?.closest?.('.grid-menu, .copy-trigger')) menu.value = undefined
+}
+onMounted(() => {
+  measure()
+  observer = new ResizeObserver(measure)
+  if (viewport.value) observer.observe(viewport.value)
+  window.addEventListener('pointermove', dragColumn)
+  window.addEventListener('pointerup', stopDrag)
+  window.addEventListener('pointercancel', stopDrag)
+  window.addEventListener('pointerdown', onOutside, true)
+  window.addEventListener('blur', stopDrag)
+})
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer)
+  observer?.disconnect()
+  window.removeEventListener('pointermove', dragColumn)
+  window.removeEventListener('pointerup', stopDrag)
+  window.removeEventListener('pointercancel', stopDrag)
+  window.removeEventListener('pointerdown', onOutside, true)
+  window.removeEventListener('blur', stopDrag)
+})
+function place(point: Point, extend = false, reveal = false) {
+  const row = Math.max(0, Math.min(props.result.rows.length - 1, point.row))
+  const col = Math.max(0, Math.min(layout.value.fields.length - 1, point.col))
+  if (!extend) anchor.value = { row, col }
+  focus.value = { row, col }
+  const el = viewport.value
+  if (!reveal || !el) return
+  const field = layout.value.fields[col]
+  if (field && field.index !== pin.value) {
+    const margin = gutter + pinWidth.value
+    if (field.left < el.scrollLeft + margin) el.scrollLeft = field.left - margin
+    else if (field.left + field.width > el.scrollLeft + el.clientWidth)
+      el.scrollLeft = Math.min(field.left - margin, field.left + field.width - el.clientWidth)
+  }
+  if (row * rowHeight < el.scrollTop) el.scrollTop = row * rowHeight
+  else if ((row + 1) * rowHeight + headerHeight > el.scrollTop + el.clientHeight)
+    el.scrollTop = (row + 1) * rowHeight + headerHeight - el.clientHeight
+  measure()
+}
+function select(row: number, col: number, event?: PointerEvent) {
+  if (event && event.button !== 0) return
+  viewport.value?.focus({ preventScroll: true })
+  place({ row, col }, event?.shiftKey)
+  dragging = !!event
+}
+function whole(row = -1, col = -1) {
+  viewport.value?.focus({ preventScroll: true })
+  place({ row: Math.max(row, 0), col: Math.max(col, 0) })
+  place({ row: row < 0 ? props.result.rows.length - 1 : row, col: col < 0 ? layout.value.fields.length - 1 : col }, true)
+}
+function fieldStyle(field: LayoutColumn) {
+  return { left: (field.index === pin.value ? pos.left + gutter : field.left) + 'px', width: field.width + 'px' }
+}
+function toggleColumn(index: number) {
+  if (hidden.value.has(index)) hidden.value.delete(index)
+  else if (layout.value.fields.length > 1) {
+    if (pin.value === index) pin.value = -1
+    hidden.value.add(index)
+  }
+  place(focus.value)
+}
+function jump(index: number) {
+  hidden.value.delete(index)
+  const order = layout.value.fields.findIndex(f => f.index === index)
+  place({ row: focus.value.row, col: order }, false, true)
+  viewport.value?.focus({ preventScroll: true })
+}
+function togglePin(index: number) {
+  pin.value = pin.value === index ? -1 : index
+  jump(index)
+  menu.value = undefined
+}
+function toggleColumns() {
+  columnsOpen.value = !columnsOpen.value
+  if (columnsOpen.value) {
+    columnTop.value = 0
+    columnQuery.value = ''
+    void nextTick(() => columnBox.value?.focus())
+  }
+}
+function toggleFind() {
+  showSearch.value = !showSearch.value
+  if (showSearch.value) void nextTick(() => searchBox.value?.focus())
+  else { keyword.value = ''; viewport.value?.focus() }
+}
+function find(step: number) {
+  const hits = hitList.value
+  if (!hits.length) return
+  match.value = (match.value + step + hits.length) % hits.length
+  place(hits[match.value], false, true)
+}
+watch(keyword, text => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => { filter.value = text; match.value = 0; find(0) }, 140)
+})
+watch(columnQuery, () => { if (columnList.value) columnList.value.scrollTop = 0; columnTop.value = 0 })
+watch(hitList, hits => { if (match.value >= hits.length) match.value = 0 })
+watch(() => props.result, (result, previous) => {
+  if (!previous || previous.columns.length !== result.columns.length || result.columns.some((c, i) => c.name !== previous.columns[i].name)) {
+    const sample = result.rows.slice(0, 40)
+    widths.value = result.columns.map((column, i) => measuredWidth(column, sample, i))
+    hidden.value.clear()
+    pin.value = -1
+  }
+  menu.value = undefined
+  statsOpen.value = false
+  inspecting.value = false
+  if (viewport.value) viewport.value.scrollTop = 0
+  place({ row: 0, col: focus.value.col })
+  match.value = 0
+  if (filter.value) void nextTick(() => find(0))
+}, { immediate: true })
+async function copy(format: CopyFormat = 'value', data?: string) {
+  menu.value = undefined
+  try {
+    await copyText(data ?? copyRange(props.result.rows, layout.value.fields, range.value, format))
+    store.tell('已复制到剪贴板')
+  } catch (error) { store.tell(errorText(error)) }
+}
+function openMenu(event: MouseEvent, row?: number, col?: number) {
+  if (row !== undefined && col !== undefined && !inside(range.value, row, col)) select(row, col)
+  const rect = surface.value?.getBoundingClientRect()
+  if (!rect) return
+  const width = Math.min(212, rect.width)
+  menu.value = { x: Math.max(0, Math.min(rect.width - width, event.clientX - rect.left)),
+    y: Math.max(0, Math.min(rect.height - 275, event.clientY - rect.top)) }
+  viewport.value?.focus({ preventScroll: true })
+}
+function key(e: KeyboardEvent) {
+  if (e.isComposing) return
+  const ctrl = e.ctrlKey || e.metaKey
+  const key = e.key.toLowerCase()
+  const target = { ...focus.value }
+  const jumpRows = Math.max(1, Math.floor((pos.height - headerHeight) / rowHeight))
+  if (ctrl && key === 'c') void copy(e.shiftKey ? 'tsv' : 'value')
+  else if (ctrl && key === 'a') whole()
+  else if (ctrl && key === 'f') toggleFind()
+  else if (ctrl && key === 'g') toggleColumns()
+  else if (key === 'escape') { menu.value = undefined; columnsOpen.value = false; place(target) }
+  else if (key === 'enter' && !ctrl && hasRows.value) inspecting.value = true
+  else if (key === 'f2' && ready.value && !blocked.value && !props.busy) editing.value = 'update'
+  else {
+    if (key === 'arrowup') target.row--
+    else if (key === 'arrowdown') target.row++
+    else if (key === 'arrowleft') target.col--
+    else if (key === 'arrowright') target.col++
+    else if (key === 'pageup') target.row -= jumpRows
+    else if (key === 'pagedown') target.row += jumpRows
+    else if (key === 'home') { target.col = 0; if (ctrl) target.row = 0 }
+    else if (key === 'end') { target.col = layout.value.fields.length - 1; if (ctrl) target.row = props.result.rows.length - 1 }
+    else return
+    place(target, e.shiftKey, true)
+  }
+  e.preventDefault()
+  e.stopPropagation()
+}
+function saved() {
+  editing.value = undefined
+  transfer.value = undefined
+  emit('refresh')
+}
+function sqlForColumns() {
+  if (props.table) emit('sql', tableSQL(props.profile.engine, props.table, layout.value.fields.slice(range.value.left, range.value.right + 1).map(f => f.column.name)))
+  menu.value = undefined
+}
+function draft(direction?: 'ASC' | 'DESC') {
+  menu.value = undefined
+  if (!props.table || !focused.value) return
+  const column = focused.value.column
+  const name = quote(props.profile.engine, column.name)
+  if (direction) { emit('sort', name + ' ' + direction); return }
+  const { top, bottom } = range.value
+  const cells = props.result.rows.slice(top, bottom + 1).map(row => row[focused.value!.index])
+  try { emit('filter', filterDraft(props.profile.engine, name, column, cells)) }
+  catch (error) { store.tell(errorText(error)) }
+}
+</script>
+<template>
+  <section ref="surface" class="db-grid">
+    <div class="tools">
+      <button v-if="table" title="刷新表数据" aria-label="刷新表数据" :disabled="busy" @click="emit('refresh')"><RefreshCw :size="14" /></button>
+      <template v-if="writable">
+        <button title="新增行" aria-label="新增行" :disabled="!ready || busy" @click="editing = 'insert'"><Plus :size="15" /></button>
+        <button :title="blocked || '编辑行 · F2'" aria-label="编辑行" :disabled="!ready || busy || !!blocked" @click="editing = 'update'"><Pencil :size="14" /></button>
+        <button title="复制为新行" aria-label="复制为新行" :disabled="!ready || busy || !hasRows || result.truncated" @click="editing = 'duplicate'"><CopyPlus :size="15" /></button>
+        <button :title="blocked || '删除行'" aria-label="删除行" class="danger" :disabled="!ready || busy || !!blocked" @click="editing = 'delete'"><Trash2 :size="14" /></button>
+        <i />
+      </template>
+      <button title="搜索列并定位 · Ctrl+G" :class="{ active: columnsOpen }" :aria-expanded="columnsOpen" @click="toggleColumns">
+        <Columns3 :size="14" />列<span v-if="hidden.size"> {{ layout.fields.length }}/{{ result.columns.length }}</span>
+      </button>
+      <button title="查找当前页 · Ctrl+F" aria-label="查找当前页" :class="{ active: showSearch }" @click="toggleFind"><Search :size="15" /></button>
+      <button class="copy-trigger" title="复制与更多操作" @click="menu ? menu = undefined : openMenu($event)"><Copy :size="14" />复制<ChevronDown :size="11" /></button>
+      <button title="查看单元格 · Enter" aria-label="查看单元格" :disabled="!hasRows" @click="inspecting = true"><Maximize2 :size="14" /></button>
+      <span class="spacer" />
+      <button v-if="writable" :disabled="!ready || busy" title="从 CSV 或 JSON 导入" @click="transfer = 'import'"><Upload :size="14" />导入</button>
+      <button :disabled="busy" title="导出 CSV 或 JSON" @click="transfer = 'export'"><Download :size="14" />导出</button>
+    </div>
+    <div v-if="showSearch" class="find">
+      <Search :size="14" />
+      <input ref="searchBox" v-model="keyword" aria-label="查找当前页" placeholder="查找当前页中的值，回车定位" @keydown.enter.prevent="find($event.shiftKey ? -1 : 1)" @keydown.esc="toggleFind">
+      <span v-if="filter">{{ hitList.length ? match + 1 : 0 }} / {{ hitList.length }}</span>
+      <button :disabled="!hitList.length" aria-label="上一处" @click="find(-1)"><ChevronUp :size="14" /></button>
+      <button :disabled="!hitList.length" aria-label="下一处" @click="find(1)"><ChevronDown :size="14" /></button>
+      <button aria-label="关闭查找" @click="toggleFind"><X :size="14" /></button>
+    </div>
+    <div class="grid-body">
+      <div ref="viewport" tabindex="0" role="grid" :aria-rowcount="result.rows.length" :aria-colcount="layout.fields.length"
+        aria-label="查询数据" class="viewport" @scroll="measure(); menu = undefined" @keydown="key">
+        <div class="sheet" :style="{ width: layout.width + 'px', height: headerHeight + result.rows.length * rowHeight + 'px' }">
+          <div class="heads" role="row">
+            <button class="gutter corner" title="选择全部 · Ctrl+A" @click="whole()"><Table2 :size="14" /></button>
+            <div v-for="f in visible" :key="f.index" class="field head" role="columnheader" :aria-colindex="f.order+1"
+              :class="{ pinned: f.index === pin, marked: f.order >= range.left && f.order <= range.right }"
+              :style="fieldStyle(f)" :title="[f.column.name, f.column.type, byName.get(f.column.name)?.comment].filter(Boolean).join(' · ')"
+              @click="whole(-1, f.order)" @contextmenu.prevent="whole(-1, f.order); openMenu($event)">
+              <b><Pin v-if="pin === f.index" :size="11" /><KeyRound v-if="byName.get(f.column.name)?.primaryKey" class="key" :size="12" />
+                <span>{{ f.column.name }}</span>
+              </b>
+              <small>{{ f.column.type }}</small>
+              <button :aria-label="'复制列名 ' + f.column.name" title="复制列名" class="copy-name" @click.stop="copy('header', f.column.name)"><Copy :size="12" /></button>
+              <div class="resize" title="拖动调整列宽，双击自适应" @click.stop
+                @pointerdown.stop.prevent="resizing = { index: f.index, width: f.width, origin: $event.clientX }"
+                @dblclick.stop="widths[f.index] = measuredWidth(f.column, result.rows, f.index, 780)" />
+            </div>
+          </div>
+          <div v-for="row in rowIds" :key="row" role="row" :aria-rowindex="row+1" class="data-row"
+            :style="{ top: headerHeight + row * rowHeight + 'px' }" :class="{ even: row % 2 === 1 }">
+            <button class="gutter" :class="{ marked: row >= range.top && row <= range.bottom }" @click="whole(row)">{{ row + 1 }}</button>
+            <div v-for="f in visible" :key="f.index" role="gridcell" :aria-colindex="f.order+1" class="field value"
+              :aria-selected="inside(range, row, f.order)" :style="fieldStyle(f)"
+              :class="{ pinned: f.index === pin, current: focus.row === row && focus.col === f.order, nil: result.rows[row][f.index] === null,
+                found: filter && (result.rows[row][f.index] ?? 'NULL').toLowerCase().includes(filter.toLowerCase()) }"
+              @pointerdown.prevent="select(row, f.order, $event)" @pointerenter="dragging && place({ row, col: f.order }, true)"
+              @contextmenu.prevent="openMenu($event, row, f.order)" @dblclick="inspecting = true">
+              {{ result.rows[row][f.index] === null ? 'NULL' : result.rows[row][f.index]?.slice(0, 500) }}
+            </div>
+          </div>
+        </div>
+        <div v-if="!hasRows" class="empty">查询完成，没有匹配的行</div>
+      </div>
+      <aside v-if="columnsOpen" class="navigator">
+        <div class="find">
+          <Search :size="13" />
+          <input ref="columnBox" v-model="columnQuery" placeholder="列名、类型或备注" aria-label="搜索列" @keydown.esc="toggleColumns"
+            @keydown.enter="namedColumns.length && jump(namedColumns[0].index)">
+          <button title="关闭" aria-label="关闭列面板" @click="toggleColumns"><X :size="14" /></button>
+        </div>
+        <div class="nav-row"><span>{{ namedColumns.length }} 列</span><span class="spacer" />
+          <button :disabled="!hidden.size" @click="hidden.clear(); place(focus)">全部显示</button>
+          <button @click="copy('header', namedColumns.map(item => item.column.name).join(', '))">复制列名</button>
+        </div>
+        <div ref="columnList" class="column-list" @scroll="columnTop = columnList?.scrollTop || 0">
+          <div :style="{ height: namedColumns.length * 40 + 'px', position: 'relative' }">
+            <div v-for="item in listed" :key="item.index" :style="{ top: item.top + 'px' }" class="nav-entry" :class="{ active: focused?.index === item.index }">
+              <button :title="hidden.has(item.index) ? '显示列' : '隐藏列'" :aria-label="'切换列 ' + item.column.name"
+                :disabled="!hidden.has(item.index) && layout.fields.length === 1" @click="toggleColumn(item.index)">
+                <EyeOff v-if="hidden.has(item.index)" :size="13" /><Eye v-else :size="13" />
+              </button>
+              <button class="jump" :title="'定位 ' + item.column.name" @click="jump(item.index)">
+                <span>{{ item.index + 1 }} · {{ item.column.name }}</span>
+                <small>{{ item.column.type }} {{ byName.get(item.column.name)?.comment }}</small>
+              </button>
+              <button title="复制列名" aria-label="复制列名" @click="copy('header', item.column.name)"><Copy :size="12" /></button>
+              <button :title="pin === item.index ? '取消固定' : '固定到最左侧'" aria-label="固定到最左侧" @click="togglePin(item.index)">
+                <PinOff v-if="pin === item.index" :size="13" /><Pin v-else :size="13" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+    <footer class="grid-footer">
+      <span>本页 {{ result.rows.length.toLocaleString() }} 行 · {{ layout.fields.length }} 列</span>
+      <button v-if="hasRows" title="查看选区统计" aria-label="查看选区统计" @click="statsOpen = true">
+        <Sigma :size="13" /><span class="selection-count">{{ range.bottom - range.top + 1 }} × {{ range.right - range.left + 1 }} 已选</span>
+      </button>
+      <span v-if="result.truncated" class="warn" title="部分长字段被截断，无法完整导出或编辑">数据已截断</span>
+      <span v-else-if="writable && !ready" class="warn">未取得完整列定义</span>
+      <span v-else-if="result.readOnly || profile.readOnly" class="light">只读</span>
+      <span class="spacer" />
+      <button title="上一页" aria-label="上一页" :disabled="busy || !canPrevious || page <= 1" @click="emit('previous')"><ChevronLeft :size="15" /></button>
+      <span>第 {{ page }} 页</span>
+      <button title="下一页" aria-label="下一页" :disabled="busy || !result.more" @click="emit('next')"><ChevronRight :size="15" /></button>
+    </footer>
+    <div v-if="menu" class="grid-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }">
+      <template v-if="table && focused">
+        <button :disabled="busy || !hasRows || result.truncated || range.left !== range.right" @click="draft()">用选中值填入筛选条件</button>
+        <div class="sort-actions">
+          <button :disabled="busy" @click="draft('ASC')"><ChevronUp :size="13" />填入升序</button>
+          <button :disabled="busy" @click="draft('DESC')"><ChevronDown :size="13" />填入降序</button>
+        </div>
+      </template>
+      <button :disabled="!hasRows" @click="copy()"><Copy :size="13" />复制选区 <kbd>Ctrl+C</kbd></button>
+      <button @click="copy('header')">复制所选列名</button>
+      <button @click="copy('header', result.columns.map(c => c.name).join(', '))">复制所有列名</button>
+      <button @click="copy('tsv')">含表头复制 <kbd>Ctrl+Shift+C</kbd></button>
+      <button @click="copy('csv')">复制为 CSV</button>
+      <button @click="copy('json')">复制为 JSON</button>
+      <button :disabled="!hasRows" @click="statsOpen = true; menu = undefined">查看选区统计</button>
+      <button v-if="table" @click="sqlForColumns">生成所选列的 SELECT</button>
+      <button v-if="focused" @click="togglePin(focused.index)">{{ pin === focused.index ? '取消固定' : '固定当前列' }}</button>
+      <button v-if="focused && layout.fields.length > 1" @click="toggleColumn(focused.index); menu = undefined">隐藏当前列</button>
+    </div>
+    <Modal v-if="statsOpen && databaseActive" title="选区统计" @close="statsOpen = false">
+      <dl class="grid-stats">
+        <dt>单元格</dt><dd>{{ stats.total.toLocaleString() }}</dd>
+        <dt>NULL</dt><dd>{{ stats.nulls.toLocaleString() }}</dd>
+        <dt>空白</dt><dd>{{ stats.blanks.toLocaleString() }}</dd>
+        <dt>数值</dt><dd>{{ stats.numeric.toLocaleString() }}</dd>
+        <template v-if="stats.numeric">
+          <dt>合计</dt><dd>{{ stats.sum }}</dd>
+          <dt>最小值</dt><dd>{{ stats.min }}</dd>
+          <dt>最大值</dt><dd>{{ stats.max }}</dd>
+        </template>
+      </dl>
+      <small>仅统计本页选区。数值包含数字文本，最多 256 个字符，指数绝对值不超过 256。</small>
+      <p v-if="result.truncated" class="stats-warning">本页含截断字段，统计仅使用已显示的内容。</p>
+      <template #footer>
+        <el-button @click="statsOpen = false">关闭</el-button>
+        <el-button v-if="stats.numeric" type="primary" @click="copy('value', stats.sum)">复制合计</el-button>
+      </template>
+    </Modal>
+    <Modal v-if="inspecting && focused && databaseActive" :title="focused.column.name + ' · 第 ' + (focus.row + 1) + ' 行'" wide @close="inspecting = false">
+      <div class="viewer-meta">
+        <span>{{ focused.column.type }}</span>
+        <span>{{ cell === null ? 'NULL' : (cell?.length ?? 0).toLocaleString() + ' 字符' }}</span>
+        <span class="spacer" />
+        <button v-if="jsonText" @click="pretty = !pretty">
+          <FileText v-if="pretty" :size="14" /><Braces v-else :size="14" />{{ pretty ? '原始内容' : '格式化 JSON' }}
+        </button>
+      </div>
+      <pre class="viewer">{{ pretty && jsonText ? jsonText : (cell ?? 'NULL') }}</pre>
+      <template #footer>
+        <el-button @click="inspecting = false">关闭</el-button>
+        <el-button type="primary" @click="copy('value', cell ?? 'NULL')"><Copy :size="14" />复制原始值</el-button>
+      </template>
+    </Modal>
+    <GridRowEditor v-if="editing && table" :mode="editing" :result="result" :row="focus.row" :table="table"
+      :columns="metadata" :session-id="sessionId" :profile="profile" :in-transaction="inTransaction"
+      @running="emit('running', $event)" @transaction="emit('transaction', $event)" @saved="saved" @close="editing = undefined" />
+    <TransferDialog v-if="transfer" :mode="transfer" :profile="profile" :session-id="sessionId" :result="result"
+      :source-sql="sourceSql || ''" :selection="selection" :columns="metadata" :table="table" :in-transaction="inTransaction"
+      @running="emit('running', $event)" @transaction="emit('transaction', $event)" @saved="saved" @close="transfer = undefined" />
+  </section>
+</template>
+<style scoped>
+.db-grid {
+  min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column;
+  color: var(--text); background: white; font-size: 12px; line-height: 1.35; container-type: inline-size;
+}
+.tools, .find, .grid-footer, .viewer-meta, .nav-row, .nav-entry {
+  display: flex; align-items: center; gap: 3px; padding: 3px 7px;
+}
+.tools, .grid-footer, .find { flex-shrink: 0; border-bottom: 1px solid var(--line); }
+.tools { min-height: 34px; overflow-x: auto; scrollbar-width: thin; }
+.tools i { flex: none; width: 1px; height: 16px; background: var(--line); margin: 0 2px; }
+.spacer { flex: 1; }
+.db-grid button:not(.ep-button), .viewer-meta button {
+  display: inline-flex; flex: none; justify-content: center; align-items: center; gap: 4px;
+  min-width: 24px; height: 26px; padding: 0 6px; color: #505b74; background: transparent;
+  border: 0; border-radius: 5px; white-space: nowrap; font-size: 12px;
+}
+.db-grid button:not(.ep-button):hover:enabled, .viewer-meta button:hover, .db-grid .tools button.active {
+  color: var(--accent-dark); background: #eeebff;
+}
+.db-grid .tools button.danger:hover:enabled { background: #fff0f2; color: #b02c46; }
+.db-grid button:disabled { cursor: default; opacity: .42; }
+.grid-body { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
+.viewport { position: relative; flex: 1; min-width: 0; overflow: auto; outline: 0; user-select: none; scrollbar-width: thin; }
+.sheet { position: relative; min-width: 100%; }
+.heads, .data-row { left: 0; width: 100%; }
+.heads { position: sticky; top: 0; z-index: 4; height: 40px; background: #f4f6fa; box-shadow: 0 1px #dfe3ee; }
+.data-row { position: absolute; height: 28px; background: white; }
+.even { background: #fbfcff; }
+.data-row:hover { background: #f4f7ff; }
+.field { position: absolute; top: 0; height: 100%; padding: 0 9px; border-right: 1px solid #e5e8f2; overflow: hidden; }
+.pinned { z-index: 2; border-right: 1px solid #c6ccdc; background: inherit; box-shadow: 3px 0 5px #20254809; }
+.head { padding-top: 3px; text-align: left; cursor: pointer; }
+.head b { display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; }
+.head .key { color: #b87913; flex-shrink: 0; }
+.head b span, .head small, .jump span, .jump small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.head small, .jump small { color: var(--muted); font-size: 10px; margin-top: 1px; }
+.db-grid .head button.copy-name { display: none; position: absolute; right: 4px; top: 5px; background: #f4f6fa; }
+.head:hover b { padding-right: 18px; }
+.db-grid .head:hover button.copy-name { display: flex; }
+.resize { position: absolute; top: 0; right: 0; bottom: 0; width: 5px; cursor: col-resize; touch-action: none; }
+.resize:hover { background: #b9b4f5; }
+.db-grid button.gutter {
+  position: sticky; z-index: 3; left: 0; width: 50px; height: 100%; padding: 0 9px; font: 11px Inter, sans-serif;
+  justify-content: flex-end; border-right: 1px solid #dfe3ee; border-bottom: 1px solid #ebedf4;
+  background: #f7f8fb; border-radius: 0; color: #768199;
+}
+.db-grid button.corner { justify-content: center; background: #f0f2f8; }
+.db-grid button.gutter.marked, .head.marked { background: #ebe9ff; color: #5343be; }
+.value {
+  line-height: 27px; font-family: "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;
+  white-space: pre; text-overflow: ellipsis; border-bottom: 1px solid #ebedf4; cursor: cell;
+}
+.value.nil { color: #8a93a8; font-style: italic; font-size: 11px; }
+.value[aria-selected=true] { background: #edeaff; }
+.value.found { background: #fff0c2; }
+.value.current { box-shadow: inset 0 0 0 1.5px #7162db; }
+.empty { position: sticky; left: 0; color: var(--muted); padding: 20px; text-align: center; }
+.grid-footer { border-bottom: 0; border-top: 1px solid var(--line); min-height: 30px; padding-block: 1px; font-size: 11px; color: #69738a; gap: 9px; white-space: nowrap; }
+.grid-footer .warn { color: #a06b19; overflow: hidden; text-overflow: ellipsis; }
+.grid-footer .light { color: #5343be; }
+.grid-stats { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; margin: 0 0 14px; max-height: 49vh; overflow: auto; }
+.grid-stats dt { color: var(--muted); }
+.grid-stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; color: var(--text); overflow-wrap: anywhere; user-select: text; }
+.stats-warning { color: #925711; }
+.find { background: #f8f9fc; padding-inline: 9px; color: #606d87; }
+.find input { flex: 1; min-width: 0; height: 26px; border: 0; background: transparent; outline: none; color: var(--text); }
+.navigator { flex: 0 0 min(265px,48%); min-width: 0; border-left: 1px solid #d9ddeb; display: flex; flex-direction: column; }
+.nav-row { font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.column-list { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.nav-entry { position: absolute; left: 0; right: 0; height: 40px; padding: 0 4px; gap: 0; }
+.nav-entry.active, .nav-entry:hover { background: #f1efff; }
+.db-grid .nav-entry button.jump { display: block; text-align: left; flex: 1; min-width: 0; height: 40px; padding-inline: 4px; }
+.grid-menu {
+  position: absolute; z-index: 9; display: flex; flex-direction: column; width: min(212px,100%); max-height: 100%;
+  overflow: auto; padding: 5px; border-radius: 8px; border: 1px solid var(--line); background: white; box-shadow: 0 7px 26px #181b3026;
+}
+.db-grid .grid-menu button { justify-content: flex-start; height: 29px; }
+.sort-actions { display: flex; gap: 6px; border-bottom: 1px solid var(--line); }
+kbd { margin-left: auto; font: 10px Inter, sans-serif; color: var(--muted); }
+.viewer-meta { gap: 12px; font-size: 12px; color: var(--muted); padding: 0; }
+.viewer { margin: 10px 0 0; padding: 14px; border-radius: 6px; border: 1px solid var(--line); background: #f7f8fc; min-height: 160px; max-height: 53vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
+@container (width < 580px) {
+  .tools { gap: 1px; padding-inline: 4px; }
+  .db-grid .tools button { padding-inline: 4px; }
+  .selection-count { display: none; }
+  .navigator { flex-basis: min(232px,65%); }
+}
+</style>

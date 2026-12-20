@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Events, Window } from '@wailsio/runtime'
 import { ElTooltip, type ElTooltipProps } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import { Activity, Box, Braces, CheckCircle2, ChevronRight, CircleAlert, Cpu, FolderGit2, GitFork, KeyRound,
+import { Activity, Box, Braces, CheckCircle2, ChevronRight, CircleAlert, Cpu, Database, FolderGit2, GitFork, KeyRound,
   LayoutDashboard, Minus, MonitorCheck, Package, PanelLeftClose, PanelLeftOpen, Server, Settings, Square, SquareTerminal,
   Terminal, Copy, X } from 'lucide-vue-next'
 import { api, errorText, useStudio } from './studio'
@@ -58,6 +58,7 @@ const groups = [
     { path: '/agents', name: '远程 Agent', icon: Server },
     { path: '/agent-monitor', name: '主机监控', icon: MonitorCheck },
     { path: '/agent-shell', name: 'Agent Shell', icon: Terminal },
+    { path: '/agent-database', name: 'Agent 数据库', icon: Database },
     { path: '/ssh-shell', name: 'SSH 终端', icon: SquareTerminal },
   ] },
   { id: 'delivery', name: '构建交付', items: [
@@ -194,7 +195,7 @@ async function quit(action: string) {
           <TerminalSessionBar v-if="terminals.expanded" />
           <div v-if="store.error" class="inline-error app-error" role="alert"><CircleAlert :size="17" />{{ store.error }}<el-button type="primary" text @click="store.refresh()">重试</el-button></div>
           <RouterView v-slot="{ Component }">
-            <KeepAlive include="AgentShell,SshShell">
+            <KeepAlive include="AgentShell,SshShell,AgentDatabase">
               <component :is="Component" />
             </KeepAlive>
           </RouterView>
@@ -213,7 +214,7 @@ async function quit(action: string) {
     <UpdateDialog />
     <Modal v-if="closeRequest" title="仍有任务在运行" @close="closeRequest = false">
       <p v-if="closeToTray" class="muted">隐藏到托盘后，构建、工具安装和远程会话会继续运行。</p>
-      <p v-else class="muted">退出会取消本机构建和工具安装，停止白名单命令，并断开 Agent 和 SSH 终端及文件传输。远程构建会继续执行，Agent 重连后会同步日志与状态。</p>
+      <p v-else class="muted">退出会取消本机构建和工具安装，停止白名单命令，并断开终端、文件传输和数据库会话。请先处理未提交的事务。远程构建会继续执行，Agent 重连后会同步日志与状态。</p>
       <div class="dialog-actions">
         <el-button @click="closeRequest = false">返回</el-button>
         <el-button v-if="store.info?.tray" :type="closeToTray ? 'primary' : 'default'" @click="quit('tray')">隐藏到托盘</el-button>

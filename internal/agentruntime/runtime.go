@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"build-studio/internal/agentwire"
+	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/coder/websocket"
 )
@@ -24,6 +25,7 @@ type Config struct {
 	TLSCertFile        string            `json:"tlsCertFile"`
 	TLSKeyFile         string            `json:"tlsKeyFile"`
 	Shell              ShellConfig       `json:"shell"`
+	Database           DatabaseConfig    `json:"database"`
 	AgentID            string            `json:"agentId"`
 	Password           string            `json:"password"`
 	Controllers        map[string]string `json:"controllers"`
@@ -48,6 +50,9 @@ type Runtime struct {
 	release     func()
 	cpuUsage    float64
 	monitor     hostMonitor
+	drivers     *dbdrivers.Manager
+	dbSlots     chan struct{}
+	dbDownloads chan struct{}
 }
 
 func Open(root, version string, config Config) (*Runtime, error) {
@@ -59,6 +64,9 @@ func Open(root, version string, config Config) (*Runtime, error) {
 		return nil, fmt.Errorf("listen must be a host:port address")
 	}
 	if err := config.validateShell(); err != nil {
+		return nil, err
+	}
+	if err := config.ValidateDatabase(); err != nil {
 		return nil, err
 	}
 	passwords, err := controllerPasswords(config)
@@ -100,6 +108,15 @@ func Open(root, version string, config Config) (*Runtime, error) {
 	r := &Runtime{
 		config: config, root: root, work: work, version: version, controllers: make(map[string]*controller),
 		inUse: make(map[p.ToolRef]int), release: locked,
+	}
+	if config.Database.Enabled {
+		r.drivers, err = dbdrivers.New(root)
+		if err != nil {
+			r.Close()
+			return nil, err
+		}
+		r.dbSlots = make(chan struct{}, config.Database.MaxSessions)
+		r.dbDownloads = make(chan struct{}, 2)
 	}
 	if err := r.openControllers(passwords); err != nil {
 		r.Close()
@@ -199,8 +216,10 @@ func (r *Runtime) session(parent context.Context, owner *controller, ws *websock
 		r.report(ctx, owner, ws)
 	})
 	hub := newNativeHub(ctx, owner, ws, r.config.Shell, secure)
+	db := r.newDatabaseHub(ctx, owner.id, ws, secure)
 	defer func() {
 		stop()
+		db.jobs.Wait()
 		hub.jobs.Wait()
 		reporters.Wait()
 	}()
@@ -214,6 +233,8 @@ func (r *Runtime) session(parent context.Context, owner *controller, ws *websock
 			return err
 		}
 		switch msg.Type {
+		case p.DatabaseCall, p.DatabaseCancel:
+			err = db.dispatch(msg)
 		case p.TerminalCall:
 			err = hub.dispatch(msg)
 		case p.ShellRun, p.ShellCancel:

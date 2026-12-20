@@ -3,6 +3,13 @@
 
 export type {
     Capabilities,
+    DBColumn,
+    DBForeignKey,
+    DBIndex,
+    DBObject,
+    DBRequest,
+    DBResponse,
+    DatabasePolicy,
     Health,
     HostMetrics,
     NetworkInterface,

@@ -13,6 +13,12 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as dbdrivers$0 from "../dbdrivers/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as dbfile$0 from "../dbfile/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as studio$0 from "../studio/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -154,6 +160,89 @@ export function CreateProjectPipeline(projectID: string, p: studio$0.Pipeline): 
  */
 export function Credentials(): $CancellablePromise<studio$0.Credential[] | null> {
     return $Call.ByID(1096510738);
+}
+
+export function DatabaseCancel(id: string): $CancellablePromise<void> {
+    return $Call.ByID(3037398647, id);
+}
+
+export function DatabaseClose(id: string): $CancellablePromise<void> {
+    return $Call.ByID(3539309911, id);
+}
+
+export function DatabaseDrivers(agentID: string): $CancellablePromise<dbdrivers$0.Driver[] | null> {
+    return $Call.ByID(213023608, agentID);
+}
+
+export function DatabaseExport(req: studio$0.DatabaseExport): $CancellablePromise<studio$0.DatabaseFileProgress | null> {
+    return $Call.ByID(2251865807, req);
+}
+
+export function DatabaseForgetFile(token: string): $CancellablePromise<void> {
+    return $Call.ByID(1712271006, token);
+}
+
+export function DatabaseImport(req: studio$0.DatabaseImport): $CancellablePromise<studio$0.DatabaseFileProgress> {
+    return $Call.ByID(3912276064, req);
+}
+
+export function DatabaseInstall(agentID: string, driverID: string): $CancellablePromise<void> {
+    return $Call.ByID(3263067324, agentID, driverID);
+}
+
+export function DatabaseNotes(id: string): $CancellablePromise<string> {
+    return $Call.ByID(2873228358, id);
+}
+
+export function DatabaseOpen(id: string): $CancellablePromise<agentprotocol$0.DBResponse> {
+    return $Call.ByID(1540726693, id);
+}
+
+/**
+ * Opening a script only produces an editor buffer. It never executes SQL.
+ */
+export function DatabaseOpenScript(): $CancellablePromise<$models.DatabaseScript | null> {
+    return $Call.ByID(2842691178);
+}
+
+/**
+ * Native file dialogs authorize a single file. The webview can identify that
+ * file later by token, but cannot supply an arbitrary local filesystem path.
+ */
+export function DatabasePreview(options: dbfile$0.Options): $CancellablePromise<studio$0.DatabasePreview | null> {
+    return $Call.ByID(3205886291, options);
+}
+
+export function DatabaseProfiles(): $CancellablePromise<studio$0.DatabaseProfile[] | null> {
+    return $Call.ByID(3956154491);
+}
+
+export function DatabaseRemove(id: string): $CancellablePromise<void> {
+    return $Call.ByID(2989019401, id);
+}
+
+export function DatabaseRun(id: string, req: agentprotocol$0.DBRequest): $CancellablePromise<agentprotocol$0.DBResponse> {
+    return $Call.ByID(8052838, id, req);
+}
+
+export function DatabaseSave(settings: studio$0.DatabaseSettings): $CancellablePromise<studio$0.DatabaseProfile> {
+    return $Call.ByID(896003468, settings);
+}
+
+export function DatabaseSaveNotes(id: string, notes: string): $CancellablePromise<void> {
+    return $Call.ByID(3813936145, id, notes);
+}
+
+export function DatabaseSaveScript(script: $models.DatabaseScript): $CancellablePromise<string> {
+    return $Call.ByID(3075759735, script);
+}
+
+export function DatabaseStopTransfer(sessionID: string): $CancellablePromise<void> {
+    return $Call.ByID(102024106, sessionID);
+}
+
+export function DatabaseTest(settings: studio$0.DatabaseSettings): $CancellablePromise<agentprotocol$0.DBResponse> {
+    return $Call.ByID(2258675217, settings);
 }
 
 export function DeleteAgent(id: string): $CancellablePromise<void> {

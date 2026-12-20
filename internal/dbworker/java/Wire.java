@@ -1,0 +1,218 @@
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.*;
+
+// Private pipe format. Keep in sync with wire.go, never emit driver logs on it.
+final class Wire {
+    static final int MAX_FRAME = 4 << 20;
+    static final int MAX_COLUMNS = 4096;
+    static final int MAX_CELLS = 100000;
+    static final int JSON_BUDGET = 2550 << 10;
+    final DataInputStream input;
+    final int id;
+    final int kind;
+
+    Wire(DataInputStream source) throws IOException {
+        int size = source.readInt();
+        if (size < 5 || size > MAX_FRAME) throw new IOException("Invalid frame");
+        byte[] data = new byte[size];
+        source.readFully(data);
+        input = new DataInputStream(new ByteArrayInputStream(data));
+        id = input.readInt();
+        kind = input.readUnsignedByte();
+    }
+
+    int count(int bound) throws IOException {
+        int n = input.readInt();
+        if (n < 0 || n > bound) throw new IOException("Invalid field count");
+        return n;
+    }
+
+    private String string(boolean nullable) throws IOException {
+        int n = input.readInt();
+        if (nullable && n == -1) return null;
+        if (n < 0 || n > input.available()) throw new IOException("Invalid field length");
+        return new String(input.readNBytes(n), StandardCharsets.UTF_8);
+    }
+
+    String text() throws IOException { return string(false); }
+
+    String[] row(boolean nullable) throws IOException {
+        String[] values = new String[count(MAX_COLUMNS)];
+        for (int i=0; i<values.length; i++) values[i] = string(nullable);
+        return values;
+    }
+
+    void finish() throws IOException {
+        if (input.available() != 0) throw new IOException("Unexpected fields");
+    }
+
+    private static void write(DataOutputStream out, String s) throws IOException {
+        byte[] data = (s == null ? "" : s).getBytes(StandardCharsets.UTF_8);
+        out.writeInt(data.length);
+        out.write(data);
+    }
+
+    void send(DataOutputStream dest, Reply result) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(buf);
+        out.writeInt(id);
+        write(out, result.error);
+        write(out, result.sqlState);
+        out.writeInt(result.errorCode);
+        out.writeBoolean(result.inTransaction);
+        write(out, result.message);
+        write(out, result.product);
+        write(out, result.version);
+        write(out, result.catalog);
+        write(out, result.schema);
+        write(out, result.cursor);
+        out.writeBoolean(result.more);
+        out.writeBoolean(result.truncated);
+        write(out, result.ddl);
+        out.writeBoolean(result.nativeDDL);
+        out.writeLong(result.affected);
+        out.writeInt(result.columns.size());
+        for (Column col : result.columns) {
+            write(out, col.name);
+            write(out, col.type);
+            write(out, col.defaultValue);
+            write(out, col.comment);
+            out.writeBoolean(col.nullable);
+            out.writeBoolean(col.primaryKey);
+            out.writeBoolean(col.autoIncrement);
+            out.writeBoolean(col.generated);
+            out.writeInt(col.size);
+            out.writeInt(col.jdbcType);
+        }
+        out.writeInt(result.rows.size());
+        for (String[] row : result.rows) {
+            for (String value : row) {
+                if (value == null) out.writeInt(-1);
+                else write(out, value);
+            }
+        }
+        out.writeInt(result.objects.size());
+        for (DbObject item : result.objects) {
+            write(out, item.catalog());
+            write(out, item.schema());
+            write(out, item.name());
+            write(out, item.type());
+            write(out, item.comment());
+        }
+        out.writeInt(result.indexes.size());
+        for (DbIndex index : result.indexes) {
+            write(out, index.name());
+            out.writeBoolean(index.unique());
+            out.writeInt(index.columns().size());
+            for (String column : index.columns()) write(out, column);
+        }
+        out.writeInt(result.foreignKeys.size());
+        for (DbForeignKey key : result.foreignKeys) {
+            write(out, key.name());
+            write(out, key.catalog());
+            write(out, key.schema());
+            write(out, key.table());
+            write(out, key.onUpdate());
+            write(out, key.onDelete());
+            out.writeInt(key.columns().size());
+            for (ForeignColumn pair : key.columns()) {
+                write(out, pair.local());
+                write(out, pair.referenced());
+            }
+        }
+        if (buf.size() > MAX_FRAME) throw new IOException("Frame too large");
+        dest.writeInt(buf.size());
+        buf.writeTo(dest);
+        dest.flush();
+    }
+
+    // Upper bound on Go JSON encoding, including HTML and control escapes.
+    static int jsonBytes(String s) {
+        if (s == null) return 4;
+        int n = 2;
+        for (int i=0; i<s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 32 || c == '<' || c == '>' || c == '&' || c == '\u2028' || c == '\u2029') n += 6;
+            else if (c == '"' || c == '\\' || (c > 127 && c <= 2047)) n += 2;
+            else n += c > 2047 ? 3 : 1;
+        }
+        return n;
+    }
+}
+
+final class Request {
+    final String action, sql, catalog, schema, table, objectType, cursor, search;
+    final int limit, offset, timeout;
+    final String[] types, params;
+    final String[][] batch;
+
+    Request(Wire data) throws IOException {
+        action = data.text();
+        sql = data.text();
+        catalog = data.text();
+        schema = data.text();
+        table = data.text();
+        objectType = data.text();
+        cursor = data.text();
+        search = data.text().toLowerCase(Locale.ROOT);
+        limit = data.count(2000);
+        offset = data.count(Integer.MAX_VALUE);
+        timeout = data.count(600);
+        types = data.row(false);
+        // All batch rows share their type declaration. Normalize each column
+        // once even when a batch contains one hundred thousand cells.
+        for (int i=0; i<types.length; i++) types[i] = SqlText.baseType(types[i]);
+        params = data.row(true);
+        batch = new String[data.count(1000)][];
+        int cells = params.length;
+        for (int i=0; i<batch.length; i++) {
+            batch[i] = data.row(true);
+            cells += batch[i].length;
+            if (cells > Wire.MAX_CELLS) throw new IOException("Too many parameters");
+        }
+        data.finish();
+    }
+}
+
+final class Reply {
+    String error, sqlState, message, product, version, catalog, schema, cursor, ddl;
+    int errorCode;
+    long affected;
+    boolean more, truncated, nativeDDL, inTransaction;
+    final List<Column> columns = new ArrayList<>();
+    final List<String[]> rows = new ArrayList<>();
+    final List<DbObject> objects = new ArrayList<>();
+    final List<DbIndex> indexes = new ArrayList<>();
+    final List<DbForeignKey> foreignKeys = new ArrayList<>();
+
+    static Reply failure(Throwable err, String secret) {
+        Reply out = new Reply();
+        if (err instanceof SQLException sql) {
+            out.errorCode = sql.getErrorCode();
+            out.sqlState = sql.getSQLState();
+        }
+        String msg = err.getMessage();
+        if (msg == null || msg.isBlank()) msg = err.getClass().getSimpleName();
+        if (secret != null && !secret.isEmpty()) msg = msg.replace(secret, "******");
+        out.error = msg.length() > 4096 ? msg.substring(0, 4096) + "…" : msg;
+        return out;
+    }
+}
+
+final class Column {
+    String name, type, defaultValue, comment;
+    boolean nullable, primaryKey, autoIncrement, generated;
+    int size, jdbcType, scale, keyPosition;
+    int jsonBytes() {
+        return 192 + Wire.jsonBytes(name) + Wire.jsonBytes(type)
+            + Wire.jsonBytes(defaultValue) + Wire.jsonBytes(comment);
+    }
+}
+
+record DbObject(String catalog, String schema, String name, String type, String comment) {}
+record DbIndex(String name, boolean unique, List<String> columns) {}
+record ForeignColumn(int position, String local, String referenced) {}
+record DbForeignKey(String name, String catalog, String schema, String table, String onUpdate,
+                    String onDelete, List<ForeignColumn> columns) {}

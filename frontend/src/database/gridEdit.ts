@@ -1,0 +1,215 @@
+import type { Cell, Column, DBObject, Request, Response } from './api'
+import { analytical, dialect, qualified, quote } from './dialect'
+
+export type EditMode = 'insert' | 'duplicate' | 'update' | 'delete'
+export type GridField = {
+  column: Column
+  original?: Cell
+  kind: 'value' | 'null' | 'default'
+  text: string
+}
+export type RowEdit = {
+  engine: string
+  mode: EditMode
+  table: DBObject
+  columns: Column[]
+  result: Response
+  row: number
+}
+const mysql = new Set(['mysql', 'mariadb', 'oceanbase', 'tidb'])
+const binary = /^(BLOB|BINARY|VARBINARY|BINARY VARYING|LONGVARBINARY|BYTEA|RAW|LONG RAW|IMAGE|TINYBLOB|MEDIUMBLOB|LONGBLOB|BINARY LARGE OBJECT)$/
+const integral = /^(INTEGER|INT|INT2|INT4|INT8|SMALLINT|TINYINT|MEDIUMINT|BIGINT|INT16|INT32|INT64|SERIAL|BIGSERIAL|U?INT(8|16|32|64|128|256))(\s+UNSIGNED)?$/
+const decimal = /^(NUMERIC|DECIMAL|NUMBER|MONEY|DECFLOAT|FLOAT|REAL|DOUBLE|DOUBLE PRECISION|FLOAT(4|8|32|64))$/
+const dateTime = /^(TIMESTAMP|DATETIME|DATETIME2|TIMESTAMP WITHOUT TIME ZONE)$/
+const bool = /^(BOOL|BOOLEAN|BIT)$/
+
+function baseType(column: Column) {
+  let name = column.type.trim().toUpperCase()
+  if (name.startsWith('NULLABLE(') && name.endsWith(')')) name = name.slice(9, -1)
+  return name.replace(/\([^)]*\)/g, '').trim()
+}
+export function paramType(column: Column, engine: string) {
+  const type = baseType(column)
+  // SQL Server TIMESTAMP is a row-version byte sequence, not a date.
+  if (binary.test(type) || [-2, -3, -4, 2004].includes(column.jdbcType) ||
+      (engine === 'sqlserver' && /^(TIMESTAMP|ROWVERSION)$/.test(type))) return 'BINARY'
+  if (type === 'DATE' && column.jdbcType === 93) return 'TIMESTAMP'
+  if (['DEC', 'FIXED', 'LARGEINT', 'DECIMALV2', 'DECIMALV3'].includes(type)) return 'DECIMAL'
+  if (type === 'DATETIMEV2') return 'DATETIME'
+  if (type === 'DATEV2') return 'DATE'
+  if (/^U?INT\d*$/.test(type) && engine === 'clickhouse') return 'DECIMAL'
+  if (type) return type
+  return ({ 4: 'INTEGER', 5: 'SMALLINT', '-5': 'BIGINT', 2: 'NUMERIC', 3: 'DECIMAL',
+    91: 'DATE', 92: 'TIME', 93: 'TIMESTAMP', 16: 'BOOLEAN' } as Record<number, string>)[column.jdbcType] || 'VARCHAR'
+}
+
+function valuesFor(columns: Column[], result: Response, row: number) {
+  const values = result.rows[row]
+  if (!values || !columns.length || result.columns.length !== values.length) return undefined
+  const positions = new Map<string, number>()
+  const folded = new Map<string, number>()
+  result.columns.forEach((column, index) => {
+    const name = column.name
+    positions.set(name, positions.has(name) ? -1 : index)
+    const key = name.toLowerCase()
+    folded.set(key, folded.has(key) ? -1 : index)
+  })
+  const seen = new Set<number>()
+  const aligned: Cell[] = []
+  for (const column of columns) {
+    const at = positions.get(column.name) ?? folded.get(column.name.toLowerCase())
+    if (at === undefined || at < 0 || seen.has(at) || values[at] === undefined) return undefined
+    seen.add(at)
+    aligned.push(values[at])
+  }
+  return aligned
+}
+
+// Only real database-enforced keys are safe for a single-row mutation.
+// Require a complete snapshot, including composite keys in their original order.
+export function editBlock(engine: string, columns: Column[], result: Response, row: number): string {
+  if (result.readOnly) return '当前连接只读'
+  if (analytical.has(engine)) return '该分析库的排序键不保证唯一，不支持直接修改或删除已有行'
+  if (result.truncated) return '当前页存在截断值，请缩小查询范围后重试'
+  if (!columns.some(c => c.primaryKey)) return '未找到数据库主键，无法安全定位单行'
+  const values = valuesFor(columns, result, row)
+  if (!values) return '结果缺少完整主键或原始列值，请刷新表数据'
+  if (columns.some((c, i) => c.primaryKey && values[i] == null)) return '主键包含 NULL，无法唯一定位该行'
+  return ''
+}
+
+export function generated(engine: string, column: Column) {
+  return column.generated || (engine === 'sqlserver' && /^(TIMESTAMP|ROWVERSION)$/.test(baseType(column)))
+}
+export function locked(engine: string, mode: EditMode, column: Column) {
+  return mode === 'delete' || generated(engine, column) || (mode === 'update' && (column.primaryKey || column.autoIncrement))
+}
+
+export function fieldsFor(edit: RowEdit): GridField[] {
+  const { mode, engine, columns, result, row } = edit
+  const values = mode === 'insert' ? undefined : valuesFor(columns, result, row)
+  return columns.map((column, index) => {
+    const original = values?.[index]
+    const omit = generated(engine, column) || column.autoIncrement || !!column.default
+    const initial = mode === 'insert' || (mode === 'duplicate' && (column.autoIncrement || generated(engine, column)))
+    return {
+      column, original, kind: initial ? omit ? 'default' : column.nullable ? 'null' : 'value'
+        : original === null ? 'null' : 'value',
+      text: initial ? '' : original ?? '',
+    }
+  })
+}
+
+export function fieldChanged(field: GridField) {
+  return field.kind === 'default' || (field.kind === 'null' ? null : field.text) !== field.original
+}
+export function fieldHint(type: string) {
+  if (type === 'BINARY') return '0x 后接十六进制，例如 0x4869'
+  if (type === 'DATE') return 'YYYY-MM-DD'
+  if (dateTime.test(type)) return 'YYYY-MM-DD HH:mm:ss[.fff]'
+  if (type.startsWith('TIME') && !type.startsWith('TIMESTAMP')) return 'HH:mm:ss[.fff]'
+  if (bool.test(type)) return 'true / false，或 1 / 0'
+  if (integral.test(type)) return '整数'
+  if (decimal.test(type)) return '十进制数'
+  if (type === 'TIMESTAMPTZ' || type === 'DATETIMEOFFSET' || type === 'TIMESTAMP WITH TIME ZONE') return 'YYYY-MM-DD HH:mm:ss+08:00'
+  return '输入值，留空表示空字符串'
+}
+
+export function validateField(engine: string, field: GridField): string {
+  const { column, kind, text } = field
+  if (kind === 'null') return !column.nullable ? '该列不可为 NULL' : ''
+  if (kind === 'default') return ''
+  const type = paramType(column, engine)
+  if (type === 'BINARY' && !/^0x(?:[\da-f]{2})*$/i.test(text)) return '需要 0x 开头的偶数位十六进制字节'
+  if (integral.test(type) && !/^[+-]?\d+$/.test(text)) return '请输入整数'
+  if ((type.startsWith('UINT') || type.endsWith('UNSIGNED')) && text.startsWith('-')) return '请填写非负整数'
+  if (decimal.test(type) && !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return '请输入有效数值'
+  if (bool.test(type) && !/^(?:0|1|true|false|t|f|yes|no)$/i.test(text)) return '请输入布尔值'
+  if (type === 'DATE' && engine !== 'sqlite' && !/^\d{4}-\d\d-\d\d$/.test(text)) return '日期格式为 YYYY-MM-DD'
+  if (dateTime.test(type) && engine !== 'sqlite' && !/^\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d:\d\d(?:\.\d{1,9})?)?$/.test(text))
+    return '时间戳格式为 YYYY-MM-DD HH:mm:ss'
+  if (/^JSONB?$/.test(type)) {
+    try { JSON.parse(text) } catch { return '无效的 JSON' }
+  }
+  return ''
+}
+
+export function editRequest(edit: RowEdit, fields: GridField[]): Request {
+  const { engine, mode, table, columns, result, row } = edit
+  const name = qualified(engine, table)
+  const inserting = mode === 'insert' || mode === 'duplicate'
+  if (result.readOnly) throw new Error('当前连接只读')
+  if (/VIEW/i.test(table.type)) throw new Error('仅允许编辑基础表')
+  if (!columns.length || columns.length !== fields.length || fields.some((field, i) => field.column.name !== columns[i].name))
+    throw new Error('表结构已发生变化，请刷新后重试')
+  const originals = mode === 'insert' ? undefined : valuesFor(columns, result, row)
+  if (!inserting) {
+    const reason = editBlock(engine, columns, result, row)
+    if (reason) throw new Error(reason)
+  }
+  if (mode === 'duplicate' && (!originals || result.truncated)) throw new Error('无法复制不完整的原始数据')
+  const params: Cell[] = []
+  const paramTypes: string[] = []
+  function bind(column: Column, value: Cell, type = paramType(column, engine)) {
+    params.push(value)
+    paramTypes.push(type)
+    return '?'
+  }
+  const names: string[] = []
+  const values: string[] = []
+  if (mode !== 'delete') {
+    for (let i = 0; i < fields.length; i++) {
+      const field = fields[i]
+      const column = columns[i]
+      if (locked(engine, mode, column)) continue
+      if (inserting && field.kind === 'default') continue
+      if (mode === 'update' && !fieldChanged(field)) continue
+      if (mode === 'update' && field.kind === 'default' && engine === 'sqlite') throw new Error('SQLite 不支持 UPDATE SET DEFAULT')
+      const reason = validateField(engine, field)
+      if (reason) throw new Error(column.name + ' · ' + reason)
+      names.push(quote(engine, column.name))
+      values.push(field.kind === 'default' ? 'DEFAULT' : bind(column, field.kind === 'null' ? null : field.text))
+    }
+    if (mode === 'duplicate' && columns.some(c => c.primaryKey) && !fields.some(f => f.column.primaryKey && fieldChanged(f)))
+      throw new Error('复制行时至少需要更改一个主键字段')
+  }
+
+  let sql = ''
+  if (inserting) {
+    if (names.length) sql = `INSERT INTO ${name} (${names.join(', ')}) VALUES (${values.join(', ')})`
+    else if (mysql.has(engine)) sql = `INSERT INTO ${name} () VALUES ()`
+    else if (analytical.has(engine)) throw new Error('请至少填写一个字段')
+    else if (dialect(engine).language === 'plsql') {
+      const field = columns.find(c => !generated(engine, c))
+      if (!field) throw new Error('没有可写字段')
+      sql = `INSERT INTO ${name} (${quote(engine, field.name)}) VALUES (DEFAULT)`
+    } else sql = `INSERT INTO ${name} DEFAULT VALUES`
+  } else {
+    if (mode === 'update' && !names.length) throw new Error('未修改任何字段')
+    const set = names.map((key, i) => key + ' = ' + values[i]).join(', ')
+    const verb = mode === 'delete' ? `DELETE FROM ${name}` : `UPDATE ${name} SET ${set}`
+    // Compare the complete original row, not just the key. Concurrent changes
+    // result in zero affected rows instead of overwriting a newer value.
+    const predicates = columns.map((column, i) => {
+      const key = quote(engine, column.name)
+      const old = originals![i]
+      if (old === null) return key + ' IS NULL'
+      const type = paramType(column, engine)
+      if (dialect(engine).language === 'postgresql' && type === 'JSON')
+        return `CAST(${key} AS TEXT) = ${bind(column, old, 'VARCHAR')}`
+      if (mysql.has(engine) && /^(VAR)?CHAR|TEXT|ENUM|SET|JSON/.test(type))
+        return `CAST(${key} AS BINARY) = CAST(${bind(column, old, 'VARCHAR')} AS BINARY)`
+      if (engine === 'sqlserver' && /^(N?TEXT|XML)$/.test(type))
+        return `CONVERT(NVARCHAR(MAX), ${key}) = ${bind(column, old, 'VARCHAR')}`
+      if (engine === 'sqlserver' && baseType(column) === 'IMAGE')
+        return `CONVERT(VARBINARY(MAX), ${key}) = ${bind(column, old)}`
+      return key + ' = ' + bind(column, old)
+    })
+    sql = `${verb} WHERE ${predicates.join(' AND ')}`
+  }
+  if (params.length > 4096) throw new Error('单次编辑参数超过 4096 个')
+  const request: Request = inserting && engine === 'doris' ? { action: 'batch', sql, batch: [params], paramTypes }
+    : { action: 'query', sql, params, paramTypes }
+  if (new TextEncoder().encode(JSON.stringify(request)).length > 2800 * 1024) throw new Error('数据超过 Agent 单次请求上限')
+  return request
+}

@@ -40,11 +40,16 @@ type Service struct {
 	updateDigest  string
 	certMu        sync.Mutex
 	generatedCert *studio.AgentCertificate
+	fileMu        sync.Mutex
+	dbSources     map[string]*studio.DatabaseSource
 }
 
 // New 创建待注册的桌面服务，绑定构建引擎、Wails 应用和主窗口。
 // tray 由启动入口提供，quit 由启动入口负责发起应用退出。
 func New(core *studio.Studio, app *application.App, window *application.WebviewWindow, tray bool, quit func()) *Service {
+	if core != nil && app != nil {
+		core.SetDatabaseExpired(func(id string) { app.Event.Emit("database:expired", id) })
+	}
 	return &Service{
 		core:   core,
 		app:    app,

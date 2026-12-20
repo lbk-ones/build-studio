@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as dbfile$0 from "../dbfile/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as agentprotocol$0 from "../../pkg/agentprotocol/models.js";
 
 /**
@@ -17,6 +20,19 @@ export interface AgentCertificate {
     "pem": string;
 }
 
+/**
+ * AgentDatabaseSetup exposes deployment policy only. A JDK executable
+ * override can be set solely in the Agent's local configuration.
+ */
+export interface AgentDatabaseSetup {
+    "enabled": boolean;
+    "readOnly": boolean;
+    "fileAccess": boolean;
+    "allowedHosts": string[] | null;
+    "maxSessions": number;
+    "idleMinutes": number;
+}
+
 export interface AgentDeployRequest {
     "node": AgentNodeRequest;
     "credentialId": string;
@@ -25,6 +41,7 @@ export interface AgentDeployRequest {
     "autostart": boolean;
     "overwrite"?: boolean;
     "shellEnabled"?: boolean | null;
+    "database"?: AgentDatabaseSetup | null;
 }
 
 export interface AgentDeployResult {
@@ -292,6 +309,66 @@ export interface CredentialRequest {
     "secret": string;
     "passphrase": string;
     "sessionToken"?: string;
+}
+
+export interface DatabaseExport {
+    "sessionId": string;
+    "sql": string;
+    "name": string;
+    "options": dbfile$0.Options;
+    "columns": string[] | null;
+    "rows": ((string | null)[] | null)[] | null;
+    "truncated": boolean;
+}
+
+export interface DatabaseFileProgress {
+    "sessionId": string;
+    "rows": number;
+    "protected": number;
+    "elapsedMs": number;
+    "inTransaction": boolean;
+}
+
+export interface DatabaseImport {
+    "token": string;
+    "sessionId": string;
+    "mode": string;
+    "table": agentprotocol$0.DBObject;
+    "mapping": string[] | null;
+    "batchSize": number;
+}
+
+export interface DatabasePreview {
+    "name": string;
+    "token": string;
+    "size": number;
+    "columns": string[] | null;
+    "rows": ((string | null)[] | null)[] | null;
+    "options": dbfile$0.Options;
+}
+
+export interface DatabaseProfile {
+    "id": string;
+    "agentId": string;
+    "name": string;
+    "engine": string;
+    "driverId": string;
+    "host": string;
+    "database": string;
+    "user": string;
+    "color": string;
+    "group": string;
+    "port": number;
+    "ssl": boolean;
+    "trustedCertificate"?: string;
+    "readOnly": boolean;
+    "hasPassword": boolean;
+}
+
+export interface DatabaseSettings {
+    "profile": DatabaseProfile;
+    "password": string;
+    "clearPassword": boolean;
 }
 
 /**

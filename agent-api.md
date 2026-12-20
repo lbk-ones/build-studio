@@ -202,6 +202,24 @@ Agent Shell 复用已认证的 WSS 连接。未上报 `shell` 或 `enabled` 为 
 
 Agent 按别名精确匹配本机配置。标准输出与标准错误合并，按序发送若干条 `RUNNING` 消息，再发送一条终态消息。控制端也读取终态中的 `data`。命令只属于当前会话，不进入任务 Journal 或命令重发队列，不参与断线对账。限制和部署示例见 [Agent Shell](agent-usage.md#agent-shell)。
 
+### **3.10 Agent 数据库**
+
+数据库能力通过 `capabilities.database` 协商，字段为 `enabled`、`readOnly`、`fileAccess`、`maxSessions`、`idleMinutes`。未上报该字段时提示升级。只有开启该能力且经 TLS 认证的在线连接可以使用。使用[数据库消息定义](pkg/agentprotocol/database.go)和[传输结构](internal/agentwire/database.go)，与构建队列、文件传输令牌、Shell 通道相互独立。
+
+| 消息 | 方向 | 关联及用途 |
+| --- | --- | --- |
+| `database.call` | 控制端 → Agent | `correlationId` 唯一标记本次请求。`operation` 取 `drivers`、`install`、`test`、`open`、`run` 或 `close` |
+| `database.progress` | Agent → 控制端 | 以原请求 ID 汇报驱动下载进度，包含节点、驱动 ID、已下载与总字节数 |
+| `database.reply` | Agent → 控制端 | 以原请求 ID 返回驱动列表或操作结果。错误信息可含 SQLState、驱动错误码与事务状态 |
+| `database.cancel` | 控制端 → Agent | 以正在执行的请求 ID 取消该次操作，迟到的取消不能影响后续语句 |
+| `database.expired` | Agent → 控制端 | 以会话 ID 通知空闲回收或工作进程退出 |
+
+`open` 和 `test` 传递结构化的登录字段和驱动 ID。Agent 校验本地目标策略、驱动清单和 JAR 摘要，再构造 JDBC 地址。`test` 完成后即关闭。`open` 成功后必须使用原 WebSocket 和对应的 `sessionId` 操作，断开后不可重用。桌面连接配置 ID 与该临时 ID 分离。数据库请求和结果均不进入持久化命令、日志、断线重试和事件补发流程。
+
+`run` 每次只执行一个动作。`catalogs`、`schemas`、`tables`、`describe`、`ddl` 获取元数据，`query`、`batch`、`explain` 执行单条语句或指定的绑定批次，`fetch` 和 `release` 读取或释放前向游标，`begin`、`commit`、`rollback` 管理同一 JDBC 连接上的事务。参数和行数据使用字符串或 JSON 的 `null`。仅 `more=true` 且持有有效游标时可继续取数。`truncated=true` 标明数据不完整，`nativeDdl=false` 表明 DDL 为重建结果。
+
+每次调用的请求负载不得超过 2,800 KiB。分页、超时与 JDBC 缓冲差异见[工作进程说明](internal/dbworker/README.md)。桌面端直接读写用户选定的文件，通过已有通道传输数据页或绑定参数。出现断线、取消或未确认的提交结果时，先核对数据库状态，禁止自动补发写操作。
+
 ## **四、核心消息 Payload 设计**
 
 下面给出第一版需要实现的主要消息结构。

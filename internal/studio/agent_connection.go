@@ -66,6 +66,10 @@ type agentSession struct {
 	ready        bool
 	probes       map[string]chan struct{}
 	shellPolicy  *p.ShellPolicy
+	dbPolicy     *p.DatabasePolicy
+	dbBinding    string
+	databases    map[string]*databaseHandle
+	dbPending    map[string]*databasePending
 	ctx          context.Context
 	terminals    map[string]*nativeSession
 	shell        *agentShellRun
@@ -113,17 +117,18 @@ type agentLink struct {
 }
 
 type agentConnections struct {
-	studio    *Studio
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	events    sync.Mutex
-	transfers sync.Mutex
-	wg        sync.WaitGroup
-	stopped   bool
-	updating  string // 正在更新或重启的节点，暂停派发，仍接收心跳和连接测试。
-	links     map[string]*agentLink
-	sessions  map[string]*agentSession
+	studio            *Studio
+	ctx               context.Context
+	cancel            context.CancelFunc
+	mu                sync.Mutex
+	events            sync.Mutex
+	transfers         sync.Mutex
+	wg                sync.WaitGroup
+	stopped           bool
+	updating          string // 正在更新或重启的节点，暂停派发，仍接收心跳和连接测试。
+	links             map[string]*agentLink
+	sessions          map[string]*agentSession
+	onDatabaseExpired func(string)
 }
 
 func newAgentConnections(s *Studio) *agentConnections {
@@ -186,6 +191,7 @@ func defaultAgentConfig(id, password string) agentruntime.Config {
 	return agentruntime.Config{
 		Listen:         "0.0.0.0:18765",
 		Shell:          agentruntime.ShellConfig{Allowlist: map[string][]string{}},
+		Database:       agentruntime.DatabaseConfig{MaxSessions: 6, IdleMinutes: 30, AllowedHosts: []string{}},
 		AgentID:        id,
 		Password:       password,
 		Controllers:    map[string]string{},
@@ -369,6 +375,11 @@ func revokeAgent(tx gdb.TX, agentID, expectedAddress string) error {
 	if _, err := tx.Model("agent_connection").Where("agent_id", agentID).Delete(); err != nil {
 		return err
 	}
+	// Keep the user's connections and SQL favorites available for reassignment.
+	// A re-registered node must never inherit the original database passwords.
+	if _, err := tx.Exec("UPDATE agent_database_profile SET secret='', record=json_set(record,'$.hasPassword',json('false')) WHERE agent_id=?", agentID); err != nil {
+		return err
+	}
 	return writeAgentNode(tx, node)
 }
 
@@ -488,6 +499,7 @@ func (g *agentConnections) session(parent context.Context, agentID string, link 
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
 	session := &agentSession{ctx: ctx, conn: ws, client: client, cancel: stop, probes: make(map[string]chan struct{}), results: make(map[string]bool)}
+	session.dbBinding = databaseBinding(node)
 	session.last.Store(time.Now().Unix())
 	g.mu.Lock()
 	if g.links[agentID] != link || ctx.Err() != nil {
@@ -505,7 +517,14 @@ func (g *agentConnections) session(parent context.Context, agentID string, link 
 		if session.shell != nil {
 			session.shell.signal()
 		}
+		expired, notify := session.databases, g.onDatabaseExpired
+		session.databases = nil
 		g.mu.Unlock()
+		if notify != nil {
+			for id := range expired {
+				notify(id)
+			}
+		}
 		g.studio.changed()
 		session.jobs.Wait()
 	}()

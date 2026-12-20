@@ -5,6 +5,7 @@
  * Capabilities 描述 Agent 可用的执行器、工具和授权目录。
  */
 export interface Capabilities {
+    "database"?: DatabasePolicy | null;
     "shell"?: ShellPolicy | null;
     "platform": Platform;
     "resources": Resources;
@@ -14,6 +15,103 @@ export interface Capabilities {
     "plugins": ToolRef[] | null;
     "authorizedDirectories": string[] | null;
     "maxConcurrency": number;
+}
+
+export interface DBColumn {
+    "name": string;
+    "type": string;
+    "default": string;
+    "comment": string;
+    "nullable": boolean;
+    "primaryKey": boolean;
+    "autoIncrement": boolean;
+    "generated": boolean;
+    "size": number;
+    "jdbcType": number;
+}
+
+/**
+ * DBForeignKey lists local and referenced columns in constraint order.
+ * Catalog, Schema and Table identify the referenced object.
+ */
+export interface DBForeignKey {
+    "name": string;
+    "catalog": string;
+    "schema": string;
+    "table": string;
+    "onUpdate": string;
+    "onDelete": string;
+    "columns": string[] | null;
+    "referencedColumns": string[] | null;
+}
+
+export interface DBIndex {
+    "name": string;
+    "unique": boolean;
+    "columns": string[] | null;
+}
+
+export interface DBObject {
+    "catalog": string;
+    "schema": string;
+    "name": string;
+    "type": string;
+    "comment": string;
+}
+
+/**
+ * DBRequest carries typed parameters separately from SQL. A nil cell means
+ * SQL NULL. Strings preserve precision for decimals and 64-bit identifiers.
+ */
+export interface DBRequest {
+    "action": string;
+    "sql": string;
+    "catalog": string;
+    "schema": string;
+    "table": string;
+    "objectType": string;
+    "cursor": string;
+    "search": string;
+    "params": (string | null)[] | null;
+    "batch": ((string | null)[] | null)[] | null;
+    "paramTypes": string[] | null;
+    "limit": number;
+    "offset": number;
+    "timeout": number;
+}
+
+export interface DBResponse {
+    "readOnly": boolean;
+    "sessionId": string;
+    "cursor": string;
+    "message": string;
+    "ddl": string;
+    "catalog": string;
+    "schema": string;
+    "product": string;
+    "version": string;
+    "sqlState": string;
+    "error": string;
+    "errorCode": number;
+    "affected": number;
+    "elapsedMs": number;
+    "more": boolean;
+    "truncated": boolean;
+    "inTransaction": boolean;
+    "nativeDdl": boolean;
+    "columns": DBColumn[] | null;
+    "rows": ((string | null)[] | null)[] | null;
+    "objects": DBObject[] | null;
+    "indexes": DBIndex[] | null;
+    "foreignKeys": DBForeignKey[] | null;
+}
+
+export interface DatabasePolicy {
+    "enabled": boolean;
+    "readOnly": boolean;
+    "fileAccess": boolean;
+    "maxSessions": number;
+    "idleMinutes": number;
 }
 
 /**

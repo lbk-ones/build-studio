@@ -114,6 +114,8 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 		return fmt.Errorf("Agent 会话已替换")
 	}
 	switch msg.Type {
+	case p.DatabaseReply, p.DatabaseProgress, p.DatabaseExpired:
+		return g.databaseEvent(session, msg)
 	case p.TerminalReply, p.TerminalOutput, p.TerminalExit:
 		return g.nativeEvent(session, msg)
 	case p.ShellUpdate:
@@ -150,6 +152,7 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 	case p.Heartbeat, p.CapabilitiesReport, p.ToolReport:
 		session.last.Store(time.Now().Unix())
 		var policy *p.ShellPolicy
+		var database *p.DatabasePolicy
 		var health p.Health
 		err := g.studio.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
 			node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
@@ -163,6 +166,7 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 			} else {
 				node.Capabilities, err = p.Decode[p.Capabilities](msg)
 				policy = node.Capabilities.Shell
+				database = node.Capabilities.Database
 				if msg.Type == p.CapabilitiesReport {
 					node.Health.Host = nil
 				}
@@ -181,6 +185,7 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 			session.recordSample(health, time.Now())
 		} else {
 			session.setShellPolicy(policy)
+			session.dbPolicy = database
 		}
 		g.mu.Unlock()
 		g.studio.changed()
