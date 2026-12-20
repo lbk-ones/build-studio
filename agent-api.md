@@ -216,7 +216,13 @@ Agent 按别名精确匹配本机配置。标准输出与标准错误合并，�
 
 `open` 和 `test` 传递结构化的登录字段和驱动 ID。Agent 校验本地目标策略、驱动清单和 JAR 摘要，再构造 JDBC 地址。`test` 完成后即关闭。`open` 成功后必须使用原 WebSocket 和对应的 `sessionId` 操作，断开后不可重用。桌面连接配置 ID 与该临时 ID 分离。数据库请求和结果均不进入持久化命令、日志、断线重试和事件补发流程。
 
+`drivers` 返回的 `requiredJava` 是该驱动所需的最低 JDK 主版本。可选字段 `agentJava` 来自 Agent 用于 JDBC 的 JDK 安装目录，未识别时省略。面板据此推荐可用版本，响应不含本机文件路径。
+
+openGauss 和 GaussDB 在连接时读取 `SHOW sql_compatibility`，可选响应字段 `compatibility` 记录服务端报告的模式。桌面端根据当前会话的值选择 SQL 分句、标识符和模板规则。字段缺失时不推断 B 模式。重新连接时以新会话为准，配置中的引擎和驱动 ID 保持不变。
+
 `run` 每次只执行一个动作。`catalogs`、`schemas`、`tables`、`describe`、`ddl` 获取元数据，`query`、`batch`、`explain` 执行单条语句或指定的绑定批次，`fetch` 和 `release` 读取或释放前向游标，`begin`、`commit`、`rollback` 管理同一 JDBC 连接上的事务。参数和行数据使用字符串或 JSON 的 `null`。仅 `more=true` 且持有有效游标时可继续取数。`truncated=true` 标明数据不完整，`nativeDdl=false` 表明 DDL 为重建结果。
+
+`export` 在 Agent 端按只读规则检查单条 `SELECT`。控制端只保留当前数据页，并通过 `fetch` 取完所有行或通过 `release` 提前结束。正在自动提交的 PostgreSQL 连接会为这次全量导出开启临时只读事务，读取结束时回滚并恢复自动提交。用户已开启的事务保持原状。`inTransaction` 描述用户控制的事务。
 
 每次调用的请求负载不得超过 2,800 KiB。分页、超时与 JDBC 缓冲差异见[工作进程说明](internal/dbworker/README.md)。桌面端直接读写用户选定的文件，通过已有通道传输数据页或绑定参数。出现断线、取消或未确认的提交结果时，先核对数据库状态，禁止自动补发写操作。
 

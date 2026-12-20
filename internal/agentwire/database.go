@@ -36,6 +36,9 @@ func DatabaseCertificate(value string, ssl bool, host string) (string, error) {
 	if !ssl || len(value) > 64<<10 || !strings.HasPrefix(value, "-----BEGIN CERTIFICATE-----") || strings.Count(value, "-----BEGIN ") != 1 {
 		return "", errors.New("启用 TLS 后可指定一张 PEM 格式的数据库 CA 或服务器证书")
 	}
+	// MySQL's generated ca.pem can have a single trailing C terminator.
+	// Never truncate at an embedded NUL or ignore an appended second block.
+	value = strings.TrimSpace(strings.TrimSuffix(value, "\x00"))
 	block, rest := pem.Decode([]byte(value))
 	if block == nil || block.Type != "CERTIFICATE" || len(rest) != 0 || len(block.Headers) != 0 {
 		return "", errors.New("数据库证书格式无效，请勿包含私钥或其他内容")

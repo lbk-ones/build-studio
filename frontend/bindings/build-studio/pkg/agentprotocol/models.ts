@@ -88,6 +88,7 @@ export interface DBResponse {
     "ddl": string;
     "catalog": string;
     "schema": string;
+    "compatibility": string;
     "product": string;
     "version": string;
     "sqlState": string;

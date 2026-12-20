@@ -7,6 +7,7 @@ import {
 } from 'lucide-vue-next'
 import { api, errorText, useStudio, type AgentNode } from '../studio'
 import { db, type Profile } from '../database/api'
+import { engineMatches, engineNames } from '../database/connection'
 import type { Session } from '../database/workspace'
 import Modal from '../components/Modal.vue'
 import ConnectionDialog from '../database/ConnectionDialog.vue'
@@ -38,7 +39,7 @@ const groups = computed(() => {
   const needle = search.value.toLowerCase().trim()
   for (const item of profiles.value) {
     if (selectedAgent.value && item.agentId !== selectedAgent.value) continue
-    if (needle && ![item.name, item.database, item.user, item.engine, item.group, item.host, item.agentId, agentName(item.agentId)]
+    if (needle && !engineMatches(item.engine, needle) && ![item.name, item.database, item.user, item.group, item.host, item.agentId, agentName(item.agentId)]
       .some(value => value?.toLowerCase().includes(needle))) continue
     const name = item.group || '未分组'
     if (!values.has(name)) values.set(name, [])
@@ -208,7 +209,7 @@ onBeforeUnmount(() => {
                 <span class="profile-mark" :style="{ color: item.color || '#6959d0' }"><Database :size="22" /></span>
                 <button class="profile-name" :title="item.driverId" @click="open(item)">
                   <b class="truncate">{{ item.name }} <LockKeyhole v-if="item.readOnly" :size="12" aria-label="只读" /></b>
-                  <small class="truncate">{{ item.engine }} · {{ item.database || item.host || '默认数据库' }}</small>
+                  <small class="truncate">{{ engineNames[item.engine] || item.engine }} · {{ item.database || item.host || '默认数据库' }}</small>
                 </button>
                 <div class="profile-agent">
                   <span class="truncate"><Server :size="13" />{{ agentName(item.agentId) }}</span>

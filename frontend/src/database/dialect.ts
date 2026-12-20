@@ -4,8 +4,9 @@ import type { SqlLanguage } from 'sql-formatter'
 // Keep the editor, generated SQL and data editor on the same identifier rules.
 // JDBC catalogs can name a server-side connection, rather than a SQL namespace.
 export type Namespace = 'catalog' | 'schema' | 'both'
+export type EditorLanguage = SqlLanguage | 'doris' | 'starrocks' | 'iris' | 'opengauss' | 'opengauss-b'
 type Dialect = {
-  language: SqlLanguage
+  language: EditorLanguage
   namespace: Namespace
   quote?: string
 }
@@ -13,14 +14,18 @@ type Dialect = {
 const backtick = '`'
 const mysql: Dialect = { language: 'mysql', namespace: 'catalog', quote: backtick }
 const postgres: Dialect = { language: 'postgresql', namespace: 'schema' }
+const opengauss: Dialect = { ...postgres, language: 'opengauss' }
 const oracle: Dialect = { language: 'plsql', namespace: 'schema' }
 const standard: Dialect = { language: 'sql', namespace: 'schema' }
 
 const dialects: Record<string, Dialect> = {
   mysql, mariadb: { ...mysql, language: 'mariadb' },
-  doris: mysql, starrocks: mysql, oceanbase: mysql, tidb: { ...mysql, language: 'tidb' },
-  clickhouse: mysql, gbase: standard,
-  postgres, postgresql: postgres, opengauss: postgres, kingbase: postgres, vastbase: postgres, gaussdb: postgres,
+  doris: { ...mysql, language: 'doris' }, starrocks: { ...mysql, language: 'starrocks' },
+  oceanbase: mysql, tidb: { ...mysql, language: 'tidb' },
+  clickhouse: { ...mysql, language: 'clickhouse' }, gbase: standard,
+  hive: { ...mysql, language: 'hive' }, iris: { language: 'iris', namespace: 'schema' },
+  postgres, postgresql: postgres, opengauss, kingbase: postgres, vastbase: postgres, gaussdb: opengauss,
+  'opengauss-b': { language: 'opengauss-b', namespace: 'schema', quote: backtick },
   oracle, dm: oracle, h2: standard, shenzhou: standard,
   sqlite: { language: 'sqlite', namespace: 'catalog', quote: backtick },
   db2: { language: 'db2', namespace: 'schema' },
@@ -31,7 +36,14 @@ export function dialect(engine: string) {
   return dialects[engine.toLowerCase()] ?? standard
 }
 
-export const analytical = new Set(['doris', 'starrocks', 'clickhouse'])
+// Dolphin changes SQL syntax at the database level. Never persist this
+// session-specific key as a driver engine or use the catalog to address a table.
+export function sqlEngine(engine: string, compatibility?: string) {
+  return (engine === 'opengauss' || engine === 'gaussdb') && compatibility?.toUpperCase() === 'B'
+    ? 'opengauss-b' : engine
+}
+
+export const analytical = new Set(['doris', 'starrocks', 'clickhouse', 'hive'])
 
 export function quote(engine: string, name: string) {
   const start = dialect(engine).quote ?? '"'
@@ -58,6 +70,15 @@ export function tableSQL(engine: string, table: DBObject, columns: string[] = []
 
 export function objectKey(table: DBObject) {
   return JSON.stringify([table.catalog, table.schema, table.name, table.type])
+}
+
+export function baseTable(table?: DBObject) {
+  return !!table && /^(BASE )?TABLE$/i.test(table.type)
+}
+
+export function viewKind(table: DBObject) {
+  if (/MATERIALIZED VIEW/i.test(table.type)) return '物化视图'
+  return /VIEW/i.test(table.type) ? '视图' : ''
 }
 
 export function referencedTable(source: DBObject, key: DBForeignKey): DBObject {

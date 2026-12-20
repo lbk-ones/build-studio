@@ -22,6 +22,7 @@ final class ForeignKeys {
 
     List<DbForeignKey> load() throws SQLException {
         if (meta.db.sqlite) sqlite();
+        else if (meta.db.engine.equals("opengauss") && meta.db.compatibility.equals("B")) openGaussB();
         else jdbc();
         List<DbForeignKey> result = new ArrayList<>();
         for (var entry : groups.entrySet()) {
@@ -35,6 +36,44 @@ final class ForeignKeys {
                 target.onUpdate,target.onDelete,columns));
         }
         return result;
+    }
+
+    private void openGaussB() throws SQLException {
+        // getImportedKeys fails in Dolphin mode and can abort the current
+        // transaction. Read the native constraint arrays directly, using the
+        // same subscript for each local/referenced column pair.
+        meta.select("""
+            SELECT k.conname,n.nspname,p.relname,k.confupdtype,k.confdeltype,k.pos,src.attname,ref.attname
+              FROM (
+                    SELECT c.conname,c.conrelid,c.confrelid,c.conkey,c.confkey,c.confupdtype,c.confdeltype,
+                           pg_catalog.generate_subscripts(c.conkey,1) AS pos
+                      FROM pg_catalog.pg_constraint c
+                      JOIN pg_catalog.pg_class t ON t.oid=c.conrelid
+                      JOIN pg_catalog.pg_namespace s ON s.oid=t.relnamespace
+                     WHERE c.contype='f' AND s.nspname=COALESCE(NULLIF(?,''),current_schema()) AND t.relname=?
+                   ) k
+              JOIN pg_catalog.pg_class p ON p.oid=k.confrelid
+              JOIN pg_catalog.pg_namespace n ON n.oid=p.relnamespace
+              JOIN pg_catalog.pg_attribute src ON src.attrelid=k.conrelid AND src.attnum=k.conkey[k.pos]
+              JOIN pg_catalog.pg_attribute ref ON ref.attrelid=k.confrelid AND ref.attnum=k.confkey[k.pos]
+             ORDER BY k.conname,k.pos
+            """,rs -> {
+            Target target = new Target(rs.getString(1),meta.db.catalog,rs.getString(2),rs.getString(3),
+                gaussRule(rs.getString(4)),gaussRule(rs.getString(5)));
+            add(new Group(target,0),rs.getInt(6),rs.getString(7),rs.getString(8));
+            return true;
+        },meta.schema,meta.req.table);
+    }
+
+    private static String gaussRule(String code) {
+        return switch (code) {
+            case "a" -> "NO ACTION";
+            case "r" -> "RESTRICT";
+            case "c" -> "CASCADE";
+            case "n" -> "SET NULL";
+            case "d" -> "SET DEFAULT";
+            default -> "";
+        };
     }
 
     private void jdbc() throws SQLException {

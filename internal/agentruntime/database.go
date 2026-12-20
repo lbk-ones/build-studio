@@ -113,6 +113,15 @@ func (h *databaseHub) execute(ctx context.Context, id string, req agentwire.Data
 	switch req.Operation {
 	case "drivers":
 		result.Drivers = h.runtime.drivers.List()
+		// Report the same runtime that would be reserved by open. Keep the
+		// catalog available for installation even before Java is installed.
+		if java, release, err := h.runtime.databaseJava(); err == nil {
+			major := databaseJavaMajor(java, "")
+			release()
+			for i := range result.Drivers {
+				result.Drivers[i].AgentJava = major
+			}
+		}
 	case "install":
 		err = h.install(ctx, id, req.DriverID)
 	case "open", "test":

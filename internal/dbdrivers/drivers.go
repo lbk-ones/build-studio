@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,17 +17,19 @@ import (
 // Driver describes a single choice in the database driver picker. It does not
 // include installation paths, download locations or credentials.
 type Driver struct {
-	ID        string `json:"id"`
-	Engine    string `json:"engine"`
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Class     string `json:"class"`
-	URLPrefix string `json:"urlPrefix"`
-	Kind      string `json:"kind"`
-	Port      int    `json:"port"`
-	Installed bool   `json:"installed"`
-	Size      int64  `json:"size"`
-	Detail    string `json:"detail"`
+	ID           string `json:"id"`
+	Engine       string `json:"engine"`
+	Name         string `json:"name"`
+	Version      string `json:"version"`
+	Class        string `json:"class"`
+	URLPrefix    string `json:"urlPrefix"`
+	Kind         string `json:"kind"`
+	Port         int    `json:"port"`
+	Installed    bool   `json:"installed"`
+	Size         int64  `json:"size"`
+	Detail       string `json:"detail"`
+	RequiredJava int    `json:"requiredJava,omitempty"`
+	AgentJava    int    `json:"agentJava,omitempty"`
 }
 
 // Resolved contains local, verified classpath entries, in loading order.
@@ -41,6 +44,15 @@ type Manager struct {
 	client   *http.Client
 	verified sync.Map // SHA-256 -> os.FileInfo. Only List may reuse a previous verification.
 }
+
+// Reuse the standard proxy and TLS settings. Bound the wait for a silent
+// repository separately from the transfer time of a large standalone JAR.
+var repositoryTransport = func() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	tr.ResponseHeaderTimeout = 25 * time.Second
+	return tr
+}()
 
 // New takes the Agent's data directory. Metadata is immutable for the lifetime
 // of this manager. Restart the Agent after changing the local manifest.
@@ -57,6 +69,7 @@ func New(root string) (*Manager, error) {
 		return nil, errors.New("无法创建 Agent 数据库驱动目录")
 	}
 	m := &Manager{root: dir, entries: builtin[:len(builtin):len(builtin)], client: &http.Client{
+		Transport:     repositoryTransport,
 		Timeout:       3 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}

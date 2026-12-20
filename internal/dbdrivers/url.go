@@ -15,6 +15,7 @@ import (
 var (
 	dnsLabel     = regexp.MustCompile(`^[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?$`)
 	databaseName = regexp.MustCompile(`^[\p{L}\p{N}_$.-]+$`)
+	hiveName     = regexp.MustCompile(`^[\p{L}\p{N}_]+$`)
 )
 
 func endpoint(host string, port int) (string, error) {
@@ -100,7 +101,8 @@ func JDBCURL(driver Driver, host string, port int, database string, ssl bool) (s
 	if err != nil {
 		return "", err
 	}
-	if len(database) > 512 || (database != "" && (!databaseName.MatchString(database) || database == "." || database == "..")) {
+	irisSystem := driver.Engine == "iris" && strings.EqualFold(database, "%SYS")
+	if len(database) > 512 || (database != "" && !irisSystem && (!databaseName.MatchString(database) || database == "." || database == "..")) {
 		return "", errors.New("数据库名只允许字母、数字、点、下划线、短横线和美元符号")
 	}
 	if database == "" {
@@ -112,6 +114,21 @@ func JDBCURL(driver Driver, host string, port int, database string, ssl bool) (s
 	base := prefix + addr
 	unsupportedTLS := errors.New("该驱动未配置可验证的 TLS 连接，请使用支持 TLS 的驱动")
 	switch driver.Engine {
+	case "hive":
+		if database == "" {
+			database = "default"
+		}
+		if !hiveName.MatchString(database) {
+			return "", errors.New("Hive 数据库名只允许字母、数字和下划线")
+		}
+		return base + "/" + database + ";ssl=" + strconv.FormatBool(ssl), nil
+	case "iris":
+		if database == "" {
+			database = "USER"
+		}
+		if ssl {
+			return base + "/" + database + "/:::true", nil
+		}
 	case "doris":
 		if prefix == "jdbc:arrow-flight-sql://" {
 			// Flight SQL selects the database using USE on the worker connection.
@@ -152,7 +169,7 @@ func JDBCURL(driver Driver, host string, port int, database string, ssl bool) (s
 			base += ";databaseName=" + database
 		}
 		return base + ";encrypt=" + strconv.FormatBool(ssl) + ";trustServerCertificate=false", nil
-	case "opengauss", "gaussdb", "kingbase", "vastbase":
+	case "postgresql", "opengauss", "gaussdb", "kingbase", "vastbase":
 		mode := "disable"
 		if ssl {
 			mode = "verify-full"

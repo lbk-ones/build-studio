@@ -32,6 +32,19 @@ function setup(engine, version = '', selected = []) {
   return { target, change, sql, invalid }
 }
 
+test('Dolphin add, index and rename target the current schema and guard unsupported names', () => {
+  const { change, sql, invalid } = setup('opengauss-b', '7.0', ['owner'])
+  assert.equal(sql(), 'ALTER TABLE `app`.`orders` ADD COLUMN `memo` VARCHAR(128);')
+  change.kind = 'index'
+  change.index.name = 'owner_idx'
+  assert.equal(sql(), 'CREATE INDEX `owner_idx` ON `app`.`orders` (`owner`);')
+  change.kind = 'rename'
+  change.rename.to = 'assignee'
+  assert.equal(sql(), 'ALTER TABLE `app`.`orders` RENAME COLUMN `owner` TO `assignee`;')
+  change.rename.to = 'new`column'
+  invalid(/反引号/)
+})
+
 test('read-only, incomplete metadata, views and unsupported dialects fail closed for all operations', () => {
   for (const engine of ['gbase', 'shenzhou', 'vastbase']) setup(engine).invalid(/尚未验证/)
   for (const kind of ['add', 'index', 'rename']) {
@@ -44,6 +57,7 @@ test('read-only, incomplete metadata, views and unsupported dialects fail closed
       [target, 'readOnly', true, /只读/],
       [target.description, 'readOnly', true, /只读/],
       [target.table, 'type', 'VIEW', /视图/],
+      [target.table, 'type', 'MATERIALIZED VIEW', /视图/],
       [target.table, 'type', 'SYSTEM TABLE', /视图/],
       [target.table, 'schema', 'x\\', /特殊字符/],
       [target, 'error', 'query failed', /刷新/],
@@ -64,7 +78,7 @@ test('read-only, incomplete metadata, views and unsupported dialects fail closed
 })
 
 test('column types, numeric constraints, duplicate identifiers and defaults share the CREATE validation', () => {
-  for (const engine of 'mysql mariadb tidb oceanbase oracle sqlserver db2 h2 sqlite opengauss dm kingbase gaussdb clickhouse doris starrocks'.split(' ')) {
+  for (const engine of 'mysql mariadb tidb oceanbase oracle sqlserver db2 h2 sqlite postgresql opengauss dm kingbase gaussdb clickhouse doris starrocks hive iris'.split(' ')) {
     const { target, change, sql, invalid } = setup(engine)
     const field = change.field
     for (const type of fieldTypes(engine)) {
@@ -93,6 +107,15 @@ test('column types, numeric constraints, duplicate identifiers and defaults shar
   f.key = false
   f.mode = 'identity'
   invalid(/不支持/)
+})
+
+test('Hive adds columns using ADD COLUMNS and excludes generic indices, IRIS qualifies by SQL schema', () => {
+  const hive = setup('hive')
+  assert.equal(hive.sql(), 'ALTER TABLE `store`.`orders` ADD COLUMNS (`memo` STRING);')
+  hive.change.kind = 'index'
+  hive.invalid(/索引/)
+  const iris = setup('iris')
+  assert.equal(iris.sql(), 'ALTER TABLE "app"."orders" ADD COLUMN "memo" VARCHAR(128);')
 })
 
 test('dialect-specific ADD ordering, identifiers and values are deterministic', () => {
@@ -162,7 +185,7 @@ test('rename checks server capabilities and validates source names against live 
     ['mysql', '5.7.42', false], ['mysql', '8.0.39-1', true], ['mysql', '', false],
     ['mariadb', '10.5.2-MariaDB', false], ['mariadb', '5.5.5-10.5.3-MariaDB', true],
     ['sqlite', '3.24.0', false], ['sqlite', '3.25.0', true], ['sqlserver', '17.0', false],
-    ['oracle', '23.0', true], ['db2', '12.1', true], ['h2', '2.3', true], ['opengauss', '', true],
+    ['oracle', '23.0', true], ['db2', '12.1', true], ['h2', '2.3', true], ['opengauss', '', true], ['postgresql', '16', true],
     ['doris', '4.1', false], ['starrocks', '4.2', false], ['clickhouse', '', false],
   ]) {
     const { target, change, sql, invalid } = setup(engine, version, ['owner'])

@@ -92,6 +92,14 @@ func TestNativeDialect(t *testing.T) {
 						t.Fatalf("unexpected imported keys: %+v", keys)
 					}
 				})
+				t.Run("composite-foreign-keys", func(t *testing.T) {
+					testOpenGaussForeignKeys(t, session, opened)
+				})
+				if opened.Compatibility == "B" {
+					t.Run("dolphin-generated", func(t *testing.T) {
+						testDolphinGenerated(t, session, opened, name+"_dolphin")
+					})
+				}
 			}
 			if analytical {
 				t.Run("designer", func(t *testing.T) { testAnalyticDesigner(t, session, opened, driver.Engine, name+"_designer") })

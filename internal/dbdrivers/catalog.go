@@ -50,6 +50,7 @@ type family struct {
 var families = []family{
 	{"mysql", "MySQL Connector/J", "com.mysql.cj.jdbc.Driver", "jdbc:mysql://", 3306, "native", "MySQL 官方 JDBC 驱动", "com.mysql:mysql-connector-j", []string{"9.7.0", "8.4.0", "26.10.0"}},
 	{"mariadb", "MariaDB Connector/J", "org.mariadb.jdbc.Driver", "jdbc:mariadb://", 3306, "native", "MariaDB 官方 JDBC 驱动", "org.mariadb.jdbc:mariadb-java-client", []string{"3.5.11", "4.0.0"}},
+	{"postgresql", "PostgreSQL · pgJDBC", "org.postgresql.Driver", "jdbc:postgresql://", 5432, "native", "PostgreSQL 官方 JDBC 驱动，数据库名留空时默认与用户名相同", "org.postgresql:postgresql", []string{"42.7.15", "42.5.7"}},
 	{"h2", "H2 JDBC", "org.h2.Driver", "jdbc:h2:", 0, "native", "Agent 本地文件（库名可省略 .mv.db）或 :memory:", "com.h2database:h2", []string{"2.5.252", "2.4.240", "2.3.232"}},
 	{"sqlite", "SQLite JDBC", "org.sqlite.JDBC", "jdbc:sqlite:", 0, "native", "Xerial SQLite JDBC，含原生库，支持 Agent 本地文件或 :memory:", "org.xerial:sqlite-jdbc", []string{"3.55.0.0", "3.53.4.0"}},
 	{"oracle", "Oracle JDBC Thin", "oracle.jdbc.OracleDriver", "jdbc:oracle:thin:@//", 1521, "native", "Oracle Thin，数据库填写服务名（Service Name）", "com.oracle.database.jdbc:ojdbc11", []string{"23.26.4.0.0", "21.24.0.0"}},
@@ -60,6 +61,8 @@ var families = []family{
 	{"starrocks", "StarRocks Connector/J", "com.starrocks.cj.jdbc.Driver", "jdbc:starrocks://", 9030, "native", "StarRocks 官方驱动，支持 database 或 catalog.database", "com.starrocks:starrocks-connector-j", []string{"1.1.2", "1.1.1"}},
 	{"opengauss", "openGauss JDBC", "org.opengauss.Driver", "jdbc:opengauss://", 5432, "native", "openGauss 官方 -og 构建，使用 org.opengauss 命名空间", "org.opengauss:opengauss-jdbc", []string{"7.0.0-og", "6.0.6-og"}},
 	{"clickhouse", "ClickHouse JDBC", "com.clickhouse.jdbc.ClickHouseDriver", "jdbc:clickhouse://", 8123, "native", "ClickHouse 官方 HTTP 驱动，HTTPS 通常使用 8443 端口", "com.clickhouse:clickhouse-jdbc", []string{"0.11.3", "0.9.9"}},
+	{"hive", "Apache Hive JDBC", "org.apache.hive.jdbc.HiveDriver", "jdbc:hive2://", 10000, "native", "HiveServer2 二进制协议，默认库 default。4.2.1 需要 JDK 21+，4.1.0 支持 JDK 17+", "org.apache.hive:hive-jdbc", []string{"4.2.1", "4.1.0"}},
+	{"iris", "InterSystems IRIS JDBC", "com.intersystems.jdbc.IRISDriver", "jdbc:IRIS://", 1972, "native", "InterSystems 官方驱动，数据库字段填写命名空间，默认为 USER。下载或使用前请确认许可 https://www.intersystems.com/IERTU/", "com.intersystems:intersystems-jdbc", []string{"3.11.1", "3.11.0"}},
 	{"dm", "DM JDBC", "dm.jdbc.driver.DmDriver", "jdbc:dm://", 5236, "native", "达梦 DmJdbcDriver18，数据库可填写默认模式名", "com.dameng:DmJdbcDriver18", []string{"8.1.3.140", "8.1.3.62"}},
 	{"kingbase", "KingbaseES JDBC", "com.kingbase8.Driver", "jdbc:kingbase8://", 54321, "native", "人大金仓 KingbaseES 官方驱动", "cn.com.kingbase:kingbase8", []string{"9.0.1", "8.6.1"}},
 	{"gbase", "GBase 8s JDBC", "com.gbasedbt.jdbc.Driver", "jdbc:gbasedbt-sqli://", 9088, "native", "南大通用 GBase 8s，使用 SQLI 协议", "com.gbasedbt:jdbc", []string{"3.6.5.218", "3.6.5.21"}},
@@ -73,6 +76,13 @@ var families = []family{
 func (f family) dependencies(version string) []string {
 	main := f.coordinate + ":" + version
 	switch f.coordinate {
+	case "org.apache.hive:hive-jdbc":
+		return []string{main + ":standalone"}
+	case "org.postgresql:postgresql":
+		if version == "42.5.7" {
+			return []string{main, "org.checkerframework:checker-qual:3.5.0"}
+		}
+		return []string{main, "org.checkerframework:checker-qual:3.55.1"}
 	case "com.clickhouse:clickhouse-jdbc":
 		return []string{main + ":all", "org.slf4j:slf4j-api:2.0.20", "org.slf4j:slf4j-nop:2.0.20"}
 	case "com.mysql:mysql-connector-j", "com.starrocks:starrocks-connector-j":
@@ -99,7 +109,11 @@ func buildCatalog() []entry {
 				ID: family.engine + "@" + version, Engine: family.engine, Name: family.name,
 				Version: version, Class: family.class, URLPrefix: family.prefix,
 				Kind: family.kind, Port: family.port, Detail: family.detail,
+				RequiredJava: 17,
 			}}
+			if e.ID == "hive@4.2.1" {
+				e.RequiredJava = 21
+			}
 			for _, coord := range family.dependencies(version) {
 				file, ok := locked[coord]
 				if !ok {

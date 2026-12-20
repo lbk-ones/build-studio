@@ -1,3 +1,4 @@
+import java.nio.charset.StandardCharsets;
 import java.sql.*;
 import java.util.*;
 import java.util.regex.*;
@@ -24,6 +25,7 @@ final class Metadata {
     }
 
     Reply execute() throws Exception {
+        if (db.engine.equals("postgresql")) Postgres.checkContext(this);
         switch (req.action) {
             case "catalogs": catalogs(); break;
             case "schemas": schemas(); break;
@@ -66,12 +68,19 @@ final class Metadata {
         return result[0];
     }
 
-    private boolean add(String cat, String owner, String name, String type, String comment) throws SQLException {
+    boolean add(String cat, String owner, String name, String type, String comment) throws SQLException {
         if (name == null || name.isEmpty()) return true;
         if (!req.search.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(req.search)) return true;
         if (skipped < req.offset) { skipped++; return true; }
+        return addPageItem(cat,owner,name,type,comment);
+    }
+
+    // SQL adapters that already applied a search and an offset on the
+    // server still have to respect the byte and item limits of the frame.
+    boolean addPageItem(String cat, String owner, String name, String type, String comment) throws SQLException {
         int bytes = 96 + Wire.jsonBytes(cat) + Wire.jsonBytes(owner) + Wire.jsonBytes(name)
             + Wire.jsonBytes(type) + Wire.jsonBytes(comment);
+        if (db.engine.equals("doris") || db.engine.equals("starrocks")) bytes += 13; // May become MATERIALIZED VIEW.
         if (out.objects.size() >= req.limit || bytes > budget) {
             if (out.objects.isEmpty()) throw new SQLException("对象信息超过单页限制");
             out.more = true;
@@ -98,6 +107,10 @@ final class Metadata {
 
     private void schemas() throws SQLException {
         if (db.usesCatalog()) return;
+        if (db.engine.equals("postgresql")) {
+            Postgres.objects(this,true);
+            return;
+        }
         if (db.engine.equals("sqlserver") && !catalog.isEmpty()) {
             select("SELECT name FROM " + db.quote(catalog) + ".sys.schemas ORDER BY name",
                 rs -> add(catalog,rs.getString(1),rs.getString(1),"SCHEMA",""));
@@ -120,8 +133,16 @@ final class Metadata {
         return value.replace(escape,escape+escape).replace("_",escape+"_").replace("%",escape+"%");
     }
 
+    private boolean sameIdentifier(String a, String b) {
+        return db.engine.equals("iris") ? a.equalsIgnoreCase(b) : a.equals(b);
+    }
+
     private void tables() throws SQLException {
-        if (db.sqlite) {
+        if (db.engine.equals("postgresql")) {
+            Postgres.objects(this,false);
+        } else if (db.engine.equals("hive")) {
+            Hive.tables(this);
+        } else if (db.sqlite) {
             select("SELECT name, upper(type) FROM " + db.quote(catalog)
                 + ".sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
                 rs -> add(catalog,"",rs.getString(1),rs.getString(2),""));
@@ -137,6 +158,7 @@ final class Metadata {
                 op.check();
                 select("SHOW TABLES" + source, rs -> add(catalog,"",rs.getString(1),"TABLE",""));
             }
+            if (db.engine.equals("doris") || db.engine.equals("starrocks")) analyticMaterializedViews();
         } else if (db.engine.equals("clickhouse")) {
             select("SELECT name, engine, comment FROM system.tables WHERE database = ? ORDER BY name",
                 rs -> add(catalog,"",rs.getString(1),rs.getString(2).endsWith("View") ? "VIEW" : "TABLE",
@@ -146,7 +168,7 @@ final class Metadata {
             try (ResultSet rs = md.getTables(jdbcCatalog(),pattern(schema),"%",null)) {
                 eachRow(rs,row -> {
                     String owner = row.getString("TABLE_SCHEM");
-                    if (!schema.isEmpty() && owner != null && !schema.equals(owner)) return true;
+                    if (!schema.isEmpty() && owner != null && !sameIdentifier(schema,owner)) return true;
                     String type = row.getString("TABLE_TYPE");
                     if (type == null) type = "TABLE";
                     if (type.equals("BASE TABLE")) type = "TABLE";
@@ -156,7 +178,38 @@ final class Metadata {
         }
     }
 
-    private void addColumn(Column col) throws SQLException {
+    // SHOW FULL TABLES reports asynchronous materialized views as BASE TABLE
+    // on Doris 4.1 and VIEW on StarRocks 4.2. Resolve just this page in one query.
+    // Flight SQL has no JDBC bind slots. Only use a plain literal for the
+    // required TVF argument, and encode arbitrary object names as hex.
+    private void analyticMaterializedViews() throws SQLException {
+        if (catalog == null || catalog.isBlank() || catalog.length() > 1024
+                || catalog.indexOf('\'') >= 0 || catalog.indexOf('\\') >= 0
+                || catalog.chars().anyMatch(Character::isISOControl)) return;
+        StringJoiner names = new StringJoiner(",");
+        boolean doris = db.engine.equals("doris");
+        for (DbObject obj : out.objects) {
+            if ((doris ? "TABLE" : "VIEW").equalsIgnoreCase(obj.type()))
+                names.add("UNHEX('" + HexFormat.of().formatHex(obj.name().getBytes(StandardCharsets.UTF_8)) + "')");
+        }
+        if (names.length() == 0) return;
+        Set<String> views = new HashSet<>();
+        try {
+            String query = doris ? "SELECT Name FROM mv_infos('database'='" + catalog + "') WHERE Name"
+                : "SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA='" + catalog + "' AND TABLE_NAME";
+            select(query + " IN (" + names + ")",
+                rs -> { views.add(rs.getString(1)); return views.size() < out.objects.size(); });
+        } catch (SQLException unavailable) {
+            // Older servers, external catalogs and restricted accounts may
+            // lack these metadata sources. Retain the SHOW FULL TABLES result.
+            op.check();
+            return;
+        }
+        if (!views.isEmpty()) out.objects.replaceAll(o -> views.contains(o.name())
+            ? new DbObject(o.catalog(),o.schema(),o.name(),"MATERIALIZED VIEW",o.comment()) : o);
+    }
+
+    void addColumn(Column col) throws SQLException {
         budget -= col.jsonBytes();
         if (budget < 0 || out.columns.size() >= Wire.MAX_COLUMNS)
             throw new SQLException("表字段信息过大，请按列查询元数据");
@@ -166,12 +219,17 @@ final class Metadata {
     void describe() throws SQLException {
         if (req.table.isEmpty()) throw new SQLException("缺少表名");
         if (db.sqlite) sqliteColumns();
+        else if (db.engine.equals("hive")) Hive.columns(this);
         else if (db.engine.equals("doris") || db.engine.equals("starrocks")) analyticColumns();
         else if (db.engine.equals("clickhouse")) clickhouseColumns();
         else jdbcColumns();
         if (out.columns.isEmpty()) throw new SQLException("未找到该对象的字段，请检查库名、模式和权限");
+        importedKeys();
+    }
+
+    void importedKeys() throws SQLException {
         if (!req.objectType.toUpperCase(Locale.ROOT).contains("VIEW")
-                && !db.engine.equals("clickhouse") && !db.flight) {
+                && !db.engine.equals("clickhouse") && !db.engine.equals("hive") && !db.flight) {
             try {
                 // Optional JDBC metadata must not discard the columns and
                 // indexes of a driver with no imported-key implementation.
@@ -190,9 +248,9 @@ final class Metadata {
         String owner = db.mysql || schema.isEmpty() ? null : schema;
         try (ResultSet rs = md.getColumns(cat,owner == null ? null : pattern(owner),pattern(req.table),"%")) {
             eachRow(rs,row -> {
-                if (!req.table.equals(row.getString("TABLE_NAME"))) return true;
+                if (!sameIdentifier(req.table,row.getString("TABLE_NAME"))) return true;
                 String name = row.getString("TABLE_SCHEM");
-                if (owner != null && name != null && !owner.equals(name)) return true;
+                if (owner != null && name != null && !sameIdentifier(owner,name)) return true;
                 Column c = new Column();
                 c.name = row.getString("COLUMN_NAME");
                 c.type = row.getString("TYPE_NAME");
@@ -204,10 +262,29 @@ final class Metadata {
                 c.comment = row.getString("REMARKS");
                 c.autoIncrement = "YES".equalsIgnoreCase(DbSession.optional(() -> row.getString("IS_AUTOINCREMENT"),""));
                 c.generated = "YES".equalsIgnoreCase(DbSession.optional(() -> row.getString("IS_GENERATEDCOLUMN"),""));
+                // Both -og driver lines expose Dolphin AUTO_INCREMENT as
+                // COLUMN_DEF and leave IS_AUTOINCREMENT unset.
+                if (db.engine.equals("opengauss") && db.compatibility.equals("B")
+                        && "AUTO_INCREMENT".equalsIgnoreCase(c.defaultValue)) {
+                    c.autoIncrement = true;
+                    c.defaultValue = null;
+                }
+                if (db.engine.equals("sqlserver") && c.type!=null) {
+                    if (c.type.toUpperCase(Locale.ROOT).endsWith(" IDENTITY")) {
+                        c.type = c.type.substring(0,c.type.length()-9);
+                        c.autoIncrement = true;
+                    }
+                    if ("timestamp".equalsIgnoreCase(c.type) || "rowversion".equalsIgnoreCase(c.type))
+                        c.generated = true;
+                }
                 addColumn(c);
                 return true;
             });
         }
+        if (db.engine.equals("postgresql") && !out.columns.isEmpty())
+            Postgres.enrich(this);
+        if (db.engine.equals("oracle") && owner!=null && !out.columns.isEmpty())
+            oracleDetails(owner);
         if (db.engine.equals("oceanbase") && !out.columns.isEmpty()) {
             // OceanBase Connector/J 2.4 omits UNSIGNED in getColumns(). A
             // signed BIGINT binder would reject the upper half of its range.
@@ -260,6 +337,28 @@ final class Metadata {
             c.primaryKey = keys.containsKey(c.name);
             c.keyPosition = keys.getOrDefault(c.name,0);
         }
+        if (db.engine.equals("tidb") && keys.size() == 1 && out.columns.stream().anyMatch(c ->
+                c.primaryKey && !c.autoIncrement && c.jdbcType == Types.BIGINT)) {
+            // Connector/J and SHOW FULL COLUMNS omit AUTO_RANDOM. TiDB
+            // identifies it independently of AUTO_INCREMENT in NEXT_ROW_ID.
+            try {
+                select("SHOW TABLE " + db.qualified(req) + " NEXT_ROW_ID", row -> {
+                    if ("AUTO_RANDOM".equalsIgnoreCase(row.getString("ID_TYPE"))) {
+                        String key = row.getString("COLUMN_NAME");
+                        for (Column c : out.columns) {
+                            if (c.primaryKey && c.name.equals(key)) {
+                                c.generated = true;
+                                c.autoIncrement = true;
+                            }
+                        }
+                    }
+                    return true;
+                });
+            } catch (SQLException unsupported) {
+                op.check();
+                out.message = "无法核对 TiDB AUTO_RANDOM 属性，请在新增或导入前查看原生 DDL";
+            }
+        }
         Map<String,DbIndex> indexes = new LinkedHashMap<>();
         try (ResultSet rs = md.getIndexInfo(cat,owner,req.table,false,true)) {
             eachRow(rs,row -> {
@@ -273,6 +372,38 @@ final class Metadata {
             out.message = "驱动不提供索引信息";
         }
         out.indexes.addAll(indexes.values());
+    }
+
+    // Older ojdbc11 drivers expose identity columns as a sequence default,
+    // and ordinary JDBC metadata omits comments unless remarksReporting is
+    // enabled for the whole connection. Resolve just the requested table.
+    private void oracleDetails(String owner) throws SQLException {
+        Map<String,Column> columns = new HashMap<>();
+        for (Column c : out.columns) columns.put(c.name,c);
+        boolean identity = db.conn.getMetaData().getDatabaseMajorVersion()>=12;
+        String query = identity ? """
+            SELECT c.COLUMN_NAME,c.COMMENTS,i.GENERATION_TYPE
+              FROM ALL_COL_COMMENTS c LEFT JOIN ALL_TAB_IDENTITY_COLS i
+                ON i.OWNER=c.OWNER AND i.TABLE_NAME=c.TABLE_NAME AND i.COLUMN_NAME=c.COLUMN_NAME
+             WHERE c.OWNER=? AND c.TABLE_NAME=? AND (c.COMMENTS IS NOT NULL OR i.COLUMN_NAME IS NOT NULL)
+            """ : "SELECT COLUMN_NAME,COMMENTS,NULL FROM ALL_COL_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND COMMENTS IS NOT NULL";
+        select(query,rs -> {
+            Column c = columns.get(rs.getString(1));
+            if (c==null) return true;
+            String comment = rs.getString(2);
+            String generation = rs.getString(3);
+            if (generation!=null) {
+                c.autoIncrement=true;
+                c.generated="ALWAYS".equalsIgnoreCase(generation);
+                c.defaultValue=null;
+            }
+            if (comment!=null) {
+                budget += Wire.jsonBytes(c.comment)-Wire.jsonBytes(comment);
+                if (budget<0) throw new SQLException("表字段注释超出传输限制");
+                c.comment=comment;
+            }
+            return true;
+        },owner,req.table);
     }
 
     private void addIndex(Map<String,DbIndex> indexes, String name, boolean unique, String column) throws SQLException {
@@ -374,7 +505,10 @@ final class Metadata {
         try {
             select("SHOW INDEX FROM " + table, rs -> {
                 String name = rs.getString("Key_name"), field = rs.getString("Column_name");
-                if (name != null && field != null) addIndex(indexes,name,!rs.getBoolean("Non_unique"),field);
+                // Doris returns an empty Non_unique cell even for INVERTED
+                // and BITMAP indexes. Neither index enforces uniqueness.
+                if (name != null && field != null)
+                    addIndex(indexes,name,!db.engine.equals("doris") && !rs.getBoolean("Non_unique"),field);
                 return true;
             });
         } catch (SQLException unsupported) {
@@ -402,7 +536,7 @@ final class Metadata {
 
     private static final Pattern SIZE = Pattern.compile("\\(\\s*([0-9]{1,9})\\s*(?:,\\s*([0-9]{1,9})\\s*)?\\)");
 
-    private static void readType(Column col) {
+    static void readType(Column col) {
         String base = col.type == null ? "" : SqlText.baseType(col.type);
         col.jdbcType = switch (base) {
             case "STRING","TEXT","VARCHAR2" -> Types.VARCHAR;

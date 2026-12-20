@@ -1,4 +1,4 @@
-import type { SqlLanguage } from 'sql-formatter'
+import type { EditorLanguage } from './dialect'
 
 export interface Statement {
   sql: string
@@ -13,18 +13,37 @@ export interface Statement {
 
 const read = /^(SELECT|VALUES|SHOW|DESCRIBE|DESC|EXPLAIN|TABLE|WITH)$/
 const mutation = /^(CREATE|ALTER|RENAME|TRUNCATE|DROP|INSERT|UPDATE|DELETE|MERGE|REPLACE|UPSERT|CALL|EXEC|EXECUTE|COPY|INTO|LOCK|GRANT|REVOKE|SET|NEXTVAL|SETVAL)$/
+const hiveUnsafe = /^(TRANSFORM|USING|REFLECT|REFLECT2|JAVA_METHOD|IN_FILE|DFS|EXPORT|IMPORT|OVERWRITE)$/
 const ident = /[\p{L}_][\p{L}\p{N}_$#]*/uy
+const hashCommentIdent = /[\p{L}_][\p{L}\p{N}_$]*/uy
+const irisIdent = /%?[\p{L}_][\p{L}\p{N}_$#]*/uy
 const tag = /\$(?:[\p{L}_][\p{L}\p{N}_]*)?\$/uy
 const endFrom = /^(WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|UNION|INTERSECT|EXCEPT|RETURNING|FETCH|FOR|WINDOW|QUALIFY|SET|VALUES)$/
 const joinKeyword = /^(JOIN|INNER|CROSS|LEFT|RIGHT|FULL|OUTER|NATURAL|ON|USING|WITH|PARTITION|USE|FORCE|IGNORE)$/
+// Only the SHOW prefix may introduce these inspection commands. All later
+// words are still checked for mutations and the worker enforces read-only mode.
+const olapInspection = /^SHOW (?:CREATE (?:TABLE|VIEW|MATERIALIZED VIEW|DATABASE|SCHEMA|CATALOG|FUNCTION|ROUTINE LOAD)|ALTER TABLE|DELETE|LOAD|ANALYZE|BACKUP|(?:STREAM|ROUTINE) LOAD)(?: |$)/
+
+function showCreateObject(token: string, language: EditorLanguage) {
+  return /^(TABLE|VIEW|DATABASE|SCHEMA)\b/i.test(token) ||
+    ((language === 'mysql' || language === 'mariadb') && /^(PROCEDURE|FUNCTION|EVENT|TRIGGER)\b/i.test(token)) ||
+    ((language === 'mariadb' || language === 'tidb') && /^SEQUENCE\b/i.test(token))
+}
 
 // Offsets use UTF-16, like CodeMirror. Statement delimiters are consumed locally,
 // never sent to JDBC. Preserve comments for optimizer hints and escaped literals.
-export function splitSQL(text: string, language: SqlLanguage = 'sql'): Statement[] {
-  const mysql = language === 'mysql' || language === 'mariadb' || language === 'tidb'
-  const postgres = language === 'postgresql'
+export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statement[] {
+  const olap = language === 'doris' || language === 'starrocks'
+  const dolphin = language === 'opengauss-b'
+  const mysql = dolphin || olap || language === 'mysql' || language === 'mariadb' || language === 'tidb'
+  const clickhouse = language === 'clickhouse'
+  const hive = language === 'hive'
+  const names = language === 'iris' ? irisIdent : dolphin ? hashCommentIdent : ident
+  const gauss = dolphin || language === 'opengauss'
+  const postgres = language === 'postgresql' || gauss
   const oracle = language === 'plsql'
   const tsql = language === 'transactsql' || language === 'tsql'
+  const db2 = language === 'db2'
   const sqlite = language === 'sqlite'
   const statements: Statement[] = []
   let start = 0, i = 0, delimiter = ';'
@@ -33,26 +52,35 @@ export function splitSQL(text: string, language: SqlLanguage = 'sql'): Statement
   let depth = 0
   const fromDepths = new Set<number>()
   let path: string[] | undefined
-  let component = false, executable = false, writes = false, block = false, triggerLevel = 0
-  let readArgument: 'function' | 'object' | undefined
+  let component = false, executable = false, writes = false, block = false, level = 0
+  let routine = false, afterEnd = false
+  let inspection = false, gaussDefinition = false
+  let readArgument: 'function' | 'object' | 'column' | undefined
 
   function finish(to: number, end: number) {
     const raw = text.slice(start, to)
     const sql = raw.trim()
     if (executable && sql) {
       const from = start + raw.length - raw.trimStart().length
+      const adminCheck = words[0] === 'ADMIN' && (
+        (language === 'tidb' && ((words[1] === 'CHECK' && /^(TABLE|INDEX)$/.test(words[2])) ||
+          (words[1] === 'CHECKSUM' && words[2] === 'TABLE') || (words[1] === 'SHOW' && words[2] === 'DDL'))) ||
+        (olap && words[1] === 'SHOW' && words[2] === 'REPLICA' && /^(STATUS|DISTRIBUTION)$/.test(words[3])))
       statements.push({ sql, from, to: from + sql.length, end, verb: words[0] || 'SQL',
-        write: writes || !!readArgument || !read.test(words[0]), references: refs.filter(parts => parts.length), aliases })
+        write: writes || (!!readArgument && readArgument !== 'column') || (!read.test(words[0]) && !adminCheck) || (inspection && !olapInspection.test(words.join(' '))) ||
+          (hive && sql.includes('${')),
+        references: refs.filter(parts => parts.length), aliases })
     }
     start = i = end
-    executable = writes = block = component = false
+    executable = writes = block = component = inspection = gaussDefinition = false
     readArgument = undefined
     words = []
     refs = []
     aliases = undefined
     depth = 0
     fromDepths.clear()
-    triggerLevel = 0
+    level = 0
+    routine = afterEnd = false
     path = undefined
   }
   function startReference() {
@@ -61,8 +89,38 @@ export function splitSQL(text: string, language: SqlLanguage = 'sql'): Statement
     refs.push(path)
     component = true
   }
+  function compoundWord(word: string) {
+    // Bare BEGIN in a transaction command must not capture later SQL.
+    // SQL Server and Db2 also allow anonymous compound statements.
+    if (!routine) {
+      const head = words.join(' ')
+      if (tsql) routine = /^(?:CREATE (?:OR ALTER )?|ALTER )(?:PROC|PROCEDURE|FUNCTION|TRIGGER)(?: |$)/.test(head) ||
+        (words[0] === 'BEGIN' && word === 'BEGIN')
+      else if (db2) routine = /^CREATE (?:OR REPLACE )?(?:PROCEDURE|FUNCTION|TRIGGER)(?: |$)/.test(head) ||
+        (words[0] === 'BEGIN' && word === 'BEGIN')
+      else if (mysql) routine = /^CREATE (?:OR REPLACE )?(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)(?: |$)/.test(head)
+      else if (sqlite) routine = /^CREATE (?:TEMP(?:ORARY)? )?TRIGGER(?: |$)/.test(head)
+    }
+    if (!routine) return
+    if ((tsql || db2) && words.length === 2 && words[0] === 'BEGIN' && /^(?:TRAN|TRANSACTION|DISTRIBUTED|DIALOG|CONVERSATION)$/.test(word)) {
+      level = 0
+      routine = false
+      return
+    }
+    if (afterEnd) {
+      afterEnd = false
+      if (word === 'CASE') return
+      // END IF and END LOOP close control structures, not the outer BEGIN.
+      if ((db2 || mysql) && /^(IF|FOR|LOOP|WHILE|REPEAT)$/.test(word)) { level++; return }
+    }
+    if (word === 'BEGIN' || (level && word === 'CASE')) level++
+    else if (level && word === 'END') { level--; afterEnd = true }
+  }
   function identifier(name: string, quoted = false) {
     const word = name.toUpperCase()
+    // PostgreSQL folds bare names to lower case and preserves quoted ones.
+    // Keep the distinction when both "Orders" and orders are present.
+    if (postgres && !quoted) name = name.toLowerCase()
     if (path && component && path.length < 3) {
       path.push(name)
       component = false
@@ -76,9 +134,13 @@ export function splitSQL(text: string, language: SqlLanguage = 'sql'): Statement
     }
     if (quoted) return
     if (words.length < 6) words.push(word)
-    if (mutation.test(word)) {
+    if (olap && words[0] === 'SHOW' && words.length === 2 && /^(STREAM|ROUTINE)$/.test(word)) inspection = true
+    if (hive && hiveUnsafe.test(word)) writes = true
+    if (mutation.test(word) || (olap && /^(LOAD|BACKUP|ANALYZE)$/.test(word))) {
       if (word === 'REPLACE' && words.length > 1) readArgument = 'function'
-      else if (mysql && word === 'CREATE' && words.length === 2 && words[0] === 'SHOW') readArgument = 'object'
+      else if (olap && words[0] === 'SHOW' && words.length === 2 && /^(CREATE|ALTER|DELETE|LOAD|BACKUP|ANALYZE)$/.test(word)) inspection = true
+      else if (inspection && word === 'LOAD' && /^SHOW (?:CREATE ROUTINE|ROUTINE|STREAM) LOAD$/.test(words.join(' '))) return
+      else if ((mysql || hive || clickhouse) && word === 'CREATE' && words.length === 2 && words[0] === 'SHOW') readArgument = 'object'
       else writes = true
     }
     if (word === 'FROM') fromDepths.add(depth)
@@ -88,38 +150,44 @@ export function splitSQL(text: string, language: SqlLanguage = 'sql'): Statement
       block = /^(BEGIN|DECLARE)$/.test(words[0]) ||
         /^CREATE (OR REPLACE )?((NON)?EDITIONABLE )?(FUNCTION|PROCEDURE|TRIGGER|PACKAGE|TYPE BODY)( |$)/.test(words.join(' '))
     }
-    if (sqlite && /^CREATE (TEMP(ORARY)? )?TRIGGER( |$)/.test(words.join(' '))) {
-      if (word === 'BEGIN' || word === 'CASE') triggerLevel++
-      if (word === 'END') triggerLevel = Math.max(0, triggerLevel - 1)
+    if (gauss && !block) {
+      // A procedure with a bare PL/SQL body ends at the slash separator.
+      // The same CREATE syntax can introduce a PostgreSQL dollar-quoted body.
+      block = gaussDefinition || /^(BEGIN|DECLARE)$/.test(words[0])
+      gaussDefinition = /^(AS|IS)$/.test(word) &&
+        /^CREATE (OR REPLACE )?(FUNCTION|PROCEDURE|TRIGGER|PACKAGE)( |$)/.test(words.join(' '))
     }
+    if ((tsql || db2 || mysql || sqlite) && (routine || /^(BEGIN|CREATE|ALTER)$/.test(words[0]))) compoundWord(word)
   }
 
   while (i < text.length) {
     const c = text[i]
     const next = text[i + 1]
-    if ((i === 0 || text[i - 1] === '\n') && (mysql || tsql || oracle)) {
+    if ((i === 0 || text[i - 1] === '\n') && (mysql || db2 || tsql || oracle || (gauss && block))) {
       const lineEnd = text.indexOf('\n', i)
       const end = lineEnd < 0 ? text.length : lineEnd + 1
       const line = text.slice(i, end).trim()
-      const command = mysql && !executable && /^DELIMITER\s+(\S+)\s*$/i.exec(line)
-      if (command || (tsql && /^GO(?:\s+--.*)?$/i.test(line)) || (oracle && line === '/')) {
+      const command = !executable && (db2 ? /^--#SET\s+TERMINATOR\s+(\S+)\s*$/i.exec(line)
+        : mysql && /^DELIMITER\s+(\S+)\s*$/i.exec(line))
+      if (command || (tsql && /^GO(?:\s+--.*)?$/i.test(line)) || ((oracle || gauss) && /^\/(?:\s*--.*)?$/.test(line))) {
         if (command) delimiter = command[1]
         finish(i, end)
         continue
       }
     }
     if (/\s/.test(c)) { i++; continue }
-    if (!block && !triggerLevel && text.startsWith(delimiter, i)) {
+    if (c === ';') afterEnd = false
+    if (!block && !level && text.startsWith(delimiter, i)) {
       finish(i, i + delimiter.length)
       continue
     }
-    if ((c === '-' && next === '-' && (!mysql || !text[i + 2] || /\s/.test(text[i + 2]))) || (mysql && c === '#')) {
-      const end = text.indexOf('\n', i + 1)
-      i = end < 0 ? text.length : end + 1
+    if ((c === '-' && next === '-' && (olap || dolphin || !mysql || !text[i + 2] || /\s/.test(text[i + 2]))) || ((mysql || clickhouse) && c === '#')) {
+      while (i < text.length && text[i] !== '\r' && text[i] !== '\n') i++
       continue
     }
     if (c === '/' && next === '*') {
       if (mysql && /^\/\*(?:M)?!/.test(text.slice(i, i + 4))) executable = writes = true
+      if (language === 'tidb' && /^\/\*T!/i.test(text.slice(i, i + 4))) executable = writes = true
       i += 2
       let depth = 1
       while (depth && i < text.length) {
@@ -133,14 +201,16 @@ export function splitSQL(text: string, language: SqlLanguage = 'sql'): Statement
     // Skip intervening comments, then distinguish REPLACE(...) and
     // SHOW CREATE TABLE/VIEW from similarly named writes, as the Agent does.
     if (readArgument) {
-      if (readArgument === 'function' ? c !== '(' : !/^(TABLE|VIEW|DATABASE|SCHEMA)\b/i.test(text.slice(i, i + 10))) writes = true
+      if (readArgument === 'column') writes ||= c === '('
+      else if (readArgument === 'function' ? c !== '(' : !showCreateObject(text.slice(i, i + 12), language)) writes = true
       readArgument = undefined
     }
     executable = true
-    if (c === '$' && (postgres || language === 'sql')) {
+    if (c === '$' && (postgres || clickhouse || language === 'sql')) {
       tag.lastIndex = i
       const token = tag.exec(text)?.[0]
       if (token) {
+        gaussDefinition = false
         const end = text.indexOf(token, i + token.length)
         i = end < 0 ? text.length : end + token.length
         path = undefined
@@ -155,9 +225,11 @@ export function splitSQL(text: string, language: SqlLanguage = 'sql'): Statement
       path = undefined
       continue
     }
-    if (c === "'" || c === '"' || ((mysql || sqlite) && c === '`') || ((tsql || sqlite) && c === '[')) {
+    if (c === "'" || c === '"' || ((mysql || hive || clickhouse || sqlite) && c === '`') || ((tsql || sqlite) && c === '[')) {
+      gaussDefinition = false
       const close = c === '[' ? ']' : c
-      const escapes = mysql || (postgres && c === "'" && /[eE]/.test(text[i - 1] || ''))
+      const escapes = clickhouse || (((mysql && !dolphin) || hive) && c !== '`') ||
+        (postgres && c === "'" && /[eE]/.test(text[i - 1] || ''))
       const from = ++i
       while (i < text.length) {
         if (text[i] === close) {
@@ -166,12 +238,16 @@ export function splitSQL(text: string, language: SqlLanguage = 'sql'): Statement
         } else if (escapes && text[i] === '\\' && i + 1 < text.length) i += 2
         else i++
       }
-      if (c !== "'") identifier(text.slice(from, i - 1).replaceAll(close + close, close), true)
+      if (c !== "'" && !(dolphin && c === '"')) {
+        const name = text.slice(from, i - 1).replaceAll(close + close, close)
+        identifier(name, true)
+        if (hive && c === '`' && hiveUnsafe.test(name.toUpperCase())) readArgument = 'column'
+      }
       else path = undefined
       continue
     }
-    ident.lastIndex = i
-    let name = ident.exec(text)?.[0]
+    names.lastIndex = i
+    let name = names.exec(text)?.[0]
     if (name) {
       // A custom delimiter may also be legal in unquoted MySQL identifiers.
       if (delimiter !== ';') {
@@ -198,7 +274,7 @@ export function atCursor(statements: Statement[], pos: number) {
 }
 
 export type RunMode = 'statement' | 'script' | 'explain'
-export function selectSQL(text: string, language: SqlLanguage, from: number, to: number, mode: RunMode) {
+export function selectSQL(text: string, language: EditorLanguage, from: number, to: number, mode: RunMode) {
   if (mode === 'script') return splitSQL(text, language)
   if (from !== to) {
     return splitSQL(text.slice(from, to), language).map(stmt => ({

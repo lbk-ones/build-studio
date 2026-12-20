@@ -15,12 +15,13 @@ import (
 // JDBC URL construction to the controller. Only files next to local.json may
 // be selected. A different label or port cannot change the inherited protocol.
 type localDriver struct {
-	Extends     string `json:"extends"`
-	Version     string `json:"version"`
-	DisplayName string `json:"displayName"`
-	Port        *int   `json:"port"`
-	Class       string `json:"class"`
-	Jars        []struct {
+	Extends      string `json:"extends"`
+	Version      string `json:"version"`
+	DisplayName  string `json:"displayName"`
+	Port         *int   `json:"port"`
+	Class        string `json:"class"`
+	RequiredJava int    `json:"requiredJava"`
+	Jars         []struct {
 		File   string `json:"file"`
 		SHA256 string `json:"sha256"`
 	} `json:"jars"`
@@ -91,6 +92,14 @@ func (m *Manager) readLocal() error {
 		}
 		e.Version = c.Version
 		e.Kind = "custom"
+		// A local JAR shares the parent's dialect, not its bytecode target.
+		e.RequiredJava = 17
+		if c.RequiredJava != 0 {
+			if c.RequiredJava < 17 {
+				return fmt.Errorf("驱动 local.json 第 %d 项的 requiredJava 不能低于 17", i+1)
+			}
+			e.RequiredJava = c.RequiredJava
+		}
 		e.Detail = "Agent 管理员提供的本地驱动，沿用 " + c.Extends + " 的连接协议"
 		e.Size = 0
 		e.files = nil

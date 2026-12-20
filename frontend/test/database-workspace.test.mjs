@@ -2,32 +2,42 @@ import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
-import { effectScope, nextTick, reactive } from 'vue'
-import { CompletionContext } from '@codemirror/autocomplete'
+import vue from '@vitejs/plugin-vue'
+import { effectScope, h, nextTick, reactive } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { CompletionContext, snippet } from '@codemirror/autocomplete'
+import { keywordCompletionSource } from '@codemirror/lang-sql'
 import { EditorState } from '@codemirror/state'
-import { objectKey } from '../src/database/dialect.ts'
+import { dialect, objectKey, sqlEngine } from '../src/database/dialect.ts'
+import { engineNames } from '../src/database/connection.ts'
 import { appendPage, makeResult, trimResults } from '../src/database/paging.ts'
 import { splitSQL } from '../src/database/sqlScript.ts'
 
 // Load the real composable without starting Wails or opening any network port.
 const server = await createServer({
   root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'silent',
+  ssr: { noExternal: ['@wailsio/runtime'] },
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
   plugins: [{
     name: 'test-agent-database', enforce: 'pre',
     resolveId(id) {
       if (id === './api' || id === 'mock:api') return '\0mock:api'
       if (id === '../studio') return '\0mock:studio'
+      if (id === '@wailsio/runtime') return '\0mock:runtime'
     },
     load(id) {
       if (id === '\0mock:api') return 'export const db = {}; export class DatabaseError extends Error {}'
-      if (id === '\0mock:studio') return 'export function errorText(error) { return error.message }'
+      if (id === '\0mock:runtime') return 'export const Events = {}'
+      if (id === '\0mock:studio') return 'export const api = {}, useStudio = () => ({}), copyText = () => {}, formatBytes = String;' +
+        'export function errorText(error) { return error.message }'
     },
-  }],
+  }, vue({ template: { compilerOptions: { isCustomElement: tag => tag === 'el-button' } } })],
 })
 after(() => server.close())
 const { useWorkspace } = await server.ssrLoadModule('/src/database/workspace.ts')
-const { metadataSource, parserFor } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
+const { metadataSource, parserFor, irisCompletion } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
+const { templatesFor } = await server.ssrLoadModule('/src/database/sqlTemplates.ts')
+const { formatSQL, compatibleFormat } = await server.ssrLoadModule('/src/database/sqlFormat.ts')
 const { exportRequest, importPolicy, inspectMapping, replaySQL } = await server.ssrLoadModule('/src/database/transfer.ts')
 const { editBlock, editRequest, fieldsFor, paramType, validateField } = await server.ssrLoadModule('/src/database/gridEdit.ts')
 const { db, DatabaseError } = await server.ssrLoadModule('mock:api')
@@ -373,6 +383,200 @@ test('SQL completion supplies joined columns, keeps ambiguous names scoped, and 
   assert.deepEqual(named.options.map(o => o.label), ['id', 'pen_name'])
   assert.equal(named.options[1].apply, '`pen_name`')
 })
+
+test('reactive openGauss sessions route browsing, completion, row edits and export through the active database mode', async t => {
+  const { default: ResultPane } = await server.ssrLoadModule('/src/database/ResultPane.vue')
+  const books = { ...table, schema: 'biz' }
+  const columns = [{ name: 'id', type: 'INTEGER', primaryKey: true }, { name: 'name', type: 'VARCHAR' }]
+  for (const engine of ['opengauss', 'gaussdb']) {
+    const sent = []
+    const ws = open(t, async (_, req) => {
+      sent.push(req)
+      // A page can be missing the compatibility field from the open response.
+      return response({ schema: 'biz', columns, rows: [['2', 'Alice']] })
+    })
+    ws.session.profile.engine = engine
+    ws.session.connection = response({ schema: 'biz', compatibility: 'B' })
+    await ws.openObject(books, 'data')
+    assert.equal(ws.session.profile.engine, engine)
+    assert.equal(sent.at(-1).sql, 'SELECT * FROM `biz`.`books`')
+    const page = ws.page.value.response
+    const render = () => renderToString(h(ResultPane, {
+      session: ws.session, tab: ws.tab.value, busy: false, gridBusy: false, fullscreen: false, collapsed: false,
+    }))
+    assert.match(await render(), /aria-label="编辑行"/)
+    const b = sqlEngine(engine, page.compatibility)
+    assert.equal(b, 'opengauss-b')
+    const tables = [books]
+    const hints = metadataSource(ws.engine.value, { tables: () => tables, describe: ws.describe })
+    const completions = await hints(atMark('SELECT x.| FROM `biz`.`books` x', b))
+    assert.deepEqual(completions.options.map(o => o.apply), ['`id`', '`name`'])
+    for (const text of ['SELECT "x.|"', "SELECT 'x.|'", 'SELECT 1 # x.|', 'SELECT 1--x.|'])
+      assert.equal(await hints(atMark(text, b)), null, text)
+    const edit = { mode: 'update', engine: b, table: books, columns, row: 0, result: page }
+    const fields = fieldsFor(edit)
+    fields[1].text = "O'Connor"
+    const request = editRequest(edit, fields)
+    assert.equal(request.sql, 'UPDATE `biz`.`books` SET `name` = ? WHERE `id` = ? AND `name` = ?')
+    assert.deepEqual(request.params, ["O'Connor", '2', 'Alice'])
+    const exported = exportRequest('a', b, books, '', page, selection, exportOptions, 'table', true)
+    assert.equal(exported.sql, 'SELECT * FROM `biz`.`books`')
+    ws.tab.value.filter = '`name` = "a;b"'
+    ws.tab.value.order = '`id` DESC'
+    await ws.browse(ws.tab.value)
+    assert.equal(sent.at(-1).sql, 'SELECT * FROM `biz`.`books`\nWHERE `name` = "a;b"\nORDER BY `id` DESC')
+    ws.session.connection = response({ sessionId: 'new', schema: 'biz', compatibility: 'A' })
+    await nextTick()
+    assert.equal(ws.engine.value, engine)
+    const stale = await render()
+    assert.match(stale, /兼容模式已切换/)
+    assert.match(stale, /Alice/)
+    assert.doesNotMatch(stale, /aria-label="编辑行"|>导入</)
+    ws.tab.value.filter = ws.tab.value.order = ''
+    await ws.browse(ws.tab.value)
+    assert.equal(sent.at(-1).sql, 'SELECT * FROM "biz"."books"')
+    assert.match(await render(), /aria-label="编辑行"/)
+  }
+})
+
+test('PostgreSQL completion distinguishes quoted identifiers and folded bare names', async () => {
+  const tables = ['Orders', 'orders'].map(name => ({ ...table, schema: 'public', name }))
+  const source = metadataSource('postgresql', {
+    tables: () => tables,
+    describe: async refs => new Map(refs.map(t => [objectKey(t), [{ name: t.name + '_id', type: 'UUID' }]])),
+  })
+  for (const [name, expected] of [['"Orders"', 'Orders_id'], ['"orders"', 'orders_id'], ['ORDERS', 'orders_id']]) {
+    const context = atMark('SELECT x.| FROM PUBLIC.' + name + ' AS x', 'postgresql')
+    assert.equal((await source(context)).options[0].apply, '"' + expected + '"')
+  }
+})
+
+test('native keyword sources and real CodeMirror snippets across every engine survive formatting and reach the Agent unchanged', async t => {
+  const keywords = {
+    doris: ['MATERIALIZED', 'BUCKETS', 'DISTRIBUTED', 'DUPLICATE', 'PROPERTIES', 'PARTITIONS', 'MV_INFOS'],
+    postgresql: ['JSONB', 'UUID', 'TIMESTAMPTZ', 'RETURNING', 'CONFLICT'],
+    opengauss: ['NVL', 'PG_GET_TABLEDEF', 'ORIENTATION', 'DISTRIBUTE'],
+    'opengauss-b': ['IFNULL', 'GROUP_CONCAT', 'DUPLICATE', 'AUTO_INCREMENT'],
+    starrocks: ['DISTRIBUTED', 'ROLLUP', 'MATERIALIZED', 'BUCKETS'],
+    tidb: ['AUTO_RANDOM', 'ADMIN', 'REGIONS', 'CLUSTERED'],
+    clickhouse: ['PREWHERE', 'MERGETREE', 'LOWCARDINALITY'],
+    hive: ['PARTITIONED', 'TBLPROPERTIES', 'LATERAL', 'EXPLODE', 'STORED'],
+    iris: ['TOP', 'IDENTITY', 'IDKEY', 'DATEADD'],
+  }
+  assert.ok(irisCompletion(atMark('SELECT %I|', 'iris')).options.some(item => item.label === '%ID'))
+  assert.ok(irisCompletion(atMark('SELECT $P|', 'iris')).options.some(item => item.label === '$PIECE'))
+  const sent = []
+  const ws = open(t, async (session, req) => {
+    assert.equal(session, 'a')
+    if (req.action === 'query') sent.push(req.sql)
+    return response()
+  })
+  for (const engine of [...Object.keys(engineNames), 'opengauss-b']) {
+    ws.session.profile.engine = engine === 'opengauss-b' ? 'opengauss' : engine
+    ws.session.connection.compatibility = engine === 'opengauss-b' ? 'B' : ''
+    const language = dialect(engine).language
+    const words = ['SELECT', ...(keywords[engine] ?? [])]
+    const parser = parserFor(engine)
+    const source = keywordCompletionSource(parser, true)
+    const offered = (await source(atMark('SELECT |', engine))).options.map(c => c.label)
+    for (const word of words) assert.ok(offered.includes(word), engine + ' ' + word)
+    const templates = templatesFor(engine)
+    assert.equal(templates.length, new Set(templates.map(t => t.label)).size)
+    for (const t of templates) {
+      const editor = {
+        state: EditorState.create({ extensions: [EditorState.allowMultipleSelections.of(true), parser.extension] }),
+        dispatch(transaction) { this.state = transaction.state },
+      }
+      snippet(t.text)(editor, null, 0, 0)
+      const sql = editor.state.doc.toString()
+      assert.doesNotMatch(sql, /\$\{|\bBUCKETS\s*\n|replication_num" = ""|query_timeout = \)/)
+      const statements = splitSQL(sql, language)
+      assert.equal(statements.length, 1, t.label)
+      assert.equal(statements[0].write, /^(?:INSERT|UPDATE|CREATE)\s/.test(sql), engine + ' / ' + t.label)
+      const formatted = await formatSQL(engine, sql)
+      assert.ok(compatibleFormat(engine, sql, formatted), t.label)
+      const before = sent.length
+      await ws.execute(ws.tab.value, statements, 'statement')
+      assert.equal(sent.length, before + 1)
+      assert.equal(sent.at(-1), sql.replace(/;$/, ''), engine + ' / ' + t.label)
+    }
+  }
+})
+
+test('format guards protect optimizer hints, variable syntax and routine bodies', async () => {
+  const hint = 'SELECT /*+ SET_VAR(query_timeout=60) */ * FROM t'
+  assert.equal(compatibleFormat('doris', hint, hint.replace('60', '6')), false)
+  assert.equal(compatibleFormat('doris', 'select 5--2;delete from a', 'SELECT 5 - -2; DELETE FROM a'), false)
+  const func = "CREATE FUNCTION f() RETURNS INT AS $x$ BEGIN RETURN 5; END; $x$ LANGUAGE plpgsql;"
+  assert.equal(compatibleFormat('postgresql', func, func.replace('RETURN 5', 'RETURN 6')), false)
+  assert.match(await formatSQL('postgresql', func), /\$x\$ BEGIN RETURN 5; END; \$x\$/)
+  assert.equal(compatibleFormat('postgresql', "SELECT 'a'\n'b'", "SELECT 'a' 'b'"), false)
+  assert.match(await formatSQL('postgresql', "select a->>'b' as key, id::text from events"), /->> 'b'/)
+  const cond = 'CREATE TABLE t(id BIGINT /*T![auto_rand] AUTO_RANDOM(5) */ PRIMARY KEY);'
+  assert.match(await formatSQL('tidb', cond), /\/\*T!\[auto_rand\] AUTO_RANDOM\(5\) \*\//)
+  assert.equal(compatibleFormat('tidb', cond, cond.replace('AUTO_RANDOM(5)', 'AUTO_RANDOM(6)')), false)
+  assert.equal(compatibleFormat('starrocks', hint, hint.replace('SET_VAR', 'REMOVED')), false)
+  const ddl = 'CREATE TABLE events(id BIGINT, note STRING COMMENT \'x DISTRIBUTED BY\') ENGINE=OLAP DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 2 PROPERTIES ("replication_num"="1");'
+  for (const engine of ['doris', 'starrocks']) {
+    const formatted = await formatSQL(engine, ddl)
+    assert.match(formatted, /'x DISTRIBUTED BY'/)
+    for (const clause of ['ENGINE', 'DUPLICATE KEY', 'DISTRIBUTED BY', 'PROPERTIES']) assert.ok(formatted.includes('\n' + clause))
+  }
+  assert.match(await formatSQL('iris', 'select top 10 %ID from SQLUser.t'), /%ID/)
+  assert.equal(compatibleFormat('iris', 'SELECT %ID FROM T', 'SELECT % ID FROM T'), false)
+  assert.equal(compatibleFormat('hive', "select 'a;b' from events", "select 'ab' from events"), false)
+})
+
+test('Hive is append-only with typed batch values and IRIS omits generated identity fields', () => {
+  const base = context('insert', 'hive')
+  const fields = fieldsFor(base)
+  fields[0].text = '1'
+  fields[3].text = '5'
+  const added = editRequest(base, fields)
+  assert.equal(added.action, 'batch')
+  assert.deepEqual(added.batch, [['1', null, '5']])
+  assert.match(added.sql, /^INSERT INTO `shop`\.`books` /)
+  assert.match(editBlock('hive', base.columns, base.result, 0), /不保证唯一/)
+  assert.equal(importPolicy('hive', false), 'direct')
+  for (const type of ['array<int>', 'map<string,int>', 'struct<x:int>', 'uniontype<int,string>']) {
+    assert.match(validateField('hive', { column: { type, nullable: true }, text: '{}', kind: 'value' }), /复杂类型/)
+    assert.equal(validateField('hive', { column: { type, nullable: true }, text: '', kind: 'null' }), '')
+  }
+  const iris = context('duplicate', 'iris')
+  iris.table = { ...iris.table, schema: 'SQLUser' }
+  const copy = editRequest(iris, fieldsFor(iris))
+  assert.match(copy.sql, /^INSERT INTO "SQLUser"\."books" \("tenant", "title", "total"\)/)
+  assert.equal(importPolicy('iris', false), 'atomic')
+  assert.equal(importPolicy('iris', true), 'current')
+})
+
+test('PostgreSQL row edits retain typed parameters, bit strings and text snapshots of JSON and composite values', () => {
+  const columns = [
+    { name: 'id', type: 'UUID', primaryKey: true }, { name: 'note', type: 'text' },
+    { name: 'flags', type: 'bit', jdbcType: -7 }, { name: 'meta', type: 'JSON' },
+    { name: 'pair', type: 'pair', jdbcType: 2002 }, { name: 'settings', type: 'jsonb' },
+    { name: 'blob', type: 'bytea', jdbcType: -2 }, { name: 'stamp', type: 'timestamptz' },
+    { name: 'items', type: '_int4', jdbcType: 2003 },
+  ]
+  const values = ['77baff90-9c9b-4043-8828-f9986780f5dd', 'a', '01011', '{"x":1}', '(1,2)', '{}', '0x0080', '2026-01-02 12:00:00+08', '{1,2}']
+  const edit = { mode: 'update', engine: 'postgresql', table: { ...table, schema: 'app' },
+    columns, row: 0, result: response({ columns, rows: [values] }) }
+  const fields = fieldsFor(edit)
+  fields.forEach(f => assert.equal(validateField('postgresql', f), '', f.column.type))
+  fields[1].text = 'b'
+  fields[2].text = '00001'
+  const update = editRequest(edit, fields)
+  assert.match(update.sql, /^UPDATE "app"\."books" SET "note" = \?, "flags" = \? WHERE "id" = \?/)
+  assert.match(update.sql, /CAST\("meta" AS TEXT\) = \? AND CAST\("pair" AS TEXT\) = \?/)
+  assert.deepEqual(update.params, ['b', '00001', ...values])
+  assert.deepEqual(update.paramTypes, ['TEXT', 'BIT', 'UUID', 'TEXT', 'BIT', 'VARCHAR', 'VARCHAR', 'JSONB', 'BINARY', 'TIMESTAMPTZ', '_INT4'])
+  assert.match(validateField('postgresql', { ...fields[0], text: 'not-uuid' }), /UUID/)
+  assert.match(validateField('postgresql', { ...fields[2], text: 'true' }), /位串/)
+  assert.match(validateField('postgresql', { ...fields[7], text: '2026-01-01 00:00:00' }), /时区/)
+  assert.equal(importPolicy('postgresql', false), 'atomic')
+  edit.table.type = 'MATERIALIZED VIEW'
+  assert.throws(() => editRequest({ ...edit, mode: 'insert' }, fields), /基础表/)
+})
 test('qualified completion queries the typed namespace and replaces a partial quoted identifier exactly once', async () => {
   const tables = [table]
   const calls = []
@@ -419,7 +623,7 @@ test('query history records the database and transaction active before each stat
 
 test('completion resolves quoted table aliases and column insertion across supported dialect families', async () => {
   for (const [engine, schema, name, quoted] of [
-    ['opengauss', 'biz', 'sales', '"客群"'], ['kingbase', 'biz', 'sales', '"客群"'],
+    ['postgresql', 'biz', 'sales', '"客群"'], ['opengauss', 'biz', 'sales', '"客群"'], ['kingbase', 'biz', 'sales', '"客群"'],
     ['oracle', 'OPS', 'SALES', '"客群"'], ['h2', 'PUBLIC', 'SALES', '"客群"'],
     ['sqlserver', 'dbo', 'sales', '[客群]'], ['doris', '', 'sales', '`客群`'],
     ['starrocks', '', 'sales', '`客群`'], ['sqlite', '', 'sales', '`客群`'],

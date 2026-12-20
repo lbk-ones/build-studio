@@ -12,9 +12,29 @@ import (
 	"time"
 
 	"build-studio/internal/agentruntime"
+	"build-studio/internal/agentwire"
+	"build-studio/internal/dbdrivers"
 	"build-studio/internal/dbfile"
 	p "build-studio/pkg/agentprotocol"
 )
+
+func TestDatabaseCertificateFile(t *testing.T) {
+	cert, err := GenerateAgentCertificate("127.0.0.1", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "\n", "\x00", "\x00\r\n"} {
+		got, err := agentwire.DatabaseCertificate(cert.PEM+suffix, true, cert.Host)
+		if err != nil || got != cert.PEM {
+			t.Fatalf("certificate suffix %q: %v", suffix, err)
+		}
+	}
+	for _, extra := range []string{"\x00\x00", "\x00other", "\x00" + cert.PEM, "\n-----BEGIN PRIVATE KEY-----"} {
+		if _, err := agentwire.DatabaseCertificate(cert.PEM+extra, true, cert.Host); err == nil {
+			t.Error("accepted additional data after PEM certificate")
+		}
+	}
+}
 
 func TestDatabaseProfileVaultAndAgentIdentity(t *testing.T) {
 	ctx := t.Context()
@@ -112,8 +132,14 @@ func TestDatabaseProfileVaultAndAgentIdentity(t *testing.T) {
 func TestDatabaseCapabilityDisabled(t *testing.T) {
 	s, id, _ := databaseTestAgent(t, agentruntime.DatabaseConfig{})
 	drivers, err := s.DatabaseDrivers(t.Context(), "")
-	if err != nil || len(drivers) < 19 {
+	builtin := dbdrivers.Builtins()
+	if err != nil || len(drivers) == 0 || len(drivers) != len(builtin) {
 		t.Fatal("missing offline driver catalog", err)
+	}
+	for i, driver := range drivers {
+		if driver.ID != builtin[i].ID || driver.Installed {
+			t.Errorf("offline driver %d: got %s (installed=%v), want %s", i, driver.ID, driver.Installed, builtin[i].ID)
+		}
 	}
 	if _, err = s.DatabaseDrivers(t.Context(), id); err == nil || !strings.Contains(err.Error(), "database.enabled") {
 		t.Fatal(err)
@@ -146,14 +172,26 @@ func TestDatabasePreviewAndMapping(t *testing.T) {
 		t.Fatal("expected stale file rejection", err)
 	}
 	columns := []p.DBColumn{{Name: "id", Type: "INTEGER"}, {Name: "name", Type: "VARCHAR"}, {Name: "generated", Generated: true}}
-	got, indexes, err := databaseInsert("sqlserver", req, columns)
+	got, indexes, err := databaseInsert("sqlserver", "", req, columns)
 	if err != nil || got.SQL != "INSERT INTO [sales].[us]]er].[d]]ata] ([name], [id]) VALUES (?, ?)" ||
 		len(indexes) != 2 || got.ParamTypes[0] != "VARCHAR" {
 		t.Fatal(got, indexes, err)
 	}
+	for _, mode := range []string{"A", "B", "PG"} {
+		for _, engine := range []string{"opengauss", "gaussdb"} {
+			got, _, err = databaseInsert(engine, mode, req, columns)
+			want := `INSERT INTO "us]er"."d]ata" ("name", "id") VALUES (?, ?)`
+			if mode == "B" {
+				want = strings.ReplaceAll(want, `"`, "`")
+			}
+			if err != nil || got.SQL != want {
+				t.Errorf("%s %s: got %q, want %q (%v)", engine, mode, got.SQL, want, err)
+			}
+		}
+	}
 	for _, mapping := range [][]string{{"name", "name"}, {"generated"}, {"unknown"}, {""}} {
 		req.Mapping = mapping
-		if _, _, err = databaseInsert("mysql", req, columns); err == nil {
+		if _, _, err = databaseInsert("mysql", "", req, columns); err == nil {
 			t.Fatal("invalid mapping accepted", mapping)
 		}
 	}
@@ -341,7 +379,7 @@ func TestDatabaseReadOnlyFiles(t *testing.T) {
 	s, id, root := databaseTestAgent(t, agentruntime.DatabaseConfig{Enabled: true, FileAccess: true})
 	for _, engine := range []string{"h2", "sqlite"} {
 		t.Run(engine, func(t *testing.T) {
-			spec := databaseServerSpec{Engine: engine, Database: "readonly-" + engine}
+			spec := databaseServerSpec{Engine: engine, Database: "只读 文件-" + engine}
 			if engine == "h2" {
 				spec.User = "sa"
 			}
@@ -351,6 +389,13 @@ func TestDatabaseReadOnlyFiles(t *testing.T) {
 			}
 			if err := s.DatabaseClose(ctx, session.SessionID); err != nil {
 				t.Fatal(err)
+			}
+			name := spec.Database
+			if engine == "h2" {
+				name += ".mv.db"
+			}
+			if files, err := filepath.Glob(filepath.Join(root, "database", "files", "*", name)); err != nil || len(files) != 1 {
+				t.Fatalf("missing database file %q: %v %v", name, files, err)
 			}
 			profile.ReadOnly = true
 			missing := profile

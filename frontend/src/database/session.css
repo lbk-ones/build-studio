@@ -21,6 +21,8 @@
 .action-bar .run, .filter-bar .run { background: #147c5a; color: white; padding: 0 11px; font-weight: 620; }
 .action-bar .run:not(:disabled):hover, .filter-bar .run:not(:disabled):hover { background: #086b48; color: white; }
 .action-bar .stop:not(:disabled) { color: #b22542; background: #fff0f3; }
+.template-label { min-width: 154px; font-size: 12px; }
+.template-key { margin-left: auto; padding-left: 16px; color: var(--muted); font-size: 11px; }
 .filter-bar label { flex: 1; color: var(--muted); font-size: 11px; font-weight: 600; min-width: 128px; }
 .filter-bar label:first-child { flex-grow: 2; }
 .filter-bar input { font: 12px "Cascadia Mono", Consolas, monospace; }

@@ -6,7 +6,7 @@ import { Braces, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Colum
 import Modal from '../components/Modal.vue'
 import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject, Profile, Response } from './api'
-import { quote, tableSQL } from './dialect'
+import { baseTable, quote, sqlEngine, tableSQL, viewKind } from './dialect'
 import { columnWindow, copyRange, filterDraft, gridLayout, gutter, headerHeight, inside, measuredWidth, rectangle,
   prettyJSON, rowHeight, rowWindow, searchRows, selectionStats, type CopyFormat, type LayoutColumn, type Point } from './grid'
 import { editBlock, type EditMode } from './gridEdit'
@@ -62,12 +62,13 @@ const rowIds = computed(() => rowWindow(props.result.rows.length, pos.top, pos.h
 const visible = computed(() => columnWindow(layout.value.fields, pos.left, pos.width, pin.value))
 const pinWidth = computed(() => layout.value.fields[0]?.index === pin.value ? layout.value.fields[0].width : 0)
 const hasRows = computed(() => !!props.result.rows.length)
-const writable = computed(() => props.table && /^(BASE )?TABLE$/i.test(props.table.type)
+const writable = computed(() => baseTable(props.table)
   && !props.profile.readOnly && !props.result.readOnly && !props.description?.readOnly)
 const metadata = computed(() => props.description?.columns ?? [])
 const ready = computed(() => !!writable.value && metadata.value.length > 0 && !props.description?.truncated)
 const byName = computed(() => new Map(metadata.value.map(col => [col.name, col])))
-const blocked = computed(() => editBlock(props.profile.engine, metadata.value, props.result, focus.value.row))
+const engine = computed(() => sqlEngine(props.profile.engine, props.result.compatibility))
+const blocked = computed(() => editBlock(engine.value, metadata.value, props.result, focus.value.row))
 const hitList = computed(() => searchRows(props.result.rows, layout.value.fields, filter.value))
 const namedColumns = computed(() => {
   const q = columnQuery.value.trim().toLowerCase()
@@ -257,18 +258,18 @@ function saved() {
   emit('refresh')
 }
 function sqlForColumns() {
-  if (props.table) emit('sql', tableSQL(props.profile.engine, props.table, layout.value.fields.slice(range.value.left, range.value.right + 1).map(f => f.column.name)))
+  if (props.table) emit('sql', tableSQL(engine.value, props.table, layout.value.fields.slice(range.value.left, range.value.right + 1).map(f => f.column.name)))
   menu.value = undefined
 }
 function draft(direction?: 'ASC' | 'DESC') {
   menu.value = undefined
   if (!props.table || !focused.value) return
   const column = focused.value.column
-  const name = quote(props.profile.engine, column.name)
+  const name = quote(engine.value, column.name)
   if (direction) { emit('sort', name + ' ' + direction); return }
   const { top, bottom } = range.value
   const cells = props.result.rows.slice(top, bottom + 1).map(row => row[focused.value!.index])
-  try { emit('filter', filterDraft(props.profile.engine, name, column, cells)) }
+  try { emit('filter', filterDraft(engine.value, name, column, cells)) }
   catch (error) { store.tell(errorText(error)) }
 }
 </script>
@@ -374,6 +375,7 @@ function draft(direction?: 'ASC' | 'DESC') {
       </button>
       <span v-if="result.truncated" class="warn" title="部分长字段被截断，无法完整导出或编辑">数据已截断</span>
       <span v-else-if="writable && !ready" class="warn">未取得完整列定义</span>
+      <span v-else-if="table && viewKind(table)" class="light">{{ viewKind(table) }} · 只读</span>
       <span v-else-if="result.readOnly || profile.readOnly" class="light">只读</span>
       <span class="spacer" />
       <button title="上一页" aria-label="上一页" :disabled="busy || !canPrevious || page <= 1" @click="emit('previous')"><ChevronLeft :size="15" /></button>

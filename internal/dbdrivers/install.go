@@ -8,9 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // The only remote origins. Both are subject to the same compiled size and digest.
@@ -20,6 +24,41 @@ var repositories = [...]string{
 }
 
 const maxJarBytes = 128 << 20
+const retryDelay = 500 * time.Millisecond
+
+// Only source errors can be remedied by a different mirror. Never propagate
+// transport errors verbatim: a proxy URL or credentials may appear in them.
+type sourceError struct {
+	message string
+	retry   bool
+}
+
+func (e *sourceError) Error() string { return e.message }
+
+func transferError(err error, message string) *sourceError {
+	var network net.Error
+	timeout := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, syscall.ETIMEDOUT) || errors.As(err, &network) && network.Timeout()
+	interrupted := errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed)
+	if runtime.GOOS == "windows" {
+		// Winsock uses different numbers from syscall's POSIX compatibility constants.
+		const (
+			wsaConnAborted syscall.Errno = 10053
+			wsaConnReset   syscall.Errno = 10054
+			wsaTimedOut    syscall.Errno = 10060
+		)
+		timeout = timeout || errors.Is(err, wsaTimedOut)
+		interrupted = interrupted || errors.Is(err, wsaConnAborted) || errors.Is(err, wsaConnReset)
+	}
+	if timeout {
+		message += "（网络超时）"
+	} else if interrupted {
+		message += "（传输中断）"
+	}
+	return &sourceError{message: message, retry: timeout || interrupted}
+}
 
 // The Agent already holds its process lock. Synchronize by digest across
 // concurrent connections, including shared dependencies of different engines.
@@ -46,12 +85,32 @@ func (m *Manager) installFile(ctx context.Context, dir *os.Root, file artifact, 
 	case downloadSlots <- struct{}{}:
 		defer func() { <-downloadSlots }()
 	}
+	// Try each repository once, then give the first transient failure one
+	// additional attempt. Never repeat a bad digest, a 404 or a rate limit.
+	var retry string
 	var last error
 	for _, repo := range repositories {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		last = m.download(ctx, dir, file, repo+file.path(), progress)
+		if last == nil {
+			return nil
+		}
+		var source *sourceError
+		if !errors.As(last, &source) {
+			// A local failure (e.g. disk full) won't improve on another mirror.
+			retry = ""
+			break
+		}
+		if source.retry && retry == "" {
+			retry = repo
+		}
+	}
+	if retry != "" {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(retryDelay):
+		}
+		last = m.download(ctx, dir, file, retry+file.path(), progress)
 		if last == nil {
 			return nil
 		}
@@ -63,6 +122,9 @@ func (m *Manager) installFile(ctx context.Context, dir *os.Root, file artifact, 
 }
 
 func (m *Manager) download(ctx context.Context, dir *os.Root, file artifact, source string, progress func(int64)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if file.Size <= 0 || file.Size > maxJarBytes {
 		return errors.New("JAR 大小超限")
 	}
@@ -73,14 +135,20 @@ func (m *Manager) download(ctx context.Context, dir *os.Root, file artifact, sou
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return errors.New("连接 Maven 仓库失败，请检查 Agent 网络和 HTTPS_PROXY 设置")
+		return transferError(err, "连接 Maven 仓库失败，请检查 Agent 网络和 HTTPS_PROXY 设置")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Maven 仓库返回 HTTP %d", resp.StatusCode)
+		code := resp.StatusCode
+		transient := code == http.StatusRequestTimeout || code >= 500 && code < 600
+		// Do not override a server's explicit backoff with our short delay.
+		return &sourceError{
+			message: fmt.Sprintf("Maven 仓库返回 HTTP %d", code),
+			retry:   transient && resp.Header.Get("Retry-After") == "",
+		}
 	}
 	if resp.ContentLength >= 0 && resp.ContentLength != file.Size {
-		return errors.New("JAR 下载大小与目录不匹配")
+		return &sourceError{message: "JAR 下载大小与目录不匹配"}
 	}
 	tmp := ".download-" + rand.Text() + ".part"
 	out, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -161,7 +229,7 @@ func verifyStream(ctx context.Context, file artifact, src io.Reader, dst io.Writ
 		if n > 0 {
 			written += int64(n)
 			if written > file.Size {
-				return errors.New("JAR 超过预期大小")
+				return &sourceError{message: "JAR 超过预期大小"}
 			}
 			if m, werr := dst.Write(buf[:n]); werr != nil || m != n {
 				return errors.New("保存 JAR 失败，请检查 Agent 磁盘空间")
@@ -175,14 +243,14 @@ func verifyStream(ctx context.Context, file artifact, src io.Reader, dst io.Writ
 			break
 		}
 		if err != nil {
-			return errors.New("JAR 读取失败")
+			return transferError(err, "JAR 读取失败")
 		}
 	}
 	if written != file.Size {
-		return errors.New("JAR 大小与目录不匹配")
+		return &sourceError{message: "JAR 大小与目录不匹配"}
 	}
 	if hex.EncodeToString(digest.Sum(nil)) != file.SHA256 {
-		return errors.New("JAR SHA-256 校验失败")
+		return &sourceError{message: "JAR SHA-256 校验失败"}
 	}
 	return ctx.Err()
 }

@@ -1,7 +1,7 @@
 import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { errorText } from '../studio'
 import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response } from './api'
-import { dialect, objectKey, tableSQL } from './dialect'
+import { dialect, objectKey, sqlEngine, tableSQL } from './dialect'
 import { appendPage, dropCursor, makeResult, touch, trimResults, type Result } from './paging'
 import { splitSQL, type RunMode, type Statement } from './sqlScript'
 
@@ -51,6 +51,7 @@ export function sessionScope(session: Session) {
 }
 
 export function useWorkspace(session: Session) {
+  const engine = computed(() => sqlEngine(session.profile.engine, session.connection.compatibility))
   const tabs = ref<Tab[]>([])
   const current = ref(0)
   const tab = computed(() => tabs.value.find(item => item.id === current.value)!)
@@ -105,6 +106,8 @@ export function useWorkspace(session: Session) {
         const response = await db.run(sessionId, req)
         if (sessionId !== session.connection.sessionId || disposed || session.expired) throw new Error('会话已失效')
         session.transaction = response.inTransaction
+        if (!response.compatibility && session.connection.compatibility)
+          return markRaw({ ...response, compatibility: session.connection.compatibility })
         return markRaw(response)
       } catch (error) {
         if (error instanceof DatabaseError && sessionId === session.connection.sessionId) {
@@ -296,10 +299,10 @@ export function useWorkspace(session: Session) {
 
   async function browse(item: Tab) {
     if (!item.table || busy.value) return
-    const sql = tableSQL(session.profile.engine, item.table) +
+    const sql = tableSQL(engine.value, item.table) +
       (item.filter.trim() ? '\nWHERE ' + item.filter.trim() : '') +
       (item.order.trim() ? '\nORDER BY ' + item.order.trim() : '')
-    const statements = splitSQL(sql, dialect(session.profile.engine).language)
+    const statements = splitSQL(sql, dialect(engine.value).language)
     if (statements.length !== 1 || statements[0].write || statements[0].verb !== 'SELECT') {
       issue.value = '筛选和排序仅支持单条 SELECT 表达式，复杂语句请在查询页运行'
       return
@@ -367,7 +370,7 @@ export function useWorkspace(session: Session) {
   })
   onScopeDispose(() => { disposed = true; cancelled.value = true })
 
-  return { tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
+  return { engine, tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse,
     metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata }
 }

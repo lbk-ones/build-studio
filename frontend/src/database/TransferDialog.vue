@@ -5,7 +5,7 @@ import { AlertTriangle, Check, Download, FileSpreadsheet, FolderOpen, LoaderCirc
 import Modal from '../components/Modal.vue'
 import { api, errorText, formatBytes, useStudio, type DatabaseFileProgress, type DatabasePreview } from '../studio'
 import { db, type Column, type DBObject, type Profile, type Response } from './api'
-import { qualified, tableSQL } from './dialect'
+import { baseTable, qualified, sqlEngine, tableSQL } from './dialect'
 import { importMapping } from './grid'
 import { generated } from './gridEdit'
 import { exportRequest, importPolicy, inspectMapping, replaySQL, type DataSlice, type ExportRange, type FileOptions } from './transfer'
@@ -26,7 +26,7 @@ const emit = defineEmits<{ running: [active: boolean], transaction: [active: boo
 const databaseActive = inject('databaseActive', ref(true))
 const store = useStudio()
 const importing = props.mode === 'import'
-const engine = props.profile.engine
+const engine = sqlEngine(props.profile.engine, props.result.compatibility)
 const target = props.table ? qualified(engine, props.table) : '查询结果'
 const title = (importing ? '导入数据 · ' : '导出数据 · ') + target
 const options = ref<FileOptions>({ format: 'csv', delimiter: ',', header: true, protect: true })
@@ -70,7 +70,7 @@ const retrySQL = computed(() => range.value === 'query' ? query.value : range.va
 const needsConfirmation = computed(() => importing ? checkRetry.value || policy.value === 'direct' || !!report.value.missing.length : !!retrySQL.value)
 const reason = computed(() => {
   if (importing) {
-    if (props.result.readOnly || props.profile.readOnly || !props.table) return '请在可写表中导入数据'
+    if (props.result.readOnly || props.profile.readOnly || !baseTable(props.table)) return '请在可写表中导入数据'
     if (!preview.value) return ''
     if (!report.value.mapped) return '请选择至少一个目标列'
     if (report.value.errors.size) return '请先修正异常映射或跳过对应列'

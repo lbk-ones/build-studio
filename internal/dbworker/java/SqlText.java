@@ -20,30 +20,53 @@ final class SqlText {
     private static final Set<String> PLAN = Set.of("SELECT","WITH","VALUES","TABLE");
     private static final Set<String> SHOW_CREATE = Set.of("TABLE","VIEW","DATABASE","SCHEMA");
 
-    record Parsed(String sql, String verb) {}
+    record Parsed(String sql, String verb, List<Integer> planMarkers) {}
 
-    static Parsed single(String raw, String engine, boolean mysql, boolean readOnly, boolean explain, boolean batch)
+    static Parsed single(String raw, String engine, boolean readOnly, boolean explain, boolean batch)
+            throws SQLException {
+        return single(raw,engine,"",readOnly,explain,batch);
+    }
+
+    static Parsed single(String raw, String engine, String compatibility, boolean readOnly, boolean explain, boolean batch)
             throws SQLException {
         String sql = raw.strip();
         if (sql.isEmpty() || sql.indexOf(0) >= 0) throw new SQLException("请输入有效的 SQL 语句");
         boolean pg = DbSession.isPg(engine);
+        boolean mysql = DbSession.isMySQL(engine);
         boolean tsql = engine.equals("sqlserver");
         boolean sqlite = engine.equals("sqlite");
         boolean plsql = engine.equals("oracle") || engine.equals("dm");
+        boolean gauss = engine.equals("opengauss") || engine.equals("gaussdb");
+        boolean dolphin = gauss && compatibility.equals("B");
+        boolean clickhouse = engine.equals("clickhouse");
+        boolean tidb = engine.equals("tidb");
+        // The slash on a line by itself is a client delimiter, not PL/SQL.
+        if ((plsql || gauss) && sql.endsWith("/")) {
+            int line = sql.lastIndexOf('\n');
+            if (line >= 0 && sql.substring(line+1).strip().equals("/")
+                    && sql.substring(0,line).stripTrailing().endsWith(";"))
+                sql = sql.substring(0,line).stripTrailing();
+        }
         Body body = null;
-        if (!readOnly && !explain && !batch && (mysql || sqlite || plsql))
-            body = new Body(mysql,sqlite,plsql);
+        if (!readOnly && !explain && !batch && (mysql || sqlite || plsql || gauss))
+            body = new Body(mysql,sqlite,plsql,gauss);
         String first = null;
         boolean restricted = readOnly || explain;
-        boolean afterFetch = false, afterShow = false;
-        boolean expectParen = false, expectCount = false, expectObject = false;
+        EnterpriseBlock compound = !restricted && !batch && (tsql || engine.equals("db2"))
+            ? new EnterpriseBlock(tsql) : null;
+        boolean olap = engine.equals("doris") || engine.equals("starrocks");
+        boolean hive = engine.equals("hive");
+        if (hive && restricted && sql.contains("${")) throw denied();
+        boolean afterFetch = false, expectParen = false, expectCount = false, unsafeFunction = false;
+        ShowPrefix show = ShowPrefix.NONE;
+        List<Integer> planMarkers = null;
         int end = -1;
         boolean backslash = false;
         for (int i=0; i<sql.length();) {
             char c = sql.charAt(i);
             if (Character.isWhitespace(c)) { i++; continue; }
-            if ((sql.startsWith("--",i) && (!mysql || i+2 == sql.length() || Character.isWhitespace(sql.charAt(i+2))))
-                    || (mysql && c == '#')) {
+            if ((sql.startsWith("--",i) && (!mysql || olap || i+2 == sql.length() || Character.isWhitespace(sql.charAt(i+2))))
+                    || ((mysql || clickhouse || dolphin) && c == '#')) {
                 int newline = i;
                 while (newline < sql.length() && "\n\r".indexOf(sql.charAt(newline)) < 0) newline++;
                 i = newline;
@@ -52,6 +75,15 @@ final class SqlText {
             if (sql.startsWith("/*",i)) {
                 if (sql.startsWith("/*!",i) || sql.startsWith("/*M!",i))
                     throw new SQLException("不支持可执行的 SQL 条件注释");
+                if (tidb && sql.regionMatches(true,i,"/*T!",0,4)) {
+                    // SHOW CREATE TABLE embeds AUTO_RANDOM and CLUSTERED
+                    // attributes in these comments. Preserve the raw DDL,
+                    // but never allow a directive in a read-only operation.
+                    if (restricted || batch) throw denied();
+                    int stop = sql.indexOf("*/",i+4);
+                    if (end >= 0 || stop < 0 || sql.substring(i+4,stop).indexOf(';') >= 0)
+                        throw new SQLException("无效的 TiDB 条件注释");
+                }
                 int nesting = 1;
                 i += 2;
                 while (i < sql.length() && nesting > 0) {
@@ -67,12 +99,16 @@ final class SqlText {
             // between tokens. Continue checking every word inside arguments.
             if (expectParen && c != '(' || expectCount && (c < '0' || c > '9') && c != '?')
                 throw denied();
-            if (expectObject && !Character.isLetter(c)) throw denied();
-            expectParen = expectCount = false;
-            boolean fetch = afterFetch, show = afterShow;
-            afterFetch = afterShow = false;
+            if (unsafeFunction && c == '(') throw denied();
+            if (show.incomplete() && !Character.isLetter(c)) throw denied();
+            unsafeFunction = expectParen = expectCount = false;
+            boolean fetch = afterFetch;
+            afterFetch = false;
+            ShowPrefix prefix = show;
+            show = ShowPrefix.NONE;
             if (c == ';') {
-                if (body == null || !body.internal()) end = body != null && body.oracleBlock() ? i+1 : i;
+                if ((body == null || !body.internal()) && (compound == null || !compound.internal()))
+                    end = body != null && body.oracleBlock() ? i+1 : i;
                 i++;
                 continue;
             }
@@ -84,10 +120,12 @@ final class SqlText {
                 i = next+2;
                 continue;
             }
-            if (c == '\'' || c == '"' || ((mysql || sqlite || engine.equals("clickhouse")) && c == 96)
+            if (c == '\'' || c == '"' || ((mysql || sqlite || hive || clickhouse || dolphin) && c == 96)
                     || ((tsql || sqlite) && c == '[')) {
                 char close = c == '[' ? ']' : c;
-                boolean escaped = (mysql || backslash) && (c == '\'' || c == '"');
+                boolean escaped = clickhouse || ((mysql || hive || backslash) && (c == '\'' || c == '"'));
+                if (body != null && c == '\'') body.quoted();
+                int from = i+1;
                 boolean closed = false;
                 for (i++; i < sql.length();) {
                     char q = sql.charAt(i++);
@@ -99,12 +137,17 @@ final class SqlText {
                     }
                 }
                 if (!closed) throw new SQLException("SQL 引号未闭合");
+                // Quoted Hive function names are still callable. Keep a
+                // column named e.g. `reflect` readable when it isn't a call.
+                if (hive && restricted && c == 96)
+                    unsafeFunction = Hive.unsafe(sql.substring(from,i-1).toUpperCase(Locale.ROOT));
                 backslash = false;
                 continue;
             }
-            if (c == '$' && (pg || engine.equals("h2"))) {
+            if (c == '$' && (pg || clickhouse || engine.equals("h2"))) {
                 int eq = sql.indexOf('$', i+1);
-                if (eq > i && eq-i < 128 && sql.substring(i+1,eq).matches("[A-Za-z_0-9]*")) {
+                if (eq > i && eq-i < 128 && sql.substring(i+1,eq).matches("(?:[\\p{L}_][\\p{L}\\p{N}_]*)?")) {
+                    if (body != null) body.quoted();
                     String token = sql.substring(i,eq+1);
                     int close = sql.indexOf(token,eq+1);
                     if (close < 0) throw new SQLException("SQL 引号未闭合");
@@ -113,61 +156,138 @@ final class SqlText {
                 }
             }
             backslash = false;
+            // The SQL Server plan path must distinguish JDBC markers from
+            // '?' within literals, comments, and delimited identifiers.
+            if (c == '?' && explain && tsql) {
+                if (planMarkers == null) planMarkers = new ArrayList<>();
+                if (planMarkers.size() >= 2100) throw new SQLException("SQL Server 计划最多支持 2100 个参数");
+                planMarkers.add(i);
+            }
             if (!Character.isLetter(c) && c != '_') { i++; continue; }
             int start = i++;
-            while (i<sql.length() && (Character.isLetterOrDigit(sql.charAt(i)) || sql.charAt(i)=='_')) i++;
+            // PostgreSQL permits $ inside an unquoted identifier. Treating
+            // such a suffix as a dollar quote could hide a real delimiter.
+            while (i<sql.length() && (Character.isLetterOrDigit(sql.charAt(i)) || sql.charAt(i)=='_'
+                    || pg && sql.charAt(i)=='$')) i++;
             String word = sql.substring(start,i).toUpperCase(Locale.ROOT);
             backslash = pg && word.equals("E");
             if (restricted) {
-                if (expectObject && !SHOW_CREATE.contains(word)) throw denied();
-                expectObject = false;
-                afterShow = mysql && first == null && word.equals("SHOW");
                 afterFetch = word.equals("FETCH");
-                if (WRITE.contains(word)) {
+                if (first == null && (tsql || plsql || engine.equals("db2"))
+                        && (word.equals("BEGIN") || word.equals("DECLARE"))) throw denied();
+                if (hive && Hive.unsafe(word)) throw denied();
+                if ((mysql || hive || clickhouse || dolphin) && first == null && word.equals("SHOW")) show = ShowPrefix.SHOW;
+                else if ((tidb || olap) && first == null && word.equals("ADMIN")) show = ShowPrefix.ADMIN;
+                else if (prefix != ShowPrefix.NONE) show = prefix.next(word,engine,olap,tidb);
+                else if (WRITE.contains(word)) {
                     if (first != null && word.equals("REPLACE")) expectParen = true;
                     else if (fetch && word.equals("NEXT")) expectCount = true;
-                    else if (show && word.equals("CREATE")) expectObject = true;
                     else throw denied();
                 }
             }
             if (first == null) first = word;
             if (body != null) body.word(word);
+            if (compound != null) compound.word(word);
             if (first.equals("SET") && (word.equals("AUTOCOMMIT") || word.equals("TRANSACTION")
                     || word.equals("IMPLICIT_TRANSACTIONS")))
                 throw new SQLException("请使用面板事务按钮管理事务");
         }
-        if (expectParen || expectCount || expectObject) throw denied();
+        if (expectParen || expectCount || show.incomplete()) throw denied();
         if (first == null) throw new SQLException("请输入 SQL 语句");
-        if (TX.contains(first) && !(body != null && body.oracleBlock() && body.finished()))
+        if (body != null) body.validate();
+        if (TX.contains(first) && !(body != null && body.oracleBlock() && body.finished())
+                && !(compound != null && compound.complete()))
             throw new SQLException("请使用面板事务按钮管理事务");
-        if (readOnly && !READ.contains(first)) throw new SQLException("当前连接为只读模式", "25006");
+        if (readOnly && !READ.contains(first) && !((tidb || olap) && first.equals("ADMIN")))
+            throw new SQLException("当前连接为只读模式", "25006");
         if (explain && !PLAN.contains(first)) throw new SQLException("执行计划仅支持查询语句");
         if (batch && !BATCH.contains(first)) throw new SQLException("批量执行仅支持参数化 DML 语句");
-        return new Parsed(end < 0 ? sql : sql.substring(0,end).stripTrailing(),first);
+        String statement = end < 0 ? sql : sql.substring(0,end).stripTrailing();
+        return new Parsed(compound == null ? statement : compound.finish(statement),first,planMarkers);
     }
 
     private static SQLException denied() {
         return new SQLException("只读或执行计划模式不允许写操作", "25006");
     }
 
+    // Recognize a display command only at the start of a statement. OLAP
+    // servers use DDL and DML verbs in read-only inspection commands. Keep
+    // checking the rest of the SQL, even after a complete SHOW prefix.
+    private enum ShowPrefix {
+        NONE, SHOW, CREATE, MATERIALIZED, ALTER, EXPECT_LOAD, ADMIN, ADMIN_SHOW, REPLICA, CHECK, CHECKSUM;
+
+        boolean incomplete() { return this != NONE && this != SHOW; }
+
+        ShowPrefix next(String word, String engine, boolean olap, boolean tidb) throws SQLException {
+            if (this == SHOW) {
+                if (word.equals("CREATE")) return CREATE;
+                if (tidb && word.equals("ANALYZE")) return NONE;
+                if (olap) {
+                    switch (word) {
+                        case "ALTER": return ALTER;
+                        case "ROUTINE", "STREAM": return EXPECT_LOAD;
+                        case "LOAD", "DELETE", "ANALYZE", "BACKUP": return NONE;
+                    }
+                }
+                if (!WRITE.contains(word)) return NONE;
+            } else if (this == CREATE) {
+                if (SHOW_CREATE.contains(word)) return NONE;
+                if ((tidb || engine.equals("mariadb")) && word.equals("SEQUENCE")) return NONE;
+                if (engine.equals("mysql") || engine.equals("mariadb") || engine.equals("oceanbase")) {
+                    switch (word) {
+                        case "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT": return NONE;
+                    }
+                }
+                if (olap) {
+                    switch (word) {
+                        case "MATERIALIZED": return MATERIALIZED;
+                        case "ROUTINE": return EXPECT_LOAD;
+                        case "CATALOG", "FUNCTION": return NONE;
+                    }
+                }
+            } else if (this == ADMIN) {
+                if (word.equals("SHOW")) return ADMIN_SHOW;
+                if (tidb && word.equals("CHECK")) return CHECK;
+                if (tidb && word.equals("CHECKSUM")) return CHECKSUM;
+            } else if (this == ADMIN_SHOW) {
+                if (tidb && word.equals("DDL")) return NONE;
+                if (olap && word.equals("REPLICA")) return REPLICA;
+            } else if ((this == REPLICA && (word.equals("STATUS") || word.equals("DISTRIBUTION")))
+                    || (this == CHECK && (word.equals("TABLE") || word.equals("INDEX")))
+                    || (this == CHECKSUM && word.equals("TABLE"))
+                    || (this == MATERIALIZED && word.equals("VIEW"))
+                    || (this == ALTER && word.equals("TABLE"))
+                    || (this == EXPECT_LOAD && word.equals("LOAD"))) return NONE;
+            throw denied();
+        }
+    }
+
     // Only recognize bodies in dialects with an explicit compound-statement
     // grammar. This branch is unreachable in read-only, EXPLAIN or batch mode.
     private static final class Body {
-        private final boolean mysql, sqlite, plsql;
+        private final boolean mysql, sqlite, plsql, gauss;
         private boolean start = true, candidate, enabled, began, previousEnd;
+        private boolean routine, afterAs, anonymous, afterBegin;
         private int level;
 
-        Body(boolean mysql, boolean sqlite, boolean plsql) {
+        Body(boolean mysql, boolean sqlite, boolean plsql, boolean gauss) {
             this.mysql = mysql;
             this.sqlite = sqlite;
             this.plsql = plsql;
+            this.gauss = gauss;
         }
 
-        void word(String w) {
+        // Gauss supports both dollar-quoted PostgreSQL functions and bare
+        // PL/SQL blocks. A quoted routine body already has its own boundary.
+        void quoted() {
+            if (afterAs) { routine = false; afterAs = false; }
+        }
+
+        void word(String w) throws SQLException {
             if (start) {
                 start = false;
                 candidate = w.equals("CREATE");
-                enabled = plsql && (w.equals("BEGIN") || w.equals("DECLARE"));
+                enabled = anonymous = (plsql || gauss) && (w.equals("BEGIN") || w.equals("DECLARE"));
             } else if (candidate) {
                 if (sqlite && (w.equals("TEMP") || w.equals("TEMPORARY"))) return;
                 if (!sqlite && (w.equals("OR") || w.equals("REPLACE"))) return;
@@ -175,9 +295,22 @@ final class SqlText {
                 enabled = w.equals("TRIGGER")
                     || (!sqlite && (w.equals("FUNCTION") || w.equals("PROCEDURE")))
                     || (mysql && w.equals("EVENT"));
+                if (gauss) { routine = enabled; enabled = false; }
                 candidate = false;
+            } else if (routine) {
+                if (afterAs) {
+                    enabled = true;
+                    routine = afterAs = false;
+                } else {
+                    afterAs = w.equals("AS") || w.equals("IS");
+                }
             }
             if (!enabled) return;
+            if (anonymous && (w.equals("COMMIT") || w.equals("ROLLBACK")
+                    || afterBegin && (w.equals("TRANSACTION") || w.equals("WORK")
+                        || w.equals("ISOLATION") || w.equals("READ") || w.equals("DEFERRABLE"))))
+                throw new SQLException("请使用面板事务按钮管理事务");
+            afterBegin = false;
             if (previousEnd) {
                 previousEnd = false;
                 if (w.equals("CASE")) return;
@@ -186,17 +319,25 @@ final class SqlText {
                     return;
                 }
             }
-            if (w.equals("BEGIN")) { level++; began = true; }
+            if (w.equals("BEGIN")) { level++; began = afterBegin = true; }
             else if (began && w.equals("CASE")) level++;
             else if (w.equals("END") && level > 0) { level--; previousEnd = true; }
         }
 
-        boolean internal() {
-            previousEnd = false;
-            return enabled && (level > 0 || (plsql && !began));
+        boolean internal() throws SQLException {
+            // BEGIN; starts a transaction on Gauss. It cannot open a
+            // procedural block containing more editor statements.
+            if (anonymous && afterBegin) throw new SQLException("请使用面板事务按钮管理事务");
+            previousEnd = afterBegin = false;
+            return enabled && (level > 0 || ((plsql || gauss) && !began));
         }
 
-        boolean oracleBlock() { return enabled && plsql; }
+        void validate() throws SQLException {
+            if (level != 0 || anonymous && !finished())
+                throw new SQLException("SQL 代码块缺少匹配的 BEGIN 或 END");
+        }
+
+        boolean oracleBlock() { return enabled && (plsql || gauss); }
         boolean finished() { return began && level == 0; }
     }
 
@@ -230,6 +371,7 @@ final class SqlText {
 
     private static void set(PreparedStatement stmt, int i, String type, String value, String engine)
             throws SQLException {
+        if (engine.equals("postgresql") && Postgres.bind(stmt,i,type,value)) return;
         if (value == null) {
             int code;
             try { code = JDBCType.valueOf(type).getVendorTypeNumber(); }

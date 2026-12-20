@@ -36,6 +36,21 @@ type Session struct {
 	nextID    uint32 // protected by gate
 }
 
+// DriverJVMOptions returns process-local options for the selected JDBC driver.
+// Flight SQL JDBC 20 shades Netty 4.2, which defaults to noUnsafe on JDK 25.
+// Its Arrow memory allocator still requires the earlier Netty behavior. The
+// unshaded io.netty property has no effect in the standalone Flight JAR.
+func DriverJVMOptions(class string) []string {
+	if !strings.HasPrefix(class, "org.apache.arrow.") {
+		return nil
+	}
+	args := []string{"--add-opens=java.base/java.nio=ALL-UNNAMED"}
+	if class == "org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver" {
+		args = append(args, "-Dorg.apache.arrow.driver.jdbc.shaded.io.netty.noUnsafe=false")
+	}
+	return args
+}
+
 // Open uses ctx for compilation and connection only. Call Close when finished.
 func Open(ctx context.Context, cfg Config) (*Session, p.DBResponse, error) {
 	var empty p.DBResponse
@@ -86,9 +101,7 @@ func Open(ctx context.Context, cfg Config) (*Session, p.DBResponse, error) {
 	classpath := append([]string{classes}, cfg.Jars...)
 	args := []string{"-Xms8m", "-Xmx256m", "-XX:MaxDirectMemorySize=256m", "-XX:+UseSerialGC", "-XX:ActiveProcessorCount=2",
 		"-Djava.awt.headless=true", "-Dfile.encoding=UTF-8", "-Djava.io.tmpdir=" + dir}
-	if strings.HasPrefix(cfg.Class, "org.apache.arrow.") {
-		args = append(args, "--add-opens=java.base/java.nio=ALL-UNNAMED")
-	}
+	args = append(args, DriverJVMOptions(cfg.Class)...)
 	args = append(args, "-cp", strings.Join(classpath, string(os.PathListSeparator)), "AgentJdbc")
 	life, stop := context.WithCancel(context.Background())
 	s := &Session{in: in, out: out, stop: stop, done: make(chan struct{}), gate: make(chan struct{}, 1)}
@@ -131,7 +144,7 @@ var errClosed = errors.New("数据库连接已关闭，请重新连接")
 func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, error) {
 	var empty p.DBResponse
 	switch req.Action {
-	case "query", "fetch", "release", "batch", "begin", "commit", "rollback",
+	case "query", "export", "fetch", "release", "batch", "begin", "commit", "rollback",
 		"catalogs", "schemas", "tables", "describe", "ddl", "explain":
 	default:
 		return empty, errors.New("不支持的数据库操作")

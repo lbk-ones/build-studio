@@ -1,5 +1,5 @@
 import type { Cell, Column, DBObject, Request, Response } from './api'
-import { analytical, dialect, qualified, quote } from './dialect'
+import { analytical, baseTable, dialect, qualified, quote } from './dialect'
 
 export type EditMode = 'insert' | 'duplicate' | 'update' | 'delete'
 export type GridField = {
@@ -69,6 +69,7 @@ function valuesFor(columns: Column[], result: Response, row: number) {
 // Require a complete snapshot, including composite keys in their original order.
 export function editBlock(engine: string, columns: Column[], result: Response, row: number): string {
   if (result.readOnly) return '当前连接只读'
+  if (engine === 'hive') return 'Hive 主键不保证唯一，不支持直接修改或删除已有行'
   if (analytical.has(engine)) return '该分析库的排序键不保证唯一，不支持直接修改或删除已有行'
   if (result.truncated) return '当前页存在截断值，请缩小查询范围后重试'
   if (!columns.some(c => c.primaryKey)) return '未找到数据库主键，无法安全定位单行'
@@ -79,7 +80,8 @@ export function editBlock(engine: string, columns: Column[], result: Response, r
 }
 
 export function generated(engine: string, column: Column) {
-  return column.generated || (engine === 'sqlserver' && /^(TIMESTAMP|ROWVERSION)$/.test(baseType(column)))
+  return column.generated || (engine === 'iris' && column.autoIncrement) ||
+    (engine === 'sqlserver' && /^(TIMESTAMP|ROWVERSION)$/.test(baseType(column)))
 }
 export function locked(engine: string, mode: EditMode, column: Column) {
   return mode === 'delete' || generated(engine, column) || (mode === 'update' && (column.primaryKey || column.autoIncrement))
@@ -103,8 +105,18 @@ export function fieldsFor(edit: RowEdit): GridField[] {
 export function fieldChanged(field: GridField) {
   return field.kind === 'default' || (field.kind === 'null' ? null : field.text) !== field.original
 }
-export function fieldHint(type: string) {
+function pgBits(type: string, engine: string) {
+  return engine === 'postgresql' && /^(BIT|VARBIT|BIT VARYING)$/.test(type)
+}
+
+export function fieldHint(type: string, engine = '') {
   if (type === 'BINARY') return '0x 后接十六进制，例如 0x4869'
+  if (type === 'UUID') return 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
+  if (type.endsWith('[]') || type.startsWith('_')) return '数组字面量，例如 {1,2,3}'
+  if (type === 'TIMETZ' || type === 'TIME WITH TIME ZONE') return 'HH:mm:ss[.fff]+08:00'
+  if (type === 'JSON' || type === 'JSONB') return 'JSON 值，例如 {"key":"value"}'
+  if (type === 'INET' || type === 'CIDR') return 'IP 地址或网络，例如 192.0.2.0/24'
+  if (pgBits(type, engine)) return '位串，例如 01011'
   if (type === 'DATE') return 'YYYY-MM-DD'
   if (dateTime.test(type)) return 'YYYY-MM-DD HH:mm:ss[.fff]'
   if (type.startsWith('TIME') && !type.startsWith('TIMESTAMP')) return 'HH:mm:ss[.fff]'
@@ -120,6 +132,17 @@ export function validateField(engine: string, field: GridField): string {
   if (kind === 'null') return !column.nullable ? '该列不可为 NULL' : ''
   if (kind === 'default') return ''
   const type = paramType(column, engine)
+  if (engine === 'hive' && /^(ARRAY|MAP|STRUCT|UNIONTYPE)(?:\b|<)/.test(type))
+    return 'Hive 复杂类型请在 SQL 编辑器中使用原生表达式写入'
+  if (pgBits(type, engine)) return /^[01]*$/.test(text) ? '' : '位串只能包含 0 和 1'
+  if (type === 'UUID' && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(text)) return '请输入有效的 UUID'
+  if (engine === 'postgresql' && /^(?:TIMESTAMPTZ|TIMETZ|TIME(STAMP)? WITH TIME ZONE)$/.test(type)) {
+    const stamp = type.startsWith('TIMESTAMP')
+    const time = stamp ? text.slice(11) : text
+    if ((stamp && !/^\d{4}-\d\d-\d\d[ T]/.test(text)) ||
+        !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/.test(time))
+      return '请填写带时区的' + (stamp ? '时间戳，例如 2026-01-01 12:00:00+08:00' : '时间，例如 12:00:00+08:00')
+  }
   if (type === 'BINARY' && !/^0x(?:[\da-f]{2})*$/i.test(text)) return '需要 0x 开头的偶数位十六进制字节'
   if (integral.test(type) && !/^[+-]?\d+$/.test(text)) return '请输入整数'
   if ((type.startsWith('UINT') || type.endsWith('UNSIGNED')) && text.startsWith('-')) return '请填写非负整数'
@@ -139,7 +162,7 @@ export function editRequest(edit: RowEdit, fields: GridField[]): Request {
   const name = qualified(engine, table)
   const inserting = mode === 'insert' || mode === 'duplicate'
   if (result.readOnly) throw new Error('当前连接只读')
-  if (/VIEW/i.test(table.type)) throw new Error('仅允许编辑基础表')
+  if (!baseTable(table)) throw new Error('仅允许编辑基础表')
   if (!columns.length || columns.length !== fields.length || fields.some((field, i) => field.column.name !== columns[i].name))
     throw new Error('表结构已发生变化，请刷新后重试')
   const originals = mode === 'insert' ? undefined : valuesFor(columns, result, row)
@@ -195,7 +218,7 @@ export function editRequest(edit: RowEdit, fields: GridField[]): Request {
       const old = originals![i]
       if (old === null) return key + ' IS NULL'
       const type = paramType(column, engine)
-      if (dialect(engine).language === 'postgresql' && type === 'JSON')
+      if (['postgresql', 'opengauss', 'opengauss-b'].includes(dialect(engine).language) && (type === 'JSON' || column.jdbcType === 2002))
         return `CAST(${key} AS TEXT) = ${bind(column, old, 'VARCHAR')}`
       if (mysql.has(engine) && /^(VAR)?CHAR|TEXT|ENUM|SET|JSON/.test(type))
         return `CAST(${key} AS BINARY) = CAST(${bind(column, old, 'VARCHAR')} AS BINARY)`
@@ -208,7 +231,7 @@ export function editRequest(edit: RowEdit, fields: GridField[]): Request {
     sql = `${verb} WHERE ${predicates.join(' AND ')}`
   }
   if (params.length > 4096) throw new Error('单次编辑参数超过 4096 个')
-  const request: Request = inserting && engine === 'doris' ? { action: 'batch', sql, batch: [params], paramTypes }
+  const request: Request = inserting && (engine === 'doris' || engine === 'hive') ? { action: 'batch', sql, batch: [params], paramTypes }
     : { action: 'query', sql, params, paramTypes }
   if (new TextEncoder().encode(JSON.stringify(request)).length > 2800 * 1024) throw new Error('数据超过 Agent 单次请求上限')
   return request

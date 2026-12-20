@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -33,7 +34,11 @@ func TestJDBC(t *testing.T) {
 		if log, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("compile dialect checks: %v %s", err, log)
 		}
-		cmd = exec.CommandContext(t.Context(), java, "-cp", classes+string(os.PathListSeparator)+out, "SqlTextChecks")
+		args := []string{"-cp", classes + string(os.PathListSeparator) + out, "SqlTextChecks"}
+		for _, d := range dbdrivers.Builtins() {
+			args = append(args, d.Engine)
+		}
+		cmd = exec.CommandContext(t.Context(), java, args...)
 		cmd.Env = append(os.Environ(), javaEnv...)
 		if log, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("dialect checks: %v %s", err, log)
@@ -69,6 +74,7 @@ func TestJDBC(t *testing.T) {
 			t.Run("typed-edit", func(t *testing.T) { testTypedEdit(t, s, info, item.engine, "bst_typed") })
 			if item.engine == "h2" {
 				t.Run("unsupported-keys", func(t *testing.T) { testUnsupportedKeys(t, cfg, classes) })
+				t.Run("catalog-ddl", func(t *testing.T) { testCatalogDefinition(t, cfg, classes) })
 			}
 			if item.engine == "sqlite" {
 				t.Run("rowid", func(t *testing.T) {

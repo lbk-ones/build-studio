@@ -179,7 +179,7 @@ func (s *Studio) DatabaseExport(ctx context.Context, path string, req DatabaseEx
 	defer func() { _ = file.Close(); _ = os.Remove(temp) }()
 	var page p.DBResponse
 	if req.SQL != "" {
-		page, err = s.DatabaseRun(ctx, req.SessionID, p.DBRequest{Action: "query", SQL: req.SQL, Limit: 1000, Timeout: 600})
+		page, err = s.DatabaseRun(ctx, req.SessionID, p.DBRequest{Action: "export", SQL: req.SQL, Limit: 1000, Timeout: 600})
 		if err != nil {
 			return empty, err
 		}
@@ -244,11 +244,12 @@ func (s *Studio) DatabaseExport(ctx context.Context, path string, req DatabaseEx
 	return t.update(0, true), nil
 }
 
-func databaseTargetName(engine string, table p.DBObject) (string, func(string) string) {
-	mysql := slices.Contains([]string{"mysql", "mariadb", "sqlite", "doris", "starrocks", "clickhouse", "oceanbase", "tidb"}, engine)
+func databaseTargetName(engine, compatibility string, table p.DBObject) (string, func(string) string) {
+	catalogName := slices.Contains([]string{"mysql", "mariadb", "sqlite", "doris", "starrocks", "clickhouse", "oceanbase", "tidb", "hive"}, engine)
+	backticks := catalogName || (engine == "opengauss" || engine == "gaussdb") && compatibility == "B"
 	quote := func(s string) string {
 		start, end := "\"", "\""
-		if mysql {
+		if backticks {
 			start, end = "\x60", "\x60"
 		} else if engine == "sqlserver" {
 			start, end = "[", "]"
@@ -256,7 +257,7 @@ func databaseTargetName(engine string, table p.DBObject) (string, func(string) s
 		return start + strings.ReplaceAll(s, end, end+end) + end
 	}
 	name := quote(table.Name)
-	if mysql {
+	if catalogName {
 		catalog := table.Catalog
 		if catalog == "" {
 			catalog = table.Schema
@@ -296,8 +297,8 @@ func databaseImportType(engine string, col p.DBColumn) (string, bool) {
 	return col.Type, true
 }
 
-func databaseInsert(engine string, req DatabaseImport, columns []p.DBColumn) (p.DBRequest, []int, error) {
-	target, quote := databaseTargetName(engine, req.Table)
+func databaseInsert(engine, compatibility string, req DatabaseImport, columns []p.DBColumn) (p.DBRequest, []int, error) {
+	target, quote := databaseTargetName(engine, compatibility, req.Table)
 	known := make(map[string]p.DBColumn, len(columns))
 	for _, col := range columns {
 		known[col.Name] = col
@@ -360,11 +361,11 @@ func (s *Studio) DatabaseImport(ctx context.Context, src *DatabaseSource, req Da
 	if describe.ReadOnly || describe.Truncated {
 		return result, errors.New("当前连接只读或列结构不完整，无法导入")
 	}
-	request, indexes, err := databaseInsert(t.session.engine, req, describe.Columns)
+	request, indexes, err := databaseInsert(t.session.engine, describe.Compatibility, req, describe.Columns)
 	if err != nil {
 		return result, err
 	}
-	direct := slices.Contains([]string{"doris", "starrocks", "clickhouse"}, t.session.engine)
+	direct := slices.Contains([]string{"doris", "starrocks", "clickhouse", "hive"}, t.session.engine)
 	t.progress.InTransaction = describe.InTransaction
 	switch req.Mode {
 	case "current":

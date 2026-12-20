@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, LoaderCircle, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
 import type { Session, Tab } from './workspace'
+import { sqlEngine } from './dialect'
 import { touch } from './paging'
 import DataGrid from './DataGrid.vue'
 
@@ -29,6 +30,12 @@ const strip = ref<HTMLElement>()
 const result = computed(() => props.tab.results[props.tab.selected])
 const page = computed(() => result.value?.pages[result.value.page])
 const data = computed(() => page.value?.response)
+// After reconnecting in another compatibility mode a quoted identifier may
+// have become a string. Keep the cached rows, but do not rerun the old SQL.
+const changedDialect = computed(() => {
+  const { profile, connection } = props.session
+  return data.value && sqlEngine(profile.engine, data.value.compatibility) !== sqlEngine(profile.engine, connection.compatibility)
+})
 function activate(index: number) {
   if (props.gridBusy) return
   props.tab.selected = index
@@ -70,7 +77,8 @@ watch(() => result.value?.id, () => {
       </template>
     </div>
 
-    <div v-if="result?.warning" class="result-warning" role="status">{{ result.warning }}</div>
+    <div v-if="changedDialect" class="result-warning" role="status">兼容模式已切换。当前为缓存数据，请核对查询条件并重新执行后再编辑或全量导出。</div>
+    <div v-else-if="result?.warning" class="result-warning" role="status">{{ result.warning }}</div>
     <div v-else-if="data?.columns.length && data.message" class="result-warning" role="status">{{ data.message }}</div>
     <div v-if="result?.error" class="result-error" role="alert">
       <div><CircleAlert :size="16" /><b>语句执行失败</b></div>
@@ -79,8 +87,8 @@ watch(() => result.value?.id, () => {
     </div>
     <div v-else-if="data?.columns.length && page" class="grid-host">
       <DataGrid :key="result.id" :result="data" :profile="session.profile" :session-id="session.connection.sessionId"
-        :table="tab.kind === 'table' ? tab.table : undefined" :description="tab.description"
-        :source-sql="result.title === '执行计划' ? '' : result.sql" :busy="busy"
+        :table="tab.kind === 'table' && !changedDialect ? tab.table : undefined" :description="tab.description"
+        :source-sql="result.title === '执行计划' || changedDialect ? '' : result.sql" :busy="busy"
         :page="page.number" :can-previous="result.page > 0" :in-transaction="session.transaction"
         @refresh="emit('refresh')" @next="emit('flip', 1)" @previous="emit('flip', -1)"
         @sql="text => emit('sql', text)" @running="active => emit('running', active)"

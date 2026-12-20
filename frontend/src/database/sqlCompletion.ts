@@ -1,13 +1,99 @@
 import type { Completion, CompletionContext, CompletionSource } from '@codemirror/autocomplete'
 import { syntaxTree } from '@codemirror/language'
-import { MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLite, StandardSQL, schemaCompletionSource, type SQLNamespace } from '@codemirror/lang-sql'
+import { MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLDialect, SQLite, StandardSQL, schemaCompletionSource, type SQLNamespace } from '@codemirror/lang-sql'
 import type { Column, DBObject } from './api'
 import { dialect, objectKey, qualified, quote } from './dialect'
 import { atCursor, splitSQL } from './sqlScript'
 
+// Use native language tokens for both highlighting and keyword completion.
+// In Doris -- begins a comment even when no whitespace follows the dashes.
+const coreKeywords = 'add all alter and any as asc avg between by case cast check column comment commit constraint count' +
+  ' create cross current_date current_timestamp database default delete desc describe distinct drop else end escape except' +
+  ' exists explain fetch first for foreign from full function group having in index inner insert intersect into is join key' +
+  ' left like limit max min natural next not null nulls offset on only or order outer over partition primary procedure' +
+  ' range references rename replace right rollback row rows schema select set sum table then to truncate union unique update' +
+  ' using values view when where window with'
+const coreTypes = 'bigint binary bit boolean char character date decimal double float int integer numeric precision real' +
+  ' smallint time timestamp varchar varying'
+const doris = SQLDialect.define({
+  ...MySQL.spec,
+  spaceAfterDashes: false,
+  backslashEscapes: true,
+  keywords: MySQL.spec.keywords + ' aggregate auto buckets build cluster complete deferred distributed duplicate' +
+    ' dynamic_partition immediate manual materialized olap partitions properties random refresh rollup routine' +
+    ' schedule storage tablet tablets verbose async sync broker catalogs colocate inverted',
+  types: MySQL.spec.types + ' bitmap datev2 datetimev2 decimalv3 hll ipv4 ipv6 json jsonb largeint map quantile_state string struct variant',
+  builtin: MySQL.spec.builtin + ' bitmap_union bitmap_union_count date_floor date_trunc explode hll_union' +
+    ' json_extract mv_infos numbers partition_values set_var to_bitmap window_funnel',
+})
+const starrocks = SQLDialect.define({
+  ...MySQL.spec, spaceAfterDashes: false, backslashEscapes: true,
+  keywords: MySQL.spec.keywords + ' aggregate buckets distributed duplicate materialized olap partitions properties' +
+    ' random refresh rollup routine storage tablet tablets verbose async sync broker catalogs colocate inverted',
+  types: MySQL.spec.types + ' bitmap hll json largeint map percentile string struct',
+  builtin: MySQL.spec.builtin + ' bitmap_union bitmap_union_count date_trunc explode hll_union to_bitmap unnest',
+})
+const tidb = SQLDialect.define({
+  ...MySQL.spec, backslashEscapes: true,
+  keywords: MySQL.spec.keywords + ' admin auto_random backup clustered nonclustered placement regions restore' +
+    ' scatter split stats_meta stats_histograms tidb tiflash tikv ttl',
+  types: MySQL.spec.types + ' json vector',
+  builtin: MySQL.spec.builtin + ' tidb_version tidb_decode_key tidb_parse_tso',
+})
+const gauss = SQLDialect.define({
+  ...PostgreSQL.spec,
+  keywords: PostgreSQL.spec.keywords + ' orientation distribute column row compression tablespace tablesample' +
+    ' nodegroup partition subpartition rownum nologging',
+  types: PostgreSQL.spec.types + ' varchar2 nvarchar2 binary_integer blob clob number raw',
+  builtin: 'pg_get_tabledef pg_get_viewdef pg_get_indexdef nvl decode sysdate',
+})
+const dolphin = SQLDialect.define({
+  ...MySQL.spec, spaceAfterDashes: false, backslashEscapes: false, doubleDollarQuotedStrings: true,
+  keywords: MySQL.spec.keywords + ' auto_increment duplicate orientation distribute separator',
+  types: MySQL.spec.types + ' bytea text numeric json jsonb',
+  builtin: MySQL.spec.builtin + ' ifnull group_concat pg_get_tabledef pg_get_viewdef pg_get_indexdef',
+})
+const hive = SQLDialect.define({
+  ...StandardSQL.spec, identifierQuotes: '`', doubleQuotedStrings: true, backslashEscapes: true,
+  keywords: coreKeywords + ' buckets clustered databases dfs distribute explode' +
+    ' extended external fields files formatted functions grouped inpath lateral load location mapjoin msck overwrite' +
+    ' partition partitioned partitions repair rowformat serde serdeproperties show sort sorted stored tables tblproperties' +
+    ' terminated transform unbounded use views',
+  types: coreTypes + ' array map string struct tinyint uniontype',
+  builtin: 'array_contains collect_list collect_set concat_ws date_format from_unixtime get_json_object input__file__name' +
+    ' json_tuple nvl posexplode regexp_extract size split to_date unix_timestamp',
+})
+const iris = SQLDialect.define({
+  ...StandardSQL.spec, operatorChars: '*+-<>!=&|~^/', specialVar: '?%$',
+  keywords: coreKeywords + ' top identity idkey sqlname fieldprocedure computed rowversion classname collate selectmode classnameprefix',
+  types: coreTypes + ' datetime longvarbinary longvarchar tinyint varbinary',
+  builtin: 'dateadd datediff datepart getdate isnull list listagg now string sysdate timestampadd timestampdiff',
+})
+const irisTerms: Completion[] = [
+  { label: '%ID', detail: '行标识符', type: 'property' },
+  { label: '%CLASSNAME', detail: '类名', type: 'function' },
+  { label: '%EXACT', detail: '精确比较', type: 'function' },
+  { label: '%STARTSWITH', detail: '前缀匹配', type: 'keyword' },
+  { label: '%INLIST', detail: '列表匹配', type: 'keyword' },
+  { label: '$LENGTH', detail: '字符串长度', type: 'function' },
+  { label: '$PIECE', detail: '按分隔符取子串', type: 'function' },
+]
+export function irisCompletion(context: CompletionContext) {
+  const field = context.matchBefore(/[%$]\w*$/)
+  return field ? { from: field.from, options: irisTerms.filter(item => item.label[0] === field.text[0]), validFor: /^[%$]\w*$/ } : null
+}
+const clickhouse = SQLDialect.define({
+  ...StandardSQL.spec, identifierQuotes: '"`', hashComments: true, backslashEscapes: true, doubleDollarQuotedStrings: true,
+  keywords: coreKeywords + ' codec databases engine final format global materialized merge' +
+    ' mergetree mutations partition prewhere sample settings show system tables ttl',
+  types: coreTypes + ' array bool date32 datetime datetime64 decimal32 decimal64 enum8 enum16 float32 float64' +
+    ' int8 int16 int32 int64 ipv4 ipv6 lowcardinality map nullable string tuple uint8 uint16 uint32 uint64 uuid',
+  builtin: 'arrayjoin countif currentdatabase grouparray now quantile sumif todate toyyyymm uniq uniqexact',
+})
+
 export function parserFor(engine: string) {
   return ({
-    mysql: MySQL, mariadb: MariaSQL, tidb: MySQL, sqlite: SQLite,
+    mysql: MySQL, mariadb: MariaSQL, tidb, sqlite: SQLite, doris, starrocks, opengauss: gauss, 'opengauss-b': dolphin, hive, iris, clickhouse,
     postgresql: PostgreSQL, plsql: PLSQL, transactsql: MSSQL,
   } as Record<string, typeof StandardSQL>)[dialect(engine).language] ?? StandardSQL
 }
@@ -29,7 +115,7 @@ function unquote(text: string) {
 
 // A dot after FROM db. requests tables in that database. A dot after SELECT
 // alias. requests columns. Use the syntax tree so a dot inside quotes is data.
-function qualifiedPrefix({ state, pos }: CompletionContext) {
+function qualifiedPrefix({ state, pos }: CompletionContext, fold: boolean) {
   const token = syntaxTree(state).resolveInner(pos, -1)
   const parent = token.parent
   if (parent?.name !== 'CompositeIdentifier') return
@@ -44,6 +130,7 @@ function qualifiedPrefix({ state, pos }: CompletionContext) {
       from = node.to
     } else if (node.name.endsWith('Identifier')) {
       current = unquote(state.sliceDoc(node.from, Math.min(pos, node.to)))
+      if (fold && node.name === 'Identifier') current = current.toLowerCase()
       from = node.from
     }
   }
@@ -60,6 +147,8 @@ export type Hints = {
 export function metadataSource(engine: string, hints: Hints): CompletionSource {
   const parser = parserFor(engine)
   const { namespace, language } = dialect(engine)
+  const pg = engine === 'postgresql' || engine === 'postgres'
+  const comparable = (value: string) => pg ? value : value.toLowerCase()
   let cachedTables: DBObject[] | undefined
   let cachedColumns: Map<string, Column[]> | undefined
   let cachedKey = ''
@@ -95,7 +184,7 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
         for (const field of fields) {
           // Only suggest unqualified columns that identify one joined table.
           // Shared names remain available through their table aliases.
-          const identifier = field.label.toLowerCase()
+          const identifier = comparable(field.label)
           projected.set(identifier, projected.has(identifier) ? null :
             { ...field, detail: field.detail + ' · ' + table.name })
         }
@@ -114,7 +203,7 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
   return codeOnly(async context => {
     const tables = hints.tables()
     if (!tables) return null
-    const prefix = qualifiedPrefix(context)
+    const prefix = qualifiedPrefix(context, pg)
     if (prefix?.table && hints.lookup) {
       const matches = await hints.lookup(prefix.path)
       if (context.aborted || tables !== hints.tables()) return null
@@ -129,7 +218,7 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
     const statement = atCursor(splitSQL(visible, language), pos - start)
     const refs = statement?.references ?? []
     const alias = prefix && !prefix.table && prefix.path.length === 2
-      ? statement?.aliases?.find(item => item.name.toLowerCase() === prefix.path[0].toLowerCase()) : undefined
+      ? statement?.aliases?.find(item => comparable(item.name) === comparable(prefix.path[0])) : undefined
     let aliasTarget: DBObject | undefined
     const referenced: DBObject[] = []
     const extra = new Map<string, DBObject>()
@@ -141,8 +230,8 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
     for (const ref of alias ? [alias.path] : refs) {
       const full = ref.length === 1 && defaults
         ? pathFor({ ...defaults, type: '', name: ref[0], comment: '' }) : ref
-      const path = JSON.stringify(full).toLowerCase()
-      const same = (table: DBObject) => JSON.stringify(pathFor(table).slice(-full.length)).toLowerCase() === path
+      const path = comparable(JSON.stringify(full))
+      const same = (table: DBObject) => comparable(JSON.stringify(pathFor(table).slice(-full.length))) === path
       let match = tables.find(same)
       if (!match && hints.lookup && lookups < 3 && (context.explicit || wantsColumns || (partial && partial === ref.at(-1) && partial.length >= 3))) {
         lookups++

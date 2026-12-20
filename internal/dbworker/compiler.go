@@ -2,6 +2,7 @@ package dbworker
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"build-studio/internal/process"
@@ -21,9 +23,23 @@ var sources embed.FS
 // Simultaneous first connections should not start one javac per driver.
 var compilerSlot = make(chan struct{}, 1)
 
-var javaEnv = []string{
-	"_JAVA_OPTIONS=", "JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "JDK_JAVAC_OPTIONS=",
-	"CLASSPATH=", "BUILD_STUDIO_AGENT_PASSWORD=",
+var javaEnv = JDBCEnvironment()
+
+// JDBCEnvironment returns overrides for javac and JDBC child processes.
+// The JVM encodes file paths using the native locale even with file.encoding
+// set to UTF-8. A service started with the C locale would lose non-ASCII names.
+func JDBCEnvironment() []string {
+	env := []string{
+		"_JAVA_OPTIONS=", "JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "JDK_JAVAC_OPTIONS=",
+		"CLASSPATH=", "BUILD_STUDIO_AGENT_PASSWORD=",
+	}
+	if runtime.GOOS == "linux" {
+		locale := cmp.Or(os.Getenv("LC_ALL"), os.Getenv("LC_CTYPE"), os.Getenv("LANG"))
+		if !strings.Contains(strings.ToLower(strings.ReplaceAll(locale, "-", "")), "utf8") {
+			env = append(env, "LC_ALL=C.UTF-8")
+		}
+	}
+	return env
 }
 
 func invalidClasspath(s string) bool {

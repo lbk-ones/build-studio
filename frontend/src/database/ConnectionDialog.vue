@@ -1,18 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { Browser } from '@wailsio/runtime'
 import { Check, CircleAlert, CircleCheck, Database, Download, FileKey2, LockKeyhole, RefreshCw, Search, Server, ShieldCheck, X } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { api, errorText, formatBytes, type AgentNode } from '../studio'
 import { db, type Driver, type DriverProgress, type Profile, type Settings } from './api'
+import { certificatePem, connectionDefaults, driverOptions, engineMatches, engineNames as names, requiredJava } from './connection'
 
 const props = defineProps<{ profile?: Profile; agentId?: string }>()
 const emit = defineEmits<{ close: []; saved: [profile: Profile, connect: boolean] }>()
-const names: Record<string, string> = {
-  mysql: 'MySQL', mariadb: 'MariaDB', h2: 'H2', sqlite: 'SQLite', oracle: 'Oracle', db2: 'IBM Db2',
-  sqlserver: 'SQL Server', doris: 'Apache Doris', starrocks: 'StarRocks', opengauss: 'openGauss',
-  clickhouse: 'ClickHouse', dm: '达梦 DM', kingbase: '人大金仓', gbase: '南大通用 GBase 8s',
-  shenzhou: '神舟通用 Oscar', vastbase: '海量 Vastbase', oceanbase: 'OceanBase', gaussdb: 'GaussDB', tidb: 'TiDB',
-}
 const colors = ['#6154d9', '#087bb8', '#138675', '#c07614', '#cb4562', '#6a7489']
 const model = reactive<Profile>(props.profile ? { ...props.profile } : {
   id: '', agentId: props.agentId || '', name: '', engine: 'mysql', driverId: '', host: '127.0.0.1',
@@ -34,17 +30,23 @@ const progress = shallowRef<DriverProgress>()
 const selected = computed(() => agents.value.find(a => a.id === model.agentId))
 const policy = computed(() => selected.value?.capabilities.database)
 const isFile = computed(() => ['h2', 'sqlite'].includes(model.engine))
+const databasePlaceholder = computed(() => isFile.value ? '文件名或 :memory:'
+  : model.engine === 'iris' ? '例如 USER 或 %SYS'
+  : model.engine === 'postgresql' ? '留空时使用与用户名同名的数据库'
+    : model.engine === 'starrocks' ? 'database 或 catalog.database' : '默认连接的数据库名')
 const canUseTLS = computed(() => !isFile.value && !['dm', 'gbase', 'shenzhou'].includes(model.engine))
 const online = computed(() => selected.value?.connection === 'ONLINE' && !!policy.value?.enabled && selected.value.address.startsWith('https://'))
 const products = computed(() => {
   const q = search.value.trim().toLowerCase()
-  const aliases: Record<string, string> = { opengauss: 'openguass', shenzhou: '神通 shentong', sqlserver: 'sql server mssql', vastbase: '海量数据', kingbase: 'kingbasees' }
   return [...new Set([...catalog.value.map(d => d.engine), ...Object.keys(names)])]
-    .filter(id => !q || (id + ' ' + title(id) + ' ' + (aliases[id] || '')).toLowerCase().includes(q))
+    .filter(id => !q || engineMatches(id, q))
 })
-const drivers = computed(() => catalog.value.filter(d => d.engine === model.engine))
-const driver = computed(() => drivers.value.find(d => d.id === model.driverId))
-const isReady = computed(() => online.value && driver.value?.installed && (!isFile.value || policy.value?.fileAccess))
+const choices = new Map<string, string>()
+if (model.driverId) choices.set(model.engine, model.driverId)
+const versions = computed(() => driverOptions(catalog.value, model.engine, model.driverId))
+const driver = computed(() => versions.value.driver)
+const isReady = computed(() => online.value && driver.value?.installed && !versions.value.incompatible &&
+  (!isFile.value || policy.value?.fileAccess))
 const fallbackName = computed(() => title(model.engine) + ' · ' + (model.database.trim() || model.host.trim() || selected.value?.name || '连接'))
 const changed = computed(() => {
   const old = props.profile
@@ -54,16 +56,15 @@ const changed = computed(() => {
 function title(id: string) { return names[id] || id }
 function label(d: Driver) {
   const kind = d.kind === 'compatible' ? '兼容' : d.kind === 'custom' ? '本地' : '原生'
-  return d.name + '  ' + d.version + ' · ' + kind
+  return d.name + '  ' + d.version + ' · ' + kind + ' · JDK ' + requiredJava(d) + '+'
 }
 function selectProduct(engine: string) {
   if (model.engine === engine) return
   model.engine = engine
-  const first = drivers.value[0]
-  model.driverId = first?.id || ''
-  model.port = first?.port || 0
-  model.database = isFile.value ? ':memory:' : ''
-  model.user = engine === 'h2' ? 'sa' : ''
+  model.driverId = choices.get(engine) || ''
+  const first = loading.value ? undefined : driver.value
+  if (first) model.driverId = first.id
+  Object.assign(model, connectionDefaults(engine, first?.port))
   model.ssl = false
   if (!isFile.value && !model.host) model.host = '127.0.0.1'
   password.value = ''
@@ -71,6 +72,7 @@ function selectProduct(engine: string) {
 }
 function selectDriver(id: string) {
   const old = driver.value
+  choices.set(model.engine, id)
   model.driverId = id
   if (driver.value && (!model.port || model.port === old?.port)) model.port = driver.value.port
 }
@@ -94,14 +96,17 @@ async function refresh() {
     }
     if (rev !== revision || id !== model.agentId) return
     catalog.value = list
-    if (!model.driverId) selectDriver(drivers.value[0]?.id || '')
+    if (!model.driverId && driver.value) {
+      model.driverId = driver.value.id
+      if (!model.port) model.port = driver.value.port
+    }
     if (!selected.value) warning.value = '请先在远程 Agent 页面添加或选择一个节点'
     else if (selected.value.connection !== 'ONLINE') warning.value = 'Agent 当前离线。可先保存配置，上线后下载驱动并连接。'
     else if (!selected.value.address.startsWith('https://')) warning.value = '数据库中转要求 Agent 使用 HTTPS'
     else if (!policy.value) warning.value = '请先升级 Agent 至具备数据库中转能力的版本'
     else if (!policy.value.enabled) warning.value = '请在 Agent 的 agent.json 中开启 database.enabled 并重启节点'
-    else if (!selected.value.capabilities.toolchains?.some(tool => tool.name === 'java'))
-      warning.value = '未检测到 Java。可在远程 Agent 的分发工具链中安装 JDK 17+，或设置 database.java。'
+    else if (!warning.value && !versions.value.java && !selected.value.capabilities.toolchains?.some(tool => tool.name === 'java'))
+      warning.value = '尚未确认 Agent 的 JDBC 运行环境。请检查 JDK 或 database.java 配置。'
   } catch (e) { if (rev === revision) warning.value = errorText(e) }
   finally { if (rev === revision) loading.value = false }
 }
@@ -131,9 +136,7 @@ async function certificate(event: Event) {
   el.value = ''
   try {
     if (file.size > 65536) throw new Error('证书不能超过 64 KiB')
-    const value = (await file.text()).trim()
-    if (!/^-----BEGIN CERTIFICATE-----[\sA-Za-z0-9+/=]+-----END CERTIFICATE-----$/.test(value)) throw new Error('请选择单张 PEM 格式的公开证书')
-    model.trustedCertificate = value + '\n'
+    model.trustedCertificate = certificatePem(await file.text())
     certificateName.value = file.name
   } catch (e) { problem.value = errorText(e) }
 }
@@ -150,6 +153,10 @@ async function install() {
     if (driver.value?.installed) success.value = '驱动已下载到 Agent 并通过校验'
   } catch (e) { problem.value = errorText(e) }
   finally { busy.value = ''; abort = undefined }
+}
+async function irisTerms() {
+  try { await Browser.OpenURL('https://www.intersystems.com/IERTU/') }
+  catch (error) { problem.value = errorText(error) }
 }
 async function act(action: 'save' | 'test' | 'connect') {
   if (busy.value) return
@@ -203,11 +210,11 @@ async function act(action: 'save' | 'test' | 'connect') {
           </div>
         </el-form-item>
         <p v-if="warning" class="warning"><CircleAlert :size="14" />{{ warning }}</p>
-        <p v-else-if="online" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · {{ policy?.maxSessions }} 个连接上限 · 空闲 {{ policy?.idleMinutes }} 分钟断开</p>
+        <p v-else-if="online" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · {{ policy?.maxSessions }} 个连接上限 · 空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template></p>
         <section class="driver">
           <div class="agent-line">
             <el-select :model-value="model.driverId" :loading="loading" aria-label="JDBC 驱动版本" placeholder="请选择驱动" @change="selectDriver">
-              <el-option v-for="d in drivers" :key="d.id" :label="label(d)" :value="d.id">
+              <el-option v-for="d in versions.drivers" :key="d.id" :label="label(d)" :value="d.id">
                 {{ label(d) }} <span v-if="d.installed" class="installed">已安装</span>
               </el-option>
             </el-select>
@@ -217,7 +224,19 @@ async function act(action: 'save' | 'test' | 'connect') {
             </el-button>
           </div>
           <template v-if="driver">
+            <div v-if="!loading && versions.incompatible" class="java-mismatch" role="status">
+              <CircleAlert :size="14" />
+              <div>Agent 使用 JDK {{ versions.java }}，当前驱动需要 JDK {{ requiredJava(driver) }} 或更高版本。可先下载驱动并保存配置。
+                <button v-if="versions.alternative" type="button" class="terms" :disabled="!!busy"
+                  @click="selectDriver(versions.alternative.id)">改用 {{ versions.alternative.name }} {{ versions.alternative.version }}（JDK {{ requiredJava(versions.alternative) }}+）</button>
+                <template v-else>请升级 Agent 使用的 JDK 或调整 database.java。</template>
+              </div>
+            </div>
             <p>{{ driver.detail }} · {{ formatBytes(driver.size) }}</p>
+            <p v-if="model.engine === 'iris'">下载或使用驱动即表示接受
+              <button type="button" class="terms" @click="irisTerms">InterSystems 使用条款</button>。
+            </p>
+            <p v-if="model.engine === 'hive'">通过 HiveServer2 二进制协议连接。暂不支持 HTTP、ZooKeeper 和 Kerberos。</p>
             <code :title="driver.class">{{ driver.class }}</code>
           </template>
           <p v-else-if="!loading">当前 Agent 未提供该版本，请改选可用驱动。</p>
@@ -231,8 +250,8 @@ async function act(action: 'save' | 'test' | 'connect') {
             <el-input-number v-model="model.port" :min="1" :max="65535" :precision="0" :controls="false" />
           </el-form-item>
         </div>
-        <el-form-item :label="isFile ? 'Agent 文件名' : model.engine === 'oracle' ? '服务名' : '数据库'">
-          <el-input v-model="model.database" :placeholder="isFile ? '文件名或 :memory:' : model.engine === 'starrocks' ? 'database 或 catalog.database' : '默认连接的数据库名'" clearable />
+        <el-form-item :label="isFile ? 'Agent 文件名' : model.engine === 'oracle' ? '服务名' : model.engine === 'iris' ? '命名空间' : '数据库'">
+          <el-input v-model="model.database" :placeholder="databasePlaceholder" clearable />
         </el-form-item>
         <p v-if="isFile && !policy?.fileAccess" class="warning">需在 Agent 配置中开启 database.fileAccess，仅限可信环境。</p>
         <p v-else-if="isFile && model.database.trim() === ':memory:'" class="plain">每次连接使用独立的内存库，断开后自动清空。</p>
@@ -299,11 +318,14 @@ aside { min-height: 0; display: flex; flex-direction: column; gap: 10px; border-
 .agent-line { grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: center; }
 .driver { display: grid; min-width: 0; background: #f7f8fc; border: 1px solid var(--line); border-radius: 8px; padding: 10px; gap: 6px; }
 .driver code { font-size: 11px; color: #747b93; overflow-wrap: anywhere; }
+.terms { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; font: inherit; }
 p, .cert-line, .colors { font-size: 12px; line-height: 1.5; color: var(--muted); }
 .installed, .warning, .plain, .cert-line, .options, .actions, .colors { display: flex; gap: 7px; align-items: center; }
 svg { flex-shrink: 0; }
 .warning, .plain { margin-top: -5px; }
 .warning { color: #94630e; }
+.java-mismatch { display: flex; gap: 6px; padding: 6px 8px; background: #fff6df; color: #805013; font-size: 12px; line-height: 1.6; border-radius: 5px; }
+.java-mismatch svg { margin-top: 2px; }
 .installed { font-size: 12px; color: #128263; white-space: nowrap; }
 span.installed { display: inline-flex; margin-left: 12px; }
 .cert-line span { overflow-wrap: anywhere; }

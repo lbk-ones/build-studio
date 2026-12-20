@@ -17,4 +17,6 @@ export interface Driver {
     "installed": boolean;
     "size": number;
     "detail": string;
+    "requiredJava"?: number;
+    "agentJava"?: number;
 }

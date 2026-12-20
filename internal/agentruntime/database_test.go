@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"build-studio/internal/agentwire"
+	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -115,6 +116,24 @@ func TestDatabaseManagedJavaReservation(t *testing.T) {
 	}
 	old, _ := add("8u512-b09", "1.8.0_512")
 	current, path := add("17-custom", "17.0.12")
+	drivers, err := dbdrivers.New(r.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.drivers = drivers
+	hub := databaseHub{runtime: r}
+	got, err := hub.execute(t.Context(), "", agentwire.DatabaseRequest{Operation: "drivers"})
+	if err != nil || len(got.Drivers) == 0 || len(r.inUse) != 0 {
+		t.Fatalf("list drivers: %v, held tools: %v", err, r.inUse)
+	}
+	for _, d := range got.Drivers {
+		if d.AgentJava != 17 || (d.RequiredJava > d.AgentJava) != (d.ID == "hive@4.2.1") {
+			t.Errorf("unexpected Java version for %s: required %d, detected %d", d.ID, d.RequiredJava, d.AgentJava)
+		}
+	}
+	if r.drivers.List()[0].AgentJava != 0 {
+		t.Fatal("runtime version leaked into the driver catalog")
+	}
 	a, releaseA, err := r.databaseJava()
 	if err != nil || a != path {
 		t.Fatal(a, path, err)
@@ -134,5 +153,32 @@ func TestDatabaseManagedJavaReservation(t *testing.T) {
 	releaseB()
 	if err := r.removeTool(current); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDatabaseJavaVersion(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(bin, "java")
+	if err := os.WriteFile(file, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if databaseJavaMajor(file, "jdk-17-custom") != 17 || databaseJavaMajor(file, "") != 0 {
+		t.Fatal("unexpected toolchain label handling")
+	}
+	for version, want := range map[string]int{"1.8.0_362": 8, "21.0.13+2": 21, "25-ea": 25} {
+		if err := os.WriteFile(filepath.Join(dir, "release"), []byte("JAVA_VERSION=\""+version+"\"\r\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := databaseJavaMajor(file, "jdk-17"); got != want {
+			t.Errorf("%s: %d, want %d", version, got, want)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "java")
+	if err := os.Symlink(file, link); err == nil && databaseJavaMajor(link, "") != databaseJavaMajor(file, "") {
+		t.Fatal("lost Java version through a symlink")
 	}
 }

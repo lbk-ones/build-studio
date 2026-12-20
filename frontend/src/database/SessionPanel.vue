@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import {
   AlignLeft, BadgeCheck, BookOpen, CheckCheck, CircleAlert, Copy, Database, FileCode2, FilePlus2, Filter,
-  FolderOpen, GitBranch, History, ListTree, LoaderCircle, LockKeyhole, PanelLeftClose, PanelLeftOpen, Play, Plus, Save,
+  FolderOpen, GitBranch, History, ListTree, LoaderCircle, LockKeyhole, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Play, Plus, Save,
   RefreshCcw, RotateCcw, Rows3, Search, Settings2, Square, Star, Table2, Undo2, Unplug, X, Zap,
 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
@@ -11,6 +12,7 @@ import type { DBObject } from './api'
 import { analytical, qualified } from './dialect'
 import { sessionScope, useWorkspace, type Session, type Tab } from './workspace'
 import type { RunMode, Statement } from './sqlScript'
+import { templatesFor, type SQLTemplate } from './sqlTemplates'
 import ObjectBrowser from './ObjectBrowser.vue'
 import ObjectDetails from './ObjectDetails.vue'
 import SqlEditor from './SqlEditor.vue'
@@ -23,11 +25,12 @@ const databaseActive = computed(() => props.active && !props.session.expired && 
 provide('databaseActive', databaseActive)
 const emit = defineEmits<{ reconnect: [], disconnect: [] }>()
 const {
-  tabs, tab, current, editor, result, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
+  engine, tabs, tab, current, editor, result, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
   issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse,
   metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata,
 } = useWorkspace(props.session)
 const profile = computed(() => props.session.profile)
+const templates = computed(() => templatesFor(engine.value))
 const sqlEditor = ref<InstanceType<typeof SqlEditor>>()
 const browser = ref<InstanceType<typeof ObjectBrowser>>()
 const strip = ref<HTMLElement>()
@@ -62,6 +65,15 @@ function createQuery(sql = '', title = '', origin = '') {
   fullscreen.value = false
   newTab('query', sql, undefined, title, origin)
   focus()
+}
+async function useTemplate(item: SQLTemplate) {
+  if (gridBusy.value || !databaseActive.value) return
+  // Preserve any previous query, its caret and results.
+  if (tab.value.sql.trim() || tab.value.results.length || !first.value) createQuery('', item.detail)
+  fullscreen.value = false
+  const target = tab.value
+  await nextTick()
+  if (databaseActive.value && target === tab.value) sqlEditor.value?.insertTemplate(item.text)
 }
 function changeSQL(value: string) {
   if (!value.trim()) editor.value.origin = ''
@@ -203,7 +215,7 @@ watch(databaseActive, active => {
       <button class="db-btn" @click="tab.origin = scope">使用当前范围</button>
     </div>
     <div class="session-body" :style="{ gridTemplateColumns: searchSide ? 'min(' + sidebar + 'px, 38%) 4px minmax(0, 1fr)' : 'minmax(0, 1fr)' }">
-      <ObjectBrowser ref="browser" v-show="searchSide" :session="session" :revision="objectsRevision" :request="metadata" :disabled="busy"
+      <ObjectBrowser ref="browser" :key="engine" v-show="searchSide" :session="session" :revision="objectsRevision" :request="metadata" :disabled="busy"
         @refresh="resetMetadata" @update="items => objects = items" @open="openObject" @query="createQuery" @insert="insert" @error="issue = $event" />
       <ResizeHandle v-if="searchSide" v-model="sidebar" :min="210" :max="490" :reset="245" />
       <section class="workbench">
@@ -213,7 +225,7 @@ watch(databaseActive, active => {
           </button>
           <div ref="strip" class="tab-strip" role="tablist" aria-label="工作区标签" @wheel="scrollTabs">
             <div v-for="item in tabs" :key="item.id" role="tab" class="work-tab" :tabindex="item === tab ? 0 : -1"
-              :title="item.table ? qualified(profile.engine, item.table) : item.title" :aria-selected="item === tab"
+              :title="item.table ? qualified(engine, item.table) : item.title" :aria-selected="item === tab"
               @click="select(item)" @keydown.enter.self="select(item)" @auxclick.middle="askClose(item)">
               <FileCode2 v-if="item.kind === 'query'" :size="14" />
               <ListTree v-else-if="item.kind === 'object'" :size="14" /><Table2 v-else :size="14" />
@@ -243,6 +255,19 @@ watch(databaseActive, active => {
           <span class="db-divider" />
           <button class="db-btn" :disabled="busy || !tab.sql.trim()" title="查看执行计划" aria-label="执行计划" @click="sqlEditor?.run('explain')"><Zap :size="14" /><span class="label">计划</span></button>
           <button class="db-btn" title="格式化 SQL (Ctrl + Shift + F)" aria-label="格式化" @click="sqlEditor?.format()"><AlignLeft :size="15" /><span class="label">格式化</span></button>
+          <el-dropdown v-if="databaseActive" trigger="click" placement="bottom-start" :max-height="336" :disabled="gridBusy">
+            <button class="db-btn" :disabled="gridBusy" title="SQL 模板，插入后用 Tab 依次填写" aria-label="SQL 模板">
+              <PanelsTopLeft :size="14" /><span class="label">模板</span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="(item, index) in templates" :key="item.label" :divided="index > 0 && item.label === 'sel'"
+                  @click="useTemplate(item)">
+                  <span class="template-label">{{ item.detail }}</span><code class="template-key">{{ item.label }}</code>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <button class="db-btn" title="查找与替换 (Ctrl + F)" aria-label="查找与替换" @click="sqlEditor?.find()"><Search :size="14" /></button>
           <button class="db-btn" title="复制查询到新标签" aria-label="复制查询" :disabled="gridBusy" @click="createQuery(tab.sql)"><Copy :size="14" /></button>
           <button class="db-btn" title="打开本地 SQL 文件 (Ctrl + O)" aria-label="打开 SQL 文件" :disabled="choosingScript || gridBusy" @click="scriptFile(false)"><FolderOpen :size="14" /></button>
@@ -263,7 +288,7 @@ watch(databaseActive, active => {
           <button type="button" class="db-btn" title="查询设置" aria-label="查询设置" @click="settings = true"><Settings2 :size="14" /></button>
         </form>
         <div class="query-area" :style="{ gridTemplateRows: mainRows }">
-          <SqlEditor v-show="query" ref="sqlEditor" :engine="profile.engine" :doc="editor" :connection="session.connection"
+          <SqlEditor v-show="query" ref="sqlEditor" :key="engine" :engine="engine" :doc="editor" :connection="session.connection"
             :tables="objects" :describe="describe" :lookup="browser?.lookup"
             @change="changeSQL" @run="run" @save="favorite" @error="issue = $event"
             @position="(line,column,selection) => position = { line, column, selection }" />
@@ -273,7 +298,7 @@ watch(databaseActive, active => {
             @collapse="collapse = !collapse; fullscreen = false" @close="closeResult(tab, $event)" @flip="flip" @refresh="refresh"
             @sort="draftClause('order', $event)" @filter="draftClause('filter', $event)"
             @sql="createQuery" @running="setGridBusy" @transaction="transactionChanged" />
-          <ObjectDetails v-else :engine="profile.engine" :version="session.connection.version" :tab="tab" :busy="busy"
+          <ObjectDetails v-else :key="'object-' + engine" :engine="engine" :version="session.connection.version" :tab="tab" :busy="busy"
             :read-only="readOnly" @inspect="(detail, force) => inspect(tab, detail, force)"
             @browse="openObject(tab.table!, 'data')" @query="createQuery" @reference="table => openObject(table, 'columns')" @error="issue = $event" />
         </div>
@@ -281,6 +306,9 @@ watch(databaseActive, active => {
     </div>
     <footer class="db-status">
       <Database :size="13" /><b class="truncate" :title="profile.driverId">{{ session.connection.product || profile.engine }} {{ session.connection.version }}</b>
+      <span v-if="session.connection.compatibility" :title="engine === 'opengauss-b' ? '标识符使用反引号，双引号表示字符串' : '数据库兼容模式'">
+        {{ session.connection.compatibility }} 兼容模式
+      </span>
       <span v-if="scope" class="truncate" :title="'默认数据库和模式 ' + scope">{{ scope }}</span>
       <span class="truncate" :title="agent">经 {{ agent }}</span>
       <span class="spacer" />

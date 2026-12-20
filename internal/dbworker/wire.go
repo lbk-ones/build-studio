@@ -181,6 +181,7 @@ func readReply(src io.Reader, id uint32, out *p.DBResponse) error {
 	out.Version = r.text()
 	out.Catalog = r.text()
 	out.Schema = r.text()
+	out.Compatibility = r.text()
 	out.Cursor = r.text()
 	out.More = r.flag()
 	out.Truncated = r.flag()

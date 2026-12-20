@@ -56,16 +56,27 @@ public final class AgentJdbc {
     private void handle(Wire data, Operation op) {
         try {
             Reply reply;
+            boolean disconnected = false;
             try {
                 op.check();
                 if (data.kind == 1) reply = db.open(data);
                 else reply = db.execute(op, new Request(data));
             } catch (Exception | LinkageError ex) {
                 reply = Reply.failure(ex, db.password);
+                if (db.conn != null && DbSession.optional(db.conn::isClosed,false)) {
+                    disconnected = true;
+                    if ("postgresql".equals(db.engine) && reply.error.contains("maxResultBuffer"))
+                        reply.error = "PostgreSQL 结果超过驱动缓存上限，连接已关闭。请重连后开启事务分批读取，或缩小查询范围。"
+                            + reply.error;
+                }
             }
-            reply.inTransaction = db.transaction;
+            reply.inTransaction = !disconnected && db.transaction;
+            reply.compatibility = db.compatibility;
             active = null;
             data.send(output, reply);
+            // A fatal driver error or failed session reset can close the socket.
+            // Flush the SQL state and detail before releasing the Agent slot.
+            if (disconnected) System.exit(0);
         } catch (Throwable fatal) {
             Runtime.getRuntime().halt(1);
         }

@@ -48,6 +48,28 @@
 - 只读模式会限制界面操作、检查 SQL，并在驱动支持时请求只读连接。存储函数、数据库插件和服务器端 SQL 都可能具备额外能力。生产库请同时使用仅具备必要权限的专用账号。请勿在 SQL 中写入密码或把敏感值复制到未受保护的文件、剪贴板。
 - Agent 不将数据库操作放入构建任务队列和重试日志。数据库服务端、驱动和操作系统可能有各自的审计与诊断配置。
 
+### 连接和方言速查
+
+工作台提供 22 种引擎、47 个驱动选项。选择实际部署的产品，编辑器、对象查找、参数类型和 DDL 都会使用该产品的规则。下表中的端口可根据部署修改。
+
+| 产品 | 连接信息 | 使用要点 |
+| --- | --- | --- |
+| PostgreSQL | pgJDBC，5432。表单预填 `postgres` | 每个连接对应一个数据库。模式选择器控制浏览范围，`SHOW search_path` 查看手写 SQL 的搜索路径。支持 JSONB、UUID、数组、BYTEA、时区类型和 `RETURNING`。表定义按系统目录重建，视图使用服务端的查询定义 |
+| Apache Hive | HiveServer2 二进制端口 10000，默认库 `default` | 输入账号密码，可开启 TLS。浏览分区和复杂类型时用 `DESCRIBE FORMATTED`、`SHOW PARTITIONS` 和 `SHOW CREATE TABLE`。Hive 目录按数据库展示。当前未接入 HTTP、Kerberos 或 ZooKeeper 服务发现 |
+| InterSystems IRIS | SuperServer 端口 1972，默认命名空间 `USER` | 连接后选择 SQL 模式，例如 `SQLUser`。可用 `SELECT $NAMESPACE` 核对命名空间。表定义按元数据重建，视图读取原生定义。下载或使用驱动前请确认 [InterSystems 驱动条款](https://www.intersystems.com/IERTU/) |
+| Apache Doris | FE MySQL 协议 9030，或 Apache Arrow Flight SQL JDBC 对接 FE Flight 端口 | 两种连接都可写原生 Doris SQL。Flight 还须能访问 BE 公告地址，部署前核对 [Flight SQL 的适用范围](https://doris.apache.org/docs/4.x/connection-integration/arrow-flight-sql/)。异步物化视图可从对象树查看，查询同步物化视图定义时需指定基表 |
+| StarRocks | 原生 `jdbc:starrocks`，9030，支持 `catalog.database` | 通过 `SHOW MATERIALIZED VIEWS` 和 `SHOW CREATE MATERIALIZED VIEW` 核对刷新策略及分布属性 |
+| openGauss | 原生 `org.opengauss.Driver`，5432 | 使用 `SHOW sql_compatibility` 确认兼容模式。表结构用 `pg_get_tabledef` 提取，保留列存、压缩和分区定义 |
+| TiDB | MySQL Connector/J，4000 | 原生 DDL 保留 `/*T!…*/` 里的聚簇索引、自增分配等属性。`AUTO_RANDOM` 列由服务端生成。只读连接可执行 `ADMIN CHECK TABLE`、`ADMIN CHECK INDEX`、`ADMIN CHECKSUM TABLE` 和 [ADMIN SHOW DDL JOBS](https://docs.pingcap.com/tidb/stable/sql-statement-admin-show-ddl/) |
+
+查看副本时，可在 Doris 和 StarRocks 的查询模板选择「副本状态」或「副本分布」，分别执行 `ADMIN SHOW REPLICA STATUS FROM 表名` 和 `ADMIN SHOW REPLICA DISTRIBUTION FROM 表名`。这些查询仍需对应的数据库权限。参见 [Doris 副本分布](https://doris.apache.org/docs/4.x/sql-manual/sql-statements/table-and-view/data-and-status-management/SHOW-REPLICA-DISTRIBUTION/)和 [StarRocks 副本状态](https://docs.starrocks.io/docs/sql-reference/sql-statements/cluster-management/tablet_replica/ADMIN_SHOW_REPLICA_STATUS/)。
+
+新建连接时，面板按 Agent 实际使用的 JDK 推荐驱动。Hive JDBC 4.2.1 要求 JDK 21+，JDK 17 至 20 的节点优先选择 Hive JDBC 4.1.0。已保存或手动选择的驱动会保留。遇到版本不匹配时可切换到推荐版本，也可先下载、保存，待节点升级后再连接。未检测到版本时请核对 Agent 的 `database.java` 和驱动要求。
+
+同一个 openGauss 服务器可以有多种兼容模式的数据库。连接后核对状态栏中的模式。A 和 PG 模式用双引号引用标识符，冲突更新模板引用 `EXCLUDED.v`。B 模式用反引号引用标识符，冲突更新模板使用 `VALUES(v)`。本次实测的 B 模式把双引号内容解释成字符串，`DATETIME` 和 `TIMESTAMP` 的时区语义也不同。切换数据库后应重新连接，执行已有脚本前按新库的模式核对引号、时间值和函数。
+
+更多产品、版本及数据库 TLS 参数见[连接差异](internal/dbdrivers/README.md#连接差异)。[验证记录](agent-database-verification.md)分别列出驱动级检查和真实服务端的执行结果。
+
 ## 不依赖外部数据库的试用
 
 在专用测试 Agent 开启 `database.fileAccess`，取消强制只读。新建 H2 连接，文件名填 `:memory:`，用户名填 `sa`。下载首选驱动后「保存并连接」，在查询页粘贴下面的脚本并按 Ctrl + Shift + Enter。测试连接和正式连接各有独立的内存库。
@@ -84,15 +106,17 @@ SELECT id, customer, amount, memo FROM orders ORDER BY id;
 
 | 操作 | 向导的适用范围 |
 | --- | --- |
-| 新增字段 | 除 GBase 8s、神舟通用和 Vastbase 以外的 16 个引擎。Doris、StarRocks 仅向支持的键模型追加值列，变更可能异步完成 |
-| 普通或唯一索引 | 上述引擎中的 13 个关系数据库，支持按顺序选择多列。Doris、StarRocks 和 ClickHouse 的专用索引需手写 SQL |
-| 重命名字段 | MySQL 8.0+、MariaDB 10.5.3+、SQLite 3.25+、H2、Oracle、Db2、openGauss 和达梦。请先检查依赖的视图、存储过程和应用代码 |
+| 新增字段 | 除 GBase 8s、神舟通用和 Vastbase 以外的 19 个引擎。Hive 生成 `ADD COLUMNS`。Doris、StarRocks 仅向支持的键模型追加值列，变更可能异步完成 |
+| 普通或唯一索引 | 上述引擎中的 15 个关系数据库，支持按顺序选择多列。分析型引擎的专用索引需手写 SQL |
+| 重命名字段 | MySQL 8.0+、MariaDB 10.5.3+、SQLite 3.25+、PostgreSQL、H2、Oracle、Db2、openGauss 和达梦。请先检查依赖的视图、存储过程和应用代码 |
 
 向导按方言生成语句。不同版本、兼容模式和数据库权限可能影响执行结果，已验证的服务端版本见[实测矩阵](agent-database-verification.md)。
 
 **编辑器**
 
 输入表名、限定名或别名加点号可以请求补全，也可按 Ctrl + Space 调出建议。编辑器按数据库方言高亮和格式化。执行计划依赖数据库权限和驱动支持。执行脚本时按顺序发送单条语句，失败后停止，已有的提交不会自动撤销。一次执行最多保留最近 32 个结果。手动运行历史保存在当前工作区内存中，最多 100 项，并限制 SQL 总长度。需要长期保存时请使用收藏或另存为文件。
+
+点击「模板」或在补全列表选择片段，用 Tab 依次填写参数。模板只插入 SQL。执行前检查库名、模式、分区、副本数和过滤条件。编辑器识别 PostgreSQL 美元引号、MySQL 的 `DELIMITER`、SQL Server 独占一行的 `GO`、Db2 的 `--#SET TERMINATOR`，以及 Oracle、达梦和 Gauss 过程体结尾独占一行的 `/`。事务使用工具栏管理。只读检查会拒绝可执行的条件注释、写入语句和部分有副作用的函数。
 
 | 快捷键 | 作用 |
 | --- | --- |
@@ -119,7 +143,7 @@ SELECT id, customer, amount, memo FROM orders ORDER BY id;
 
 **事务和停止**
 
-默认自动提交。用「开始事务」关闭自动提交，所有标签共享该事务。提交、回滚和开始新事务会关闭已有游标。部分数据库的 DDL 会隐式提交，状态栏仅表示 JDBC 的自动提交设置。Doris、StarRocks、ClickHouse 不提供通用事务控制，且排序键可能重复，因此禁用网格单行更新与删除。
+默认自动提交。用「开始事务」关闭自动提交，所有标签共享该事务。提交、回滚和开始新事务会关闭已有游标。部分数据库的 DDL 会隐式提交，状态栏仅表示 JDBC 的自动提交设置。Doris、StarRocks、ClickHouse 和 Hive 不提供通用事务控制。工作台对这四个引擎禁用网格单行更新与删除，批量导入直接写入。
 
 执行期间可点击停止。长时间无响应的驱动会被关闭。切页不会代替提交或回滚。网络中断、超时或进程异常终止后，先核对服务器端实际结果，再决定是否重新连接或重试。程序不会将 SQL 加入断线重放队列。
 
@@ -136,7 +160,8 @@ CSV 使用 UTF-8，导出包含 BOM，可选逗号、分号或制表符。`\N` �
 
 - 查询设置默认每页 200 行、超时 60 秒，单页上限 1,000 行。遇到较宽的行，字节预算可能使实际行数更少。完整值显示上限为每单元格 64 KiB。需要检查更大的字段时，使用数据库的分段读取函数查询。页面截断时禁止直接回写或完整导出。
 - 网格仅渲染可视范围内的行和列。前向游标按需取数，上页从本地缓存读取。缓存到达预算后会释放较早的结果页，翻回已释放的数据需手动重跑。查询列表缓存按会话约 32 MiB 估算，不代表进程总内存。
-- 个别驱动可能忽略取数提示。openGauss 等 PostgreSQL 系驱动在自动提交下可能提前加载结果。大表建议先按主键范围限定查询，或在事务中读取并及时结束。JVM 的堆、直接缓冲、元空间和本地库分别占用内存。按主机容量调整最大会话数。
+- PostgreSQL 全量导出会自动使用临时只读事务逐批取数。如已开启事务，导出读取该事务可见的数据，结束后由用户自行提交或回滚。普通查询在自动提交下仍可能一次加载完整结果，pgJDBC 超过 32 MiB 缓冲上限可能断开。可先按主键范围查询，或在事务中浏览大表并及时结束事务。
+- openGauss 等驱动也可能忽略取数提示。JVM 的堆、直接缓冲、元空间和本地库分别占用内存。按主机容量调整最大会话数。
 - **驱动不可用**　确认当前选择的 Agent 在线并开启了数据库能力，检查 Agent 的 DNS、代理、Maven 出站网络和本地缓存。仅桌面联网无法完成下载。
 - **MySQL 首次认证失败**　遇到 `Public Key Retrieval is not allowed` 时，使用可信的数据库 TLS 和与证书匹配的主机名。不同驱动的 TLS 能力见[连接差异](internal/dbdrivers/README.md#连接差异)。
 - **Doris Flight SQL 无法取数**　核对 FE 和 BE 的 Flight 服务端口、公告地址和 Agent 出站权限。也可选择 FE 的 MySQL 协议驱动。StarRocks 连接可填写 `catalog.database`。openGauss 使用 `org.opengauss.Driver` 的 `-og` 构建。

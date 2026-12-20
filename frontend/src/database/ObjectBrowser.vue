@@ -6,7 +6,7 @@ import {
 } from 'lucide-vue-next'
 import { copyText, errorText } from '../studio'
 import type { DBObject, Request, Response } from './api'
-import { dialect, objectKey, qualified, tableSQL } from './dialect'
+import { dialect, objectKey, qualified, sqlEngine, tableSQL, viewKind } from './dialect'
 import type { Detail, Session } from './workspace'
 import ScopePicker from './ScopePicker.vue'
 import TableDesigner from './TableDesigner.vue'
@@ -25,7 +25,7 @@ const emit = defineEmits<{
   refresh: []
   error: [message: string]
 }>()
-const engine = props.session.profile.engine
+const engine = sqlEngine(props.session.profile.engine, props.session.connection.compatibility)
 const { namespace } = dialect(engine)
 const hasCatalog = namespace !== 'schema'
 const hasSchema = namespace !== 'catalog'
@@ -50,7 +50,6 @@ let searchTimer: ReturnType<typeof setTimeout>
 let copyTimer: ReturnType<typeof setTimeout>
 const titles = { data: '表数据', columns: '表结构', ddl: 'DDL' } as const
 const title = computed(() => [catalog.value, schema.value].filter(Boolean).join(' / ') || '默认命名空间')
-const isView = (table: DBObject) => /VIEW/i.test(table.type)
 const sqlName = computed(() => selected.value ? qualified(engine, selected.value) : '')
 const defaultName = computed(() => {
   const { catalog, schema } = props.session.connection
@@ -205,9 +204,9 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
         :tabindex="selected === item || (!selected && i === 0) ? 0 : -1" :aria-selected="selected === item"
         @click="selected = item" @dblclick="activate(item, 'data')" @keydown.enter.self="activate(item, 'data')"
         @keydown.up.self.prevent="selectRelative($event, i)" @keydown.down.self.prevent="selectRelative($event, i)">
-        <View v-if="isView(item)" :size="14" class="view-icon" />
+        <View v-if="viewKind(item)" :size="14" class="view-icon" />
         <Table2 v-else :size="14" class="table-icon" />
-        <span class="truncate">{{ item.name }}<small v-if="!schema && item.schema"> · {{ item.schema }}</small></span>
+        <span class="truncate">{{ item.name }}<small v-if="!schema && item.schema"> · {{ item.schema }}</small><small v-if="viewKind(item)"> · {{ viewKind(item) }}</small></span>
         <button class="db-btn quick" :disabled="disabled" title="查看结构" :aria-label="item.name + ' 表结构'" @click.stop="activate(item, 'columns')"><ListTree :size="13" /></button>
         <button class="db-btn quick" :disabled="disabled" title="浏览数据" :aria-label="item.name + ' 数据'" @click.stop="activate(item, 'data')"><ChevronRight :size="14" /></button>
       </div>
@@ -227,7 +226,7 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
         <button class="db-btn" title="生成 SELECT" aria-label="生成查询" @click="emit('query', tableSQL(engine, selected))"><FileCode2 :size="13" /></button>
         <button class="db-btn" title="生成 COUNT" aria-label="统计行数" @click="emit('query', 'SELECT COUNT(*) FROM ' + sqlName)"><SquareSigma :size="13" /></button>
       </div>
-      <small class="truncate" :title="selected.comment">{{ selected.comment || selected.type }}</small>
+      <small class="truncate" :title="selected.comment">{{ [viewKind(selected) || selected.type, selected.comment].filter(Boolean).join(' · ') }}</small>
       <div class="object-actions">
         <button v-for="(label, key) in titles" :key="key" class="db-btn" :disabled="disabled" @click="activate(selected, key)">{{ label }}</button>
       </div>

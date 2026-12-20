@@ -10,6 +10,7 @@ export type Settings = { profile: Profile; password: string; clearPassword: bool
 export type Driver = {
   id: string; engine: string; name: string; version: string; class: string; urlPrefix: string
   kind: string; port: number; installed: boolean; size: number; detail: string
+  requiredJava?: number; agentJava?: number
 }
 export type Cell = string | null
 export type Request = {
@@ -28,6 +29,7 @@ export type DBForeignKey = {
   columns: string[]; referencedColumns: string[]
 }
 export type Response = {
+  compatibility: string
   sessionId: string; cursor: string; message: string; ddl: string; catalog: string; schema: string
   product: string; version: string; more: boolean; truncated: boolean; inTransaction: boolean
   nativeDdl: boolean; affected: number; elapsedMs: number; columns: Column[]; rows: Cell[][]

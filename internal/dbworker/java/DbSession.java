@@ -10,15 +10,18 @@ import java.util.regex.*;
 final class DbSession {
     Connection conn;
     String engine, password, catalog, schema;
+    String compatibility = "";
     boolean transaction, readOnly, mysql, sqlite, flight;
     private final Map<String,Cursor> cursors = new HashMap<>();
+    private String exportCursor;
     private static final Set<String> MYSQL = Set.of("mysql","mariadb","doris","starrocks","tidb","oceanbase");
     // Their JDBC adapters may emulate MySQL metadata, but setting autocommit
     // to false does not guarantee that ROLLBACK undoes even a single INSERT.
-    private static final Set<String> NO_JDBC_TX = Set.of("doris","starrocks","clickhouse");
+    private static final Set<String> NO_JDBC_TX = Set.of("doris","starrocks","clickhouse","hive");
     private static final Set<String> POSTGRES = Set.of("opengauss","gaussdb","kingbase","vastbase","postgresql");
+    static boolean isMySQL(String engine) { return MYSQL.contains(engine); }
     static boolean isPg(String engine) { return POSTGRES.contains(engine); }
-    boolean usesCatalog() { return mysql || sqlite || engine.equals("clickhouse"); }
+    boolean usesCatalog() { return mysql || sqlite || engine.equals("clickhouse") || engine.equals("hive"); }
 
     @FunctionalInterface interface Lookup<T> { T get() throws SQLException; }
     static <T> T optional(Lookup<T> lookup, T fallback) {
@@ -39,7 +42,7 @@ final class DbSession {
         password = data.text();
         String trustedCertificate = data.text();
         readOnly = data.count(1) != 0;
-        mysql = MYSQL.contains(engine);
+        mysql = isMySQL(engine);
         sqlite = engine.equals("sqlite");
         flight = engine.equals("doris") && className.startsWith("org.apache.arrow.");
         Properties props = new Properties();
@@ -48,6 +51,27 @@ final class DbSession {
         if (!user.isEmpty()) props.setProperty("user",user);
         if (!password.isEmpty()) props.setProperty("password",password);
         if (!trustedCertificate.isEmpty()) configureTrust(trustedCertificate,props);
+        boolean irisTLS = engine.equals("iris") && url.endsWith("/:::true");
+        if (irisTLS) Iris.configureTLS();
+        if (engine.equals("postgresql")) {
+            // pgJDBC's default readOnlyMode only covers explicit transactions.
+            if (readOnly) props.setProperty("readOnlyMode","always");
+            props.putIfAbsent("maxResultBuffer","32M");
+            props.putIfAbsent("adaptiveFetch","true");
+            props.putIfAbsent("adaptiveFetchMaximum","128");
+            props.putIfAbsent("defaultRowFetchSize","128");
+        }
+        if (engine.equals("opengauss")) {
+            // The -og driver's extended Statement parser splits semicolons
+            // inside Dolphin backticks. Send the editor's already-delimited
+            // statement intact and retain native binding for prepared SQL.
+            props.putIfAbsent("preferQueryMode","extendedForPrepared");
+        }
+        if (engine.equals("hive")) {
+            Hive.checkRuntime(className);
+            if (url.endsWith(";ssl=true")) HiveTLS.configure();
+            props.putIfAbsent("hiveconf:hive.resultset.use.unique.column.names","false");
+        }
         if (className.equals("com.mysql.cj.jdbc.Driver") && engine.equals("mysql"))
             props.putIfAbsent("useCursorFetch","true");
         if (!flight && (engine.equals("doris") || engine.equals("starrocks")))
@@ -56,14 +80,26 @@ final class DbSession {
         // Instantiate exactly the class the Agent resolved, even when multiple
         // classpath services implement the same JDBC URL scheme.
         Driver driver = Class.forName(className).asSubclass(Driver.class).getDeclaredConstructor().newInstance();
+        if (irisTLS) Iris.requireSecureDriver(driver);
         conn = driver.connect(url,props);
         if (conn == null) throw new SQLException("所选 JDBC 驱动不支持此连接地址");
+        // A, B and PG databases can coexist on one Gauss server. Never
+        // change the database's sql_mode just to generate identifiers.
+        if (engine.equals("opengauss") || engine.equals("gaussdb")) {
+            compatibility = optional(() -> {
+                try (Statement s = conn.createStatement(); ResultSet rs = s.executeQuery("SHOW sql_compatibility")) {
+                    return rs.next() ? rs.getString(1).strip().toUpperCase(Locale.ROOT) : "";
+                }
+            },"");
+        }
         if (flight && !database.isEmpty()) {
             try (Statement stmt = conn.createStatement()) { stmt.execute("USE " + quote(database)); }
         }
         if (readOnly) {
             if (sqlite) {
                 try (Statement stmt = conn.createStatement()) { stmt.execute("PRAGMA query_only=ON"); }
+            } else if (engine.equals("postgresql")) {
+                conn.setReadOnly(true);
             } else {
                 optional(() -> { conn.setReadOnly(true); return true; },false);
             }
@@ -86,6 +122,14 @@ final class DbSession {
                 }
             },"");
             if (!build.isBlank()) out.version = build.replaceFirst("(?i)^doris version doris-", "");
+        } else if (engine.equals("tidb")) {
+            out.product = "TiDB";
+            String build = optional(() -> {
+                try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery("SELECT VERSION()")) {
+                    return rs.next() ? rs.getString(1) : null;
+                }
+            },out.version);
+            out.version = build.replaceFirst("(?i)^.*?-TiDB-v?", "");
         } else if (engine.equals("opengauss")) {
             out.product = "openGauss";
             String build = optional(() -> {
@@ -127,8 +171,15 @@ final class DbSession {
 
     private void refreshContext() {
         if (sqlite) return;
+        if (engine.equals("hive")) {
+            // HiveServer2 returns a Hive database in JDBC's schema slot.
+            catalog = optional(conn::getSchema,catalog);
+            return;
+        }
         catalog = optional(conn::getCatalog,catalog);
-        if (!usesCatalog()) schema = optional(conn::getSchema,schema);
+        if (!usesCatalog()) schema = optional(conn::getSchema,engine.equals("postgresql") ? "" : schema);
+        // IRIS returns SQLUSER as the active schema, but SQLUser in getSchemas().
+        if (engine.equals("iris") && schema.equalsIgnoreCase("SQLUser")) schema = "SQLUser";
         if (mysql || engine.equals("clickhouse")) {
             String sql = mysql ? "SELECT DATABASE()" : "SELECT currentDatabase()";
             catalog = optional(() -> {
@@ -150,7 +201,9 @@ final class DbSession {
     String quote(String identifier) throws SQLException {
         if (identifier == null || identifier.isEmpty() || identifier.indexOf(0) >= 0 || identifier.length() > 1024)
             throw new SQLException("对象名称无效");
-        String mark = usesCatalog() ? Character.toString((char)96) : "\"";
+        if (engine.equals("hive") && identifier.contains("${"))
+            throw new SQLException("Hive 对象名称不能含变量替换表达式");
+        String mark = usesCatalog() || compatibility.equals("B") ? Character.toString((char)96) : "\"";
         if (engine.equals("sqlserver")) return "[" + identifier.replace("]","]]") + "]";
         return mark + identifier.replace(mark, mark+mark) + mark;
     }
@@ -172,19 +225,27 @@ final class DbSession {
     Reply execute(Operation op, Request req) throws Exception {
         op.timeout = req.timeout;
         op.check();
+        // A cancelled controller may have missed the initial cursor ID.
+        // Never let unrelated work enter the export's private transaction.
+        if (exportCursor != null && !(exportCursor.equals(req.cursor)
+                && (req.action.equals("fetch") || req.action.equals("release")))) finishExport();
         Reply out = switch (req.action) {
             case "begin","commit","rollback" -> changeTransaction(req.action);
             case "fetch","release" -> fetch(op,req);
-            case "query","batch","explain" -> {
+            case "query","batch","explain","export" -> {
                 boolean explain = req.action.equals("explain");
                 boolean batch = req.action.equals("batch");
-                SqlText.Parsed parsed = SqlText.single(req.sql,engine,mysql,readOnly,explain,batch);
+                boolean export = req.action.equals("export");
+                SqlText.Parsed parsed = SqlText.single(req.sql,engine,compatibility,readOnly || export,explain,batch);
                 String sql = parsed.sql();
+                if (export && !parsed.verb().equals("SELECT"))
+                    throw new SQLException("全量导出仅支持单条 SELECT 查询");
                 if (batch) yield batch(op,req,sql);
                 if (flight && req.params.length > 0)
                     throw new SQLException("Doris Flight SQL 不支持通用 JDBC 参数绑定，请使用面板导入或 FE 驱动");
                 if (cursors.size() >= 8) throw new SQLException("最多保留 8 个结果集，请关闭其他结果后再执行");
-                if (explain) yield explain(op,req,sql);
+                if (explain) yield explain(op,req,parsed);
+                if (export && !transaction && engine.equals("postgresql")) yield streamExport(op,req,sql);
                 Reply result = query(op,req,sql);
                 // Do not issue a second SELECT after DML. It would invalidate
                 // ROW_COUNT() and similar session-specific diagnostics.
@@ -218,14 +279,51 @@ final class DbSession {
             return page;
         } finally {
             if (!cursors.containsKey(req.cursor)) current.close();
+            if (req.cursor.equals(exportCursor) && !cursors.containsKey(req.cursor)) finishExport();
+        }
+    }
+
+    // pgJDBC fetches the full response in auto-commit. Open a short-lived
+    // read-only transaction for a full export, without changing an existing
+    // user transaction or releasing other (already buffered) editor results.
+    private Reply streamExport(Operation op, Request req, String sql) throws Exception {
+        conn.setAutoCommit(false);
+        try {
+            try (Statement control = conn.createStatement()) {
+                op.watch(control);
+                control.execute("SET TRANSACTION READ ONLY");
+            }
+            Reply page = query(op,req,sql);
+            exportCursor = page.cursor;
+            return page;
+        } finally {
+            if (exportCursor == null) finishExport();
+        }
+    }
+
+    private void finishExport() throws SQLException {
+        if (exportCursor != null) {
+            Cursor cursor = cursors.remove(exportCursor);
+            if (cursor != null) cursor.close();
+            exportCursor = null;
+        }
+        try {
+            conn.rollback();
+            conn.setAutoCommit(true);
+        } catch (SQLException failed) {
+            // Resuming automatic commits after a failed rollback is unsafe.
+            try { conn.close(); } catch (SQLException close) { failed.addSuppressed(close); }
+            throw failed;
         }
     }
 
     private Reply query(Operation op, Request req, String sql) throws Exception {
-        return query(op,req,sql,req.params.length != 0);
-    }
-
-    private Reply query(Operation op, Request req, String sql, boolean bind) throws Exception {
+        // Keep extended protocol fetches for ordinary openGauss transaction
+        // reads. Do not treat a native JSON ? operator as a bind marker.
+        boolean cursorRead = transaction && engine.equals("opengauss") && !sql.contains("?")
+            && !(sql.indexOf(96)>=0 && sql.contains(";"))
+            && (sql.regionMatches(true,0,"SELECT",0,6) || sql.regionMatches(true,0,"WITH",0,4));
+        boolean bind = req.params.length != 0 || cursorRead;
         Statement stmt = bind ? conn.prepareStatement(sql) : conn.createStatement();
         boolean held = false;
         try {
@@ -249,7 +347,7 @@ final class DbSession {
                 page.cursor = UUID.randomUUID().toString();
                 cursors.put(page.cursor,cursor);
                 held = true;
-                if (isPg(engine) && !transaction)
+                if (isPg(engine) && !transaction && !req.action.equals("export"))
                     page.message = "自动提交时驱动可能缓存全部结果，大查询可按主键范围分批，或开启事务查询并在读取后及时结束事务";
             }
             return page;
@@ -265,14 +363,15 @@ final class DbSession {
         for (String[] row : req.batch) {
             if (row.length != req.batch[0].length) throw new SQLException("批处理每行参数数量必须相同");
         }
-        if (flight) {
-            String insert = FlightInsert.build(sql,req);
+        if (flight || engine.equals("hive")) {
+            String insert = FlightInsert.build(sql,req,!flight);
             try (Statement stmt = conn.createStatement()) {
                 op.watch(stmt);
                 stmt.execute(insert);
                 Reply out = new Reply();
-                out.affected = Math.max(0,stmt.getUpdateCount());
-                if (out.affected == 0) out.message = "Doris Flight SQL 未提供影响行数，请刷新数据核对";
+                out.affected = Math.max(0,optional(stmt::getUpdateCount,-1));
+                if (out.affected == 0) out.message = (flight ? "Doris Flight SQL" : "HiveServer2")
+                    + " 未提供影响行数，请刷新数据核对";
                 return out;
             }
         }
@@ -330,27 +429,12 @@ final class DbSession {
         return new Reply();
     }
 
-    private Reply explain(Operation op, Request req, String sql) throws Exception {
+    private Reply explain(Operation op, Request req, SqlText.Parsed parsed) throws Exception {
+        String sql = parsed.sql();
         switch (engine) {
             case "sqlite": return query(op,req,"EXPLAIN QUERY PLAN " + sql);
-            case "sqlserver": {
-                try (Statement s = conn.createStatement()) {
-                    op.watch(s);
-                    s.execute("SET SHOWPLAN_XML ON");
-                    try { return query(op,req,sql); }
-                    finally { s.execute("SET SHOWPLAN_XML OFF"); }
-                }
-            }
-            case "oracle": {
-                if (readOnly) throw new SQLException("Oracle 执行计划需要 PLAN_TABLE 写入权限");
-                String id = "AG" + Long.toUnsignedString(UUID.randomUUID().getMostSignificantBits(),16);
-                try (PreparedStatement s = conn.prepareStatement("EXPLAIN PLAN SET STATEMENT_ID = '" + id + "' FOR " + sql)) {
-                    op.watch(s);
-                    SqlText.bind(s,req.params,req.types,engine);
-                    s.execute();
-                }
-                return query(op,req,"SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE','" + id + "'))",false);
-            }
+            case "sqlserver": return EnterprisePlan.sqlServer(this,op,req,parsed);
+            case "oracle", "db2": return EnterprisePlan.explain(this,op,req,sql);
             default: return query(op,req,"EXPLAIN " + sql);
         }
     }
@@ -363,7 +447,7 @@ final class DbSession {
     void close() {
         releaseAll();
         if (conn != null) {
-            if (transaction) try { conn.rollback(); } catch (SQLException ignored) {}
+            if (transaction || exportCursor != null) try { conn.rollback(); } catch (SQLException ignored) {}
             try { conn.close(); } catch (SQLException ignored) {}
         }
         password = null;

@@ -153,17 +153,33 @@ func databaseJDK(version, file string) bool {
 	if !regularFile(filepath.Join(filepath.Dir(file), "javac"+filepath.Ext(file))) {
 		return false
 	}
+	major := databaseJavaMajor(file, version)
+	return major == 0 || major >= 17
+}
+
+// Reading the JDK release file avoids executing java just to render a driver
+// list. Unknown versions remain selectable and are checked by the worker.
+func databaseJavaMajor(file, version string) int {
+	if target, err := filepath.EvalSymlinks(file); err == nil {
+		file = target
+	}
 	// Prefer the actual JDK's version over a user-assigned toolchain label.
-	data, _ := os.ReadFile(filepath.Join(filepath.Dir(file), "..", "release"))
-	for line := range strings.SplitSeq(string(data), "\n") {
-		if value, ok := strings.CutPrefix(line, "JAVA_VERSION="); ok {
-			version = strings.Trim(strings.TrimSpace(value), "\"")
-			break
+	path := filepath.Join(filepath.Dir(file), "..", "release")
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() <= 128<<10 {
+		data, _ := os.ReadFile(path)
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if value, ok := strings.CutPrefix(line, "JAVA_VERSION="); ok {
+				version = strings.Trim(strings.TrimSpace(value), "\"")
+				break
+			}
 		}
 	}
 	var major int
-	_, err := fmt.Sscanf(strings.TrimPrefix(version, "jdk-"), "%d", &major)
-	return err != nil || major >= 17
+	version = strings.TrimPrefix(strings.TrimPrefix(version, "jdk-"), "1.")
+	if _, err := fmt.Sscanf(version, "%d", &major); err != nil || major < 1 {
+		return 0
+	}
+	return major
 }
 
 // Reserve exactly the JDK used by the JDBC process. Keep other toolchains

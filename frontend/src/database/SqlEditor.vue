@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
-import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, snippetCompletion, startCompletion, type CompletionContext } from '@codemirror/autocomplete'
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, snippet, snippetCompletion, startCompletion, type CompletionContext } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { keywordCompletionSource } from '@codemirror/lang-sql'
@@ -10,7 +10,9 @@ import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutt
 import { tags } from '@lezer/highlight'
 import type { Column, DBObject } from './api'
 import { dialect } from './dialect'
-import { codeOnly, metadataSource, parserFor } from './sqlCompletion'
+import { codeOnly, irisCompletion, metadataSource, parserFor } from './sqlCompletion'
+import { formatSQL } from './sqlFormat'
+import { templatesFor } from './sqlTemplates'
 import { selectSQL, type RunMode, type Statement } from './sqlScript'
 
 type Document = { sql: string }
@@ -36,12 +38,8 @@ const { language } = dialect(props.engine)
 const parser = parserFor(props.engine)
 const states = new WeakMap<Document, { state: EditorState, left: number, top: number }>()
 let view: EditorView | undefined
-const snippets = [
-  snippetCompletion('SELECT ${columns}\nFROM ${table}\nWHERE ${condition}', { label: 'sel', detail: '查询模板', type: 'text' }),
-  snippetCompletion('SELECT COUNT(*) FROM ${table}', { label: 'cnt', detail: '统计行数', type: 'text' }),
-  snippetCompletion('INSERT INTO ${table} (${columns})\nVALUES (${values})', { label: 'ins', detail: '插入模板', type: 'text' }),
-  snippetCompletion('UPDATE ${table}\nSET ${column} = ${value}\nWHERE ${condition}', { label: 'upd', detail: '更新模板', type: 'text' }),
-]
+const snippets = templatesFor(props.engine).map(({ label, text, detail }) =>
+  snippetCompletion(text, { label, detail, type: 'text' }))
 const theme = HighlightStyle.define([
   { tag: tags.keyword, color: '#5743c7', fontWeight: '650' },
   { tag: [tags.string, tags.regexp], color: '#107548' },
@@ -67,6 +65,8 @@ const metadata = metadataSource(props.engine, {
 
 function run(mode: RunMode = 'statement') {
   if (!view || props.readonly) return
+  if (mode !== 'script' && view.state.selection.ranges.length > 1)
+    return emit('error', '请在编辑器中单击以结束多处选择，再运行当前语句')
   const { from, to } = view.state.selection.main
   const statements = selectSQL(view.state.doc.toString(), language, from, to, mode)
   if (!statements.length) return emit('error', '请在编辑器内输入或选中 SQL')
@@ -88,8 +88,7 @@ async function format() {
   if (!input.trim()) return
   if (input.length > 256 * 1024) return emit('error', '待格式化脚本较大，请先选中部分语句')
   try {
-    const { format } = await import('sql-formatter')
-    const insert = format(input, { language, keywordCase: 'upper', tabWidth: 2 })
+    const insert = await formatSQL(props.engine, input)
     if (view !== target || state.doc !== target.state.doc) return
     const { from, to, empty } = state.selection.main
     target.dispatch({
@@ -104,6 +103,13 @@ async function format() {
 function insert(text: string) {
   if (!view || props.readonly) return
   view.dispatch(view.state.replaceSelection(text))
+  view.focus()
+}
+
+function insertTemplate(text: string) {
+  if (!view || props.readonly) return
+  const { from, to } = view.state.selection.main
+  snippet(text)(view, null, from, to)
   view.focus()
 }
 
@@ -131,10 +137,12 @@ function createState(doc: string) {
     }),
   ]
   if (!props.readonly) extensions.push(
-    history(), highlightActiveLine(), highlightActiveLineGutter(), highlightSelectionMatches(), indentOnInput(), closeBrackets(),
+    EditorState.allowMultipleSelections.of(true), history(), highlightActiveLine(), highlightActiveLineGutter(),
+    highlightSelectionMatches(), indentOnInput(), closeBrackets(),
     placeholder('编写 SQL，按 Ctrl + 空格 或 Alt + / 补全'),
     autocompletion({
-      override: [codeOnly(keywordCompletionSource(parser, true)), metadata, codeOnly(snippetSource)],
+      override: [codeOnly(keywordCompletionSource(parser, true)), metadata, codeOnly(snippetSource),
+        ...(language === 'iris' ? [codeOnly(irisCompletion)] : [])],
       maxRenderedOptions: 40, activateOnTypingDelay: 180, defaultKeymap: false,
     }),
     keymap.of([
@@ -170,7 +178,7 @@ watch(() => props.doc, (doc, old) => {
   })
 })
 onBeforeUnmount(() => { view?.destroy(); view = undefined })
-defineExpose({ run, insert, selected, format, find, focus: () => view?.focus() })
+defineExpose({ run, insert, insertTemplate, selected, format, find, focus: () => view?.focus() })
 </script>
 
 <template>

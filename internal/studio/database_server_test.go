@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -35,6 +37,9 @@ func databaseTestAgent(t *testing.T, cfg agentruntime.DatabaseConfig) (*Studio, 
 	t.Cleanup(func() { _ = listener.Close() })
 	agentCfg := agentruntime.Config{AgentID: p.ID(), Password: "database-test-only", Listen: listener.Addr().String(), TLSCertFile: cert.CertificatePath, TLSKeyFile: cert.KeyPath, Database: cfg}
 	root := t.TempDir()
+	if cache := os.Getenv("BUILD_STUDIO_DATABASE_TEST_CACHE"); cfg.Enabled && cache != "" {
+		seedDatabaseTestDrivers(t, cache, root)
+	}
 	agent, err := agentruntime.Open(root, "test", agentCfg)
 	if err != nil {
 		t.Fatal(err)
@@ -63,17 +68,64 @@ func databaseTestAgent(t *testing.T, cfg agentruntime.DatabaseConfig) (*Studio, 
 	return s, node.ID, root
 }
 
+// Repeated server suites can reuse pinned JARs without hitting the public
+// repositories for every temporary Agent. Do not copy credentials, local.json
+// or custom drivers. The Agent still checks each length and digest on open.
+func seedDatabaseTestDrivers(t *testing.T, cache, root string) {
+	t.Helper()
+	source, err := os.OpenRoot(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	target := filepath.Join(root, "database", "drivers")
+	if err := os.MkdirAll(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dest, err := os.OpenRoot(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dest.Close()
+	files, err := fs.ReadDir(source.FS(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar := regexp.MustCompile(`^[a-f0-9]{64}\.jar$`)
+	for _, f := range files {
+		if !jar.MatchString(f.Name()) || !f.Type().IsRegular() {
+			continue
+		}
+		if err := copyFileEntry(t.Context(), source, f.Name(), dest, f.Name()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSeedDatabaseTestDrivers(t *testing.T) {
+	cache, root := t.TempDir(), t.TempDir()
+	name := strings.Repeat("a", 64) + ".jar"
+	for _, entry := range []string{name, "local.json", "vendor.jar", "server.key"} {
+		if err := os.WriteFile(filepath.Join(cache, entry), []byte("test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedDatabaseTestDrivers(t, cache, root)
+	files, err := os.ReadDir(filepath.Join(root, "database", "drivers"))
+	if err != nil || len(files) != 1 || files[0].Name() != name {
+		t.Fatal("unexpected test cache contents", files, err)
+	}
+}
+
 type databaseServerSpec struct {
 	Engine, Host, Database, User, Password, Schema, Catalog, DriverID, Probe string
 	TrustedCertificate                                                       string
 	Port                                                                     int
-	SSL                                                                      bool
+	SSL, ReadOnly                                                            bool
 }
 
-// TestDatabaseServer runs only against an explicitly supplied disposable
-// instance. Probe restricts it to a supplied smoke query. Otherwise it creates
-// randomly named test tables, checks them through WSS and drops only those tables.
-func TestDatabaseServer(t *testing.T) {
+func databaseServerFixture(t *testing.T, engine string) databaseServerSpec {
+	t.Helper()
 	raw := os.Getenv("BUILD_STUDIO_DATABASE_TEST")
 	if raw == "" {
 		t.Skip("set BUILD_STUDIO_DATABASE_TEST to a JSON connection for a disposable test instance")
@@ -82,6 +134,17 @@ func TestDatabaseServer(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		t.Fatal(err)
 	}
+	if engine != "" && (cfg.Engine != engine || cfg.Probe != "" || cfg.ReadOnly) {
+		t.Skipf("requires a disposable, writable %s test database", engine)
+	}
+	return cfg
+}
+
+// TestDatabaseServer runs only against an explicitly supplied disposable
+// instance. Probe restricts it to a supplied smoke query. Otherwise it creates
+// randomly named test tables, checks them through WSS and drops only those tables.
+func TestDatabaseServer(t *testing.T) {
+	cfg := databaseServerFixture(t, "")
 	s, agentID, _ := databaseTestAgent(t, agentruntime.DatabaseConfig{Enabled: true, FileAccess: true})
 	testDatabaseServer(t, s, agentID, cfg)
 }
@@ -110,6 +173,7 @@ func connectTestDatabase(t *testing.T, s *Studio, agentID string, cfg databaseSe
 	}
 	settings := DatabaseSettings{Profile: DatabaseProfile{Name: "Test " + cfg.Engine, AgentID: agentID, Engine: cfg.Engine, DriverID: driver.ID, Host: cfg.Host, Port: cfg.Port, Database: cfg.Database, User: cfg.User, SSL: cfg.SSL}, Password: cfg.Password}
 	settings.Profile.TrustedCertificate = cfg.TrustedCertificate
+	settings.Profile.ReadOnly = cfg.ReadOnly
 	profile, err := s.DatabaseSave(ctx, settings)
 	if err != nil {
 		t.Fatal(err)
@@ -164,6 +228,9 @@ func testDatabaseServer(t *testing.T, s *Studio, agentID string, cfg databaseSer
 	case "clickhouse":
 		analytical = true
 		create = "CREATE TABLE " + name + " (id Int32, label Nullable(String)) ENGINE=MergeTree ORDER BY id"
+	case "hive":
+		analytical = true
+		create = "CREATE TABLE " + name + " (id INT, label STRING) STORED AS ORC"
 	}
 	query(create)
 	defer func() {
@@ -194,7 +261,7 @@ func testDatabaseServer(t *testing.T, s *Studio, agentID string, cfg databaseSer
 		t.Fatalf("missing DDL for %s: %s", name, ddl.DDL)
 	}
 	t.Logf("metadata %d columns, %d indexes, primary=%v, native DDL=%v (%d bytes)", len(described.Columns), len(described.Indexes), described.Columns[0].PrimaryKey, ddl.NativeDDL, len(ddl.DDL))
-	if slices.Contains([]string{"sqlite", "h2", "opengauss", "doris", "starrocks", "clickhouse", "mysql", "mariadb", "tidb"}, cfg.Engine) && !ddl.NativeDDL {
+	if slices.Contains([]string{"sqlite", "h2", "opengauss", "doris", "starrocks", "clickhouse", "mysql", "mariadb", "tidb", "hive"}, cfg.Engine) && !ddl.NativeDDL {
 		t.Error("expected native DDL")
 	}
 	if !analytical {

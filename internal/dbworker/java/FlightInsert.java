@@ -4,7 +4,8 @@ import java.sql.*;
 import java.time.*;
 import java.util.*;
 
-// Doris Flight SQL reports no JDBC bind slots. For the panel's fixed INSERT
+// Doris Flight SQL reports no JDBC bind slots and HiveServer2 does not
+// implement JDBC executeBatch. For the panel's fixed INSERT
 // template only, parse the entire grammar and render one multi-row statement.
 // Text and binary values become hex digits, never SQL text. This adapter is
 // selected before execution and never retries a potentially successful write.
@@ -15,7 +16,8 @@ final class FlightInsert {
 
     private FlightInsert(String template) { input = template; }
 
-    static String build(String template, Request req) throws SQLException {
+    static String build(String template, Request req, boolean hive) throws SQLException {
+        if (hive && template.contains("${")) throw invalid();
         FlightInsert parser = new FlightInsert(template);
         parser.keyword("INSERT");
         parser.keyword("INTO");
@@ -48,7 +50,7 @@ final class FlightInsert {
             for (int col=0;col<count;col++) {
                 if (col != 0) sql.append(',');
                 String type = req.types.length == 0 ? "" : req.types[col];
-                try { sql.append(expression(type,req.batch[row][col])); }
+                try { sql.append(expression(type,req.batch[row][col],hive)); }
                 catch (IllegalArgumentException | DateTimeException bad) {
                     throw new SQLException("第 " + (row+1) + " 行第 " + (col+1) + " 列的参数类型不匹配","22018");
                 }
@@ -58,8 +60,10 @@ final class FlightInsert {
         return sql.toString();
     }
 
-    private static String expression(String type, String value) {
+    private static String expression(String type, String value, boolean hive) {
         if (value == null) return "NULL";
+        if (hive && (type.startsWith("MAP<") || type.startsWith("ARRAY<") || type.startsWith("STRUCT<")
+                || type.startsWith("UNIONTYPE<"))) throw new IllegalArgumentException();
         switch (type) {
             case "INT","INTEGER","BIGINT","LARGEINT","TINYINT","SMALLINT":
                 if (value.length() > 128) throw new IllegalArgumentException();
@@ -68,6 +72,11 @@ final class FlightInsert {
                 if (value.length() > 128) throw new IllegalArgumentException();
                 BigDecimal decimal = new BigDecimal(value);
                 if (decimal.scale() < -512 || decimal.scale() > 512) throw new IllegalArgumentException();
+                if (hive && (type.equals("DECIMAL") || type.equals("NUMERIC"))) {
+                    if (decimal.scale()>38 || decimal.precision()-decimal.scale()>38)
+                        throw new IllegalArgumentException();
+                    return decimal.toPlainString()+"BD";
+                }
                 return decimal.toPlainString();
             }
             case "BOOLEAN","BOOL","BIT":
@@ -79,16 +88,26 @@ final class FlightInsert {
             case "BINARY","VARBINARY","BLOB":
                 if (!value.startsWith("0x") && !value.startsWith("0X")) throw new IllegalArgumentException();
                 return hex(HexFormat.of().parseHex(value.substring(2)));
-            case "DATE","DATEV2": LocalDate.parse(value); break;
-            case "DATETIME","DATETIMEV2","TIMESTAMP": LocalDateTime.parse(value.replace(' ','T')); break;
+            case "DATE","DATEV2": {
+                LocalDate date = LocalDate.parse(value);
+                if (hive) return "DATE '" + date + "'";
+                break;
+            }
+            case "DATETIME","DATETIMEV2","TIMESTAMP": {
+                LocalDateTime ts = LocalDateTime.parse(value.replace(' ','T'));
+                if (hive) return "TIMESTAMP '" + java.time.format.DateTimeFormatter.ISO_LOCAL_DATE_TIME
+                    .format(ts).replace('T',' ') + "'";
+                break;
+            }
         }
-        return hex(value.getBytes(StandardCharsets.UTF_8));
+        String encoded = hex(value.getBytes(StandardCharsets.UTF_8));
+        return hive ? "CAST(" + encoded + " AS STRING)" : encoded;
     }
 
     private static String hex(byte[] data) { return "UNHEX('" + HexFormat.of().formatHex(data) + "')"; }
 
     private static SQLException invalid() {
-        return new SQLException("Doris Flight SQL 批处理仅支持面板生成的带引号表名和列名的 INSERT INTO … VALUES (?, …) 模板");
+        return new SQLException("Doris Flight SQL 和 Hive 批处理仅支持面板生成的带引号表名和列名的 INSERT INTO … VALUES (?, …) 模板");
     }
 
     private void space() {

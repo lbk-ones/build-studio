@@ -76,6 +76,94 @@ func TestURLSpecialCases(t *testing.T) {
 	}
 }
 
+func TestPostgreSQLURL(t *testing.T) {
+	d := Driver{Engine: "postgresql", URLPrefix: "jdbc:postgresql://"}
+	for _, tc := range []struct {
+		host, db, expected string
+		ssl                bool
+	}{
+		{"db.example", "", "jdbc:postgresql://db.example:5432/?sslmode=disable", false},
+		{"db.example", "sales", "jdbc:postgresql://db.example:5432/sales?sslmode=verify-full", true},
+		{"::1", "测试", "jdbc:postgresql://[::1]:5432/测试?sslmode=verify-full", true},
+	} {
+		got, err := JDBCURL(d, tc.host, 5432, tc.db, tc.ssl)
+		if err != nil || got != tc.expected {
+			t.Errorf("got %q, %v; want %q", got, err, tc.expected)
+		}
+	}
+	for _, name := range []string{"test?sslmode=disable", "test%3Fsslmode=disable", "db&sslrootcert=other"} {
+		if _, err := JDBCURL(d, "localhost", 5432, name, true); err == nil {
+			t.Errorf("accepted pgJDBC option in database name %q", name)
+		}
+	}
+	d.URLPrefix = "jdbc:opengauss://"
+	if _, err := JDBCURL(d, "localhost", 5432, "app", true); err == nil {
+		t.Fatal("accepted openGauss protocol with pgJDBC")
+	}
+}
+
+func TestDorisProtocols(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, plain, secure string
+		port                  int
+	}{
+		{"jdbc:mysql://", ":9030/sales?sslMode=DISABLED&", ":9030/sales?sslMode=VERIFY_IDENTITY&", 9030},
+		{"jdbc:arrow-flight-sql://", ":8070?useEncryption=false&", ":8070?useEncryption=true&", 8070},
+	} {
+		d := Driver{Engine: "doris", URLPrefix: tc.prefix}
+		for _, ssl := range []bool{false, true} {
+			want := tc.plain
+			if ssl {
+				want = tc.secure
+			}
+			if tc.port == 9030 {
+				want += "allowLoadLocalInfile=false&allowUrlInLocalInfile=false"
+			} else {
+				want += "disableCertificateVerification=false"
+			}
+			got, err := JDBCURL(d, "fe.example", tc.port, "sales", ssl)
+			if err != nil || got != tc.prefix+"fe.example"+want {
+				t.Errorf("unexpected Doris URL for %s, TLS %t: %s %v", tc.prefix, ssl, got, err)
+			}
+		}
+	}
+}
+
+func TestHiveAndIRIS(t *testing.T) {
+	for _, tc := range []struct {
+		engine, class, database, plain, secure string
+		port                                   int
+	}{
+		{"hive", "org.apache.hive.jdbc.HiveDriver", "sales_q1", "jdbc:hive2://db:10000/default;ssl=false", "jdbc:hive2://db:10000/sales_q1;ssl=true", 10000},
+		{"iris", "com.intersystems.jdbc.IRISDriver", "%SYS", "jdbc:IRIS://db:1972/USER", "jdbc:IRIS://db:1972/%SYS/:::true", 1972},
+	} {
+		for _, d := range builtin {
+			if d.Engine != tc.engine {
+				continue
+			}
+			if d.Kind != "native" || d.Class != tc.class || d.Port != tc.port || len(d.files) != 1 {
+				t.Fatalf("invalid native JDBC profile: %+v", d.Driver)
+			}
+			if d.Engine == "hive" && !strings.HasSuffix(d.files[0].path(), "-standalone.jar") {
+				t.Fatalf("Hive requires a standalone JAR: %s", d.files[0].path())
+			}
+			plain, err := JDBCURL(d.Driver, "db", d.Port, "", false)
+			if err != nil || plain != tc.plain {
+				t.Fatalf("%s default connection: %q, %v", d.ID, plain, err)
+			}
+			secure, err := JDBCURL(d.Driver, "db", d.Port, tc.database, true)
+			if err != nil || secure != tc.secure {
+				t.Fatalf("%s TLS connection: %q, %v", d.ID, secure, err)
+			}
+			for _, name := range []string{"db;ssl=false", "db;initFile=test", "db/:::false", "USER/debug.log", "%SYS%2f", "%2f", "db?auth=none"} {
+				if _, err := JDBCURL(d.Driver, "db", d.Port, name, true); err == nil {
+					t.Errorf("%s accepted JDBC options in %q", d.ID, name)
+				}
+			}
+		}
+	}
+}
+
 func TestLocalFileURL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "数据 1")
 	for _, engine := range []string{"sqlite", "h2"} {

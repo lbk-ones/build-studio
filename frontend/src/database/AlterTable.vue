@@ -78,7 +78,7 @@ function send() {
   <Modal v-if="databaseActive" title="结构变更" width="min(720px, calc(100vw - 36px))" @close="emit('close')">
     <section class="alter" @keydown.ctrl.enter.prevent.stop @keydown.meta.enter.prevent.stop>
       <div class="context"><Table2 :size="15" /><strong :title="table">{{ table }}</strong>
-        <span>{{ columns.length }} 列</span><b>{{ engine }}</b>
+        <span>{{ columns.length }} 列</span><b>{{ engine === 'opengauss-b' ? 'B 兼容模式' : engine }}</b>
       </div>
       <div class="switch" role="group" aria-label="变更类型">
         <button v-for="item in options" :key="item.id" type="button" :disabled="!!item.issue" :title="item.issue"
@@ -98,11 +98,11 @@ function send() {
           <label v-if="dims.scaleMax" class="size">小数位<input v-model="field.scale" aria-label="小数位" inputmode="numeric" maxlength="3" /></label>
         </div>
         <div class="row">
-          <label class="option">默认值<select v-model="field.mode" aria-label="默认值">
+          <label class="option">默认值<select v-model="field.mode" :disabled="modes.length === 1" aria-label="默认值">
             <option v-for="mode in modes" :key="mode" :value="mode">{{ labels[mode] }}</option>
           </select></label>
           <label v-if="field.mode === 'literal'">固定值<input v-model="field.value" aria-label="固定值" placeholder="无需 SQL 引号" /></label>
-          <label class="check"><input v-model="field.nullable" type="checkbox" @change="reconcile" />允许空值</label>
+          <label class="check"><input v-model="field.nullable" :disabled="engine === 'hive'" type="checkbox" @change="reconcile" />允许空值</label>
         </div>
       </template>
       <template v-else-if="change.kind === 'index'">

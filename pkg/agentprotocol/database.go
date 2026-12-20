@@ -39,6 +39,7 @@ type DBResponse struct {
 	DDL           string         `json:"ddl"`
 	Catalog       string         `json:"catalog"`
 	Schema        string         `json:"schema"`
+	Compatibility string         `json:"compatibility"`
 	Product       string         `json:"product"`
 	Version       string         `json:"version"`
 	SQLState      string         `json:"sqlState"`

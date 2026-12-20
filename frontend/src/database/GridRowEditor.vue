@@ -4,7 +4,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, CircleAlert, FileCode2, KeyRo
 import Modal from '../components/Modal.vue'
 import { errorText, useStudio } from '../studio'
 import { db, DatabaseError, type Column, type DBObject, type Profile, type Response } from './api'
-import { analytical, qualified } from './dialect'
+import { analytical, qualified, sqlEngine } from './dialect'
 import {
   editRequest, fieldChanged, fieldHint, fieldsFor, generated, locked, paramType, validateField,
   type EditMode, type GridField,
@@ -24,7 +24,7 @@ const emit = defineEmits<{ running: [active: boolean], transaction: [active: boo
 const databaseActive = inject('databaseActive', ref(true))
 watch(() => props.sessionId, () => emit('close'))
 const store = useStudio()
-const engine = props.profile.engine
+const engine = sqlEngine(props.profile.engine, props.result.compatibility)
 const initial = { engine, mode: props.mode, columns: props.columns, table: props.table, row: props.row, result: props.result }
 const sessionId = props.sessionId
 const fields = ref(fieldsFor(initial))
@@ -52,7 +52,8 @@ const visible = computed(() => matching.value.slice(current.value * pageSize, (c
 const editable = (field: GridField) => !locked(engine, props.mode, field.column)
 const fieldType = (field: GridField) => paramType(field.column, engine)
 const previous = (field: GridField) => field.original === null ? 'NULL' : field.original === '' ? "''" : field.original
-const oracle = ['opengauss', 'oracle', 'dm'].includes(engine)
+const oracle = ['oracle', 'dm'].includes(engine) ||
+  (['opengauss', 'gaussdb'].includes(engine) && (!props.result.compatibility || props.result.compatibility === 'A'))
 const sql = computed(() => {
   if (!preview.value) return ''
   try { return editRequest(initial, fields.value).sql }
@@ -71,7 +72,7 @@ function input(field: GridField, event: Event) {
 function hint(field: GridField) {
   if (field.kind === 'null') return 'NULL'
   if (field.kind === 'default') return field.column.default || (generated(engine, field.column) ? '数据库生成' : '使用默认值')
-  return fieldHint(fieldType(field))
+  return fieldHint(fieldType(field), engine)
 }
 function errorFor(field: GridField) {
   if (!editable(field) || (updating && !fieldChanged(field))) return ''

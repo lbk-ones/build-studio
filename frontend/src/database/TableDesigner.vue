@@ -23,12 +23,17 @@ let serial = 1
 const types = computed(() => fieldTypes(engine.value))
 const olap = computed(() => isOlap(engine.value))
 const clickhouse = computed(() => engine.value === 'clickhouse')
+const hive = computed(() => engine.value === 'hive')
 const keyLabel = computed(() => clickhouse.value || (olap.value && design.model === 'duplicate') ? '排序键' :
   engine.value === 'doris' ? '唯一键' : '主键')
 const namespace = computed(() => [props.catalog, props.schema].filter(Boolean).join(' / ') || '默认命名空间')
 const note = computed(() => templateNote(engine.value))
 const keys = computed(() => design.fields.filter(field => field.key))
 const months = computed(() => design.fields.filter(canPartitionByMonth))
+const partitions = computed(() => design.fields.filter(field => field.type !== 'BINARY'))
+watch(partitions, list => {
+  if (design.partition && !list.some(f => f.id === design.partition)) design.partition = 0
+})
 const rows = computed(() => design.fields.map(field => ({
   field, dims: dimensions(engine.value, field.type), modes: defaultModes(engine.value, field),
   supportsKey: keyAllowed(engine.value, field.type),
@@ -108,7 +113,7 @@ function openEditor() {
           <input v-model="design.name" aria-label="表名" placeholder="输入新表名称" autofocus
             autocomplete="off" spellcheck="false" @keydown.enter.prevent="focusName(design.fields[0].id)" />
         </label>
-        <div class="location" :title="namespace"><Database :size="14" /><strong>{{ engine }}</strong><span>{{ namespace }}</span></div>
+        <div class="location" :title="namespace"><Database :size="14" /><strong>{{ engine === 'opengauss-b' ? 'B 兼容模式' : engine }}</strong><span>{{ namespace }}</span></div>
       </div>
 
       <div class="fields-title">
@@ -154,7 +159,7 @@ function openEditor() {
                 <span v-else class="empty">—</span>
               </td>
               <td class="center">
-                <input v-model="field.nullable" type="checkbox" :disabled="field.key" :aria-label="`第 ${index+1} 列允许空值`" @change="reconcile(field)" />
+                <input v-model="field.nullable" type="checkbox" :disabled="field.key || hive" :aria-label="`第 ${index+1} 列允许空值`" @change="reconcile(field)" />
               </td>
               <td class="center">
                 <input v-model="field.key" type="checkbox" :disabled="!supportsKey" :aria-label="`第 ${index+1} 列${keyLabel}`"
@@ -202,6 +207,18 @@ function openEditor() {
           {{ design.model === 'duplicate' ? '明细模型保留重复行。' : '同键写入会更新已有行。' }}
           {{ design.replicas === '1' ? '单副本不提供冗余。' : '副本数不能超过可用节点数。' }}
         </p>
+      </template>
+      <template v-else-if="hive">
+        <div class="storage">
+          <label>存储格式<select v-model="design.storage" aria-label="Hive 存储格式">
+            <option>ORC</option><option>PARQUET</option><option>TEXTFILE</option>
+          </select></label>
+          <label>分区列<select v-model="design.partition" aria-label="Hive 分区列">
+            <option :value="0">不分区</option>
+            <option v-for="field in partitions" :key="field.id" :value="field.id">{{ field.name }}</option>
+          </select></label>
+        </div>
+        <p class="help"><Info :size="14" />{{ note }}{{ design.partition ? '分区列单独声明在 PARTITIONED BY 中。' : '' }}</p>
       </template>
       <template v-else-if="clickhouse">
         <div class="storage click-options">

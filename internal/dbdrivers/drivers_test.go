@@ -20,7 +20,7 @@ import (
 )
 
 func TestCatalog(t *testing.T) {
-	want := strings.Fields("mysql mariadb h2 sqlite oracle db2 sqlserver doris starrocks opengauss clickhouse dm kingbase gbase shenzhou vastbase oceanbase gaussdb tidb")
+	want := strings.Fields("mysql mariadb postgresql h2 sqlite oracle db2 sqlserver doris starrocks opengauss clickhouse hive iris dm kingbase gbase shenzhou vastbase oceanbase gaussdb tidb")
 	known := map[string]bool{}
 	engines := map[string]int{}
 	used := map[string]bool{}
@@ -30,6 +30,13 @@ func TestCatalog(t *testing.T) {
 			t.Fatalf("invalid catalog entry: %+v", r)
 		}
 		known[r.ID] = true
+		minimum := 17
+		if r.ID == "hive@4.2.1" {
+			minimum = 21
+		}
+		if r.RequiredJava != minimum || r.AgentJava != 0 {
+			t.Errorf("%s JVM requirements: %+v", r.ID, r.Driver)
+		}
 		engines[r.Engine]++
 		var size int64
 		for _, j := range r.files {
@@ -61,6 +68,31 @@ func TestCatalog(t *testing.T) {
 	msg, err := json.Marshal(Resolved{Driver: ds[0], Jars: []string{"CREDENTIAL_PATH"}})
 	if err != nil || !bytes.Contains(msg, []byte(`"urlPrefix":`)) || !bytes.Contains(msg, []byte(`"id":`)) || bytes.Contains(msg, []byte("CREDENTIAL_PATH")) {
 		t.Errorf("unexpected wire data: %q", msg)
+	}
+}
+
+func TestPostgreSQLCatalog(t *testing.T) {
+	want := []struct{ version, checker string }{
+		{"42.7.15", "3.55.1"},
+		{"42.5.7", "3.5.0"},
+	}
+	n := 0
+	for _, e := range builtin {
+		if e.Engine != "postgresql" {
+			continue
+		}
+		if n >= len(want) || e.ID != "postgresql@"+want[n].version || e.Port != 5432 ||
+			e.Kind != "native" || e.Class != "org.postgresql.Driver" || e.URLPrefix != "jdbc:postgresql://" {
+			t.Fatalf("unexpected pgJDBC option at %d: %+v", n, e.Driver)
+		}
+		if len(e.files) != 2 || e.files[0].coordinate != "org.postgresql:postgresql:"+want[n].version ||
+			e.files[1].coordinate != "org.checkerframework:checker-qual:"+want[n].checker {
+			t.Fatalf("%s has the wrong classpath: %+v", e.ID, e.files)
+		}
+		n++
+	}
+	if n != len(want) {
+		t.Fatalf("pgJDBC versions: got %d, want %d", n, len(want))
 	}
 }
 
@@ -309,7 +341,7 @@ func TestLocalManifest(t *testing.T) {
 	if err != nil || res.Kind != "custom" || res.URLPrefix != "jdbc:mysql://" || res.Jars[0] != jar || res.Port != 3306 {
 		t.Fatalf("local: %+v, %v", res, err)
 	}
-	fields := `"displayName":"兼容产品 · Connector/J","port":13306,`
+	fields := `"displayName":"兼容产品 · Connector/J","port":13306,"requiredJava":21,`
 	alias := strings.Replace(data, `"class":`, fields+`"class":`, 1)
 	alias = strings.Replace(alias, "custom.1", "alias.2", 1)
 	write(strings.TrimSuffix(data, "]") + "," + strings.TrimPrefix(alias, "["))
@@ -319,6 +351,7 @@ func TestLocalManifest(t *testing.T) {
 	}
 	configured, err := two.Resolve(t.Context(), "mysql@alias.2")
 	if err != nil || configured.Name != "兼容产品 · Connector/J" || configured.Port != 13306 ||
+		configured.RequiredJava != 21 || res.RequiredJava != 17 ||
 		configured.Engine != res.Engine || configured.URLPrefix != res.URLPrefix {
 		t.Fatalf("alias: %+v %v", configured, err)
 	}
@@ -326,6 +359,7 @@ func TestLocalManifest(t *testing.T) {
 		t.Fatalf("overrode builtin: %+v", original)
 	}
 	for _, bad := range []string{
+		`"requiredJava":8`, `"requiredJava":"21"`,
 		`"port":0`, `"port":65536`, `"port":"3306?option=1"`, `"displayName":"jdbc:mysql://host"`,
 		`"displayName":"bad\nname"`, `"urlPrefix":"jdbc:h2:mem:"`, `"properties":{"ssl":false}`,
 	} {

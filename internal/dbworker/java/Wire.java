@@ -67,6 +67,7 @@ final class Wire {
         write(out, result.version);
         write(out, result.catalog);
         write(out, result.schema);
+        write(out, result.compatibility);
         write(out, result.cursor);
         out.writeBoolean(result.more);
         out.writeBoolean(result.truncated);
@@ -177,7 +178,7 @@ final class Request {
 }
 
 final class Reply {
-    String error, sqlState, message, product, version, catalog, schema, cursor, ddl;
+    String error, sqlState, message, product, version, catalog, schema, compatibility, cursor, ddl;
     int errorCode;
     long affected;
     boolean more, truncated, nativeDDL, inTransaction;
