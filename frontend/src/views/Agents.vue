@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Events } from '@wailsio/runtime'
-import { ArrowLeft, Download, FileKey2, MonitorCheck, Plus, RefreshCw, RotateCw, Server, Terminal } from 'lucide-vue-next'
+import { ArrowLeft, Database, Download, FileKey2, MonitorCheck, Plus, RefreshCw, RotateCw, Server, Terminal } from 'lucide-vue-next'
 import AgentCards from '../components/AgentCards.vue'
 import AgentCertificateDialog from '../components/AgentCertificateDialog.vue'
 import AgentConfigHelp from '../components/AgentConfigHelp.vue'
@@ -359,6 +359,7 @@ function clearOperations() {
           <div class="row-actions agent-actions">
             <RouterLink class="button" :to="{ path: '/agent-monitor', query: { agent: selectedID } }"><MonitorCheck :size="15" />主机监控</RouterLink>
             <RouterLink class="button" :to="{ path: '/agent-shell', query: { agent: selectedID } }"><Terminal :size="15" />Agent Shell</RouterLink>
+            <RouterLink class="button" :to="{ path: '/agent-database', query: { agentId: selectedID } }"><Database :size="15" />数据库</RouterLink>
             <el-button :disabled="busy" @click="edit(selected)">编辑</el-button>
             <el-button :disabled="busy || selected.management !== 'ENABLED' || !selected.address" @click="perform(() => api.TestAgent(selectedID), '节点连接正常')">测试连接</el-button>
             <el-button title="通过 SSH 重启一键部署的 Linux Agent，重新加载 agent.json"

@@ -1,0 +1,381 @@
+import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { errorText } from '../studio'
+import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response } from './api'
+import { dialect, objectKey, sqlEngine, tableSQL } from './dialect'
+import { appendPage, dropCursor, makeResult, touch, trimResults, type Result } from './paging'
+import { splitSQL, type RunMode, type Statement } from './sqlScript'
+
+export interface Session {
+  profile: Profile
+  connection: Response
+  busy: string
+  expired: boolean
+  transaction: boolean
+  drafts: boolean
+  closing: boolean
+}
+export interface QueryLog {
+  sql: string
+  scope: string
+  inTransaction: boolean
+  time: number
+  duration: number
+  error: string
+  mode: string
+}
+export type Detail = 'columns' | 'indexes' | 'foreignKeys' | 'ddl'
+export type Tab = {
+  id: number
+  title: string
+  origin: string
+  kind: 'query' | 'table' | 'object'
+  sql: string
+  table?: DBObject
+  detail: Detail
+  description?: Response
+  ddl?: Response
+  results: Result[]
+  selected: number
+  filter: string
+  order: string
+  error: string
+}
+
+export function objectRequest(table: DBObject) {
+  return { table: table.name, catalog: table.catalog, schema: table.schema, objectType: table.type }
+}
+
+export function sessionScope(session: Session) {
+  const { catalog, schema } = session.connection
+  return [catalog, schema].filter(Boolean).join(' / ') || session.profile.database || ''
+}
+
+export function useWorkspace(session: Session) {
+  const engine = computed(() => sqlEngine(session.profile.engine, session.connection.compatibility))
+  const tabs = ref<Tab[]>([])
+  const current = ref(0)
+  const tab = computed(() => tabs.value.find(item => item.id === current.value)!)
+  const result = computed(() => tab.value.results[tab.value.selected])
+  const page = computed(() => result.value?.pages[result.value.page])
+  const history = ref<QueryLog[]>([])
+  const pageSize = ref(200)
+  const timeout = ref(60)
+  const gridBusy = ref(false)
+  const cancelled = ref(false)
+  const metadataBusy = ref(0)
+  const issue = ref('')
+  const objectsRevision = ref(0)
+  const columns = shallowRef(new Map<string, Column[]>())
+  const busy = computed(() => !!session.busy || session.closing || session.expired)
+  const readOnly = computed(() => session.profile.readOnly || session.connection.readOnly)
+  const allResults = () => tabs.value.flatMap(item => item.results)
+  let nextID = 0, nextQuery = 0
+  let disposed = false
+  let queue: Promise<unknown> = Promise.resolve()
+  let cancelling: Promise<void> | undefined
+
+  function newTab(kind: Tab['kind'], sql = '', table?: DBObject, title = '', origin = '') {
+    const id = ++nextID
+    tabs.value.push({
+      id, kind, table, title: title || table?.name || '查询 ' + ++nextQuery, sql, results: [], selected: 0,
+      filter: '', order: '', detail: 'columns', error: '', origin: origin || (sql ? sessionScope(session) : ''),
+    })
+    current.value = id
+    return tab.value
+  }
+  newTab('query')
+  const editor = shallowRef(tab.value)
+
+  watch(tab, item => {
+    if (item.kind === 'query') editor.value = item
+    else if (!tabs.value.includes(editor.value)) editor.value = tabs.value.find(t => t.kind === 'query') ?? item
+    if (result.value) touch(result.value)
+  }, { flush: 'sync' })
+  watch(() => tabs.value.some(t => t.kind === 'query' && t.sql.trim().length > 0),
+    value => { session.drafts = value }, { flush: 'sync' })
+
+  // Each connection owns a single JDBC session. Serialize metadata, cursor
+  // cleanup and foreground requests without blocking work on other connections.
+  function request(req: Request) {
+    const sessionId = session.connection.sessionId
+    const send = async () => {
+      if (disposed || session.expired || session.closing || sessionId !== session.connection.sessionId)
+        throw new Error('会话已关闭，请重新连接')
+      if (cancelled.value && req.action !== 'release') throw new Error('已停止执行')
+      try {
+        const response = await db.run(sessionId, req)
+        if (sessionId !== session.connection.sessionId || disposed || session.expired) throw new Error('会话已失效')
+        session.transaction = response.inTransaction
+        if (!response.compatibility && session.connection.compatibility)
+          return markRaw({ ...response, compatibility: session.connection.compatibility })
+        return markRaw(response)
+      } catch (error) {
+        if (error instanceof DatabaseError && sessionId === session.connection.sessionId) {
+          session.transaction = error.result.inTransaction
+        }
+        throw error
+      }
+    }
+    const pending = queue.then(send)
+    queue = pending.catch(() => {})
+    return pending
+  }
+
+  async function metadata(req: Request) {
+    if (busy.value) throw new Error('会话正在使用，请稍后刷新')
+    metadataBusy.value++
+    try { return await request(req) }
+    finally { metadataBusy.value-- }
+  }
+  async function task(label: string, fn: () => Promise<void>) {
+    if (busy.value) return
+    session.busy = label
+    cancelled.value = false
+    issue.value = ''
+    try { await fn() }
+    catch (error) { issue.value = errorText(error) }
+    finally {
+      // Cancel is scoped to the JDBC session, so do not start another query
+      // until its acknowledgement has arrived.
+      if (cancelling) await cancelling
+      cancelling = undefined
+      session.busy = ''
+      cancelled.value = false
+    }
+  }
+  async function stop() {
+    if (!session.busy || gridBusy.value || cancelled.value) return
+    cancelled.value = true
+    const id = session.connection.sessionId
+    cancelling = Promise.resolve().then(async () => { await db.cancel(id) })
+      .catch(error => { issue.value = errorText(error) })
+    await cancelling
+  }
+  function setGridBusy(running: boolean) {
+    gridBusy.value = running
+    session.busy = running ? '数据处理' : ''
+  }
+  function transactionChanged(value: boolean) {
+    session.transaction = value
+    for (const item of allResults()) dropCursor(item, '事务已切换，请重新查询后继续翻页')
+  }
+  function release(cursor: string) {
+    if (!cursor || session.expired) return
+    void request({ action: 'release', cursor }).catch(() => {})
+  }
+  function discard(items: Result[]) { items.forEach(item => release(item.cursor)) }
+  function enforceLimits() { trimResults(allResults()).forEach(release) }
+
+  function closeTab(item: Tab) {
+    const index = tabs.value.indexOf(item)
+    if (index < 0) return
+    discard(item.results)
+    if (tabs.value.length === 1) newTab('query')
+    if (tab.value === item) current.value = (tabs.value[index + 1] ?? tabs.value[index - 1]).id
+    tabs.value.splice(index, 1)
+    if (editor.value === item) editor.value = tabs.value.find(t => t.kind === 'query') ?? tab.value
+  }
+  function closeResult(item: Tab, index: number) {
+    discard(item.results.splice(index, 1))
+    if (item.selected > index) item.selected--
+    else item.selected = Math.max(0, Math.min(item.selected, item.results.length - 1))
+  }
+
+  function resetMetadata() {
+    columns.value = new Map()
+    for (const item of tabs.value) {
+      item.description = undefined
+      item.ddl = undefined
+    }
+    objectsRevision.value++
+  }
+  function syncContext(response: Response) {
+    const { catalog, schema } = response
+    const info = session.connection
+    if ((!catalog && !schema) || (catalog === info.catalog && schema === info.schema)) return false
+    session.connection = markRaw({ ...info, catalog, schema })
+    return true
+  }
+
+  function cache(table: DBObject, response: Response) {
+    const next = new Map(columns.value)
+    if (next.size >= 160) next.delete(next.keys().next().value!)
+    next.set(objectKey(table), response.columns)
+    columns.value = next
+  }
+  const probing = new Map<string, Promise<void>>()
+  async function describe(tables: DBObject[]) {
+    const revision = objectsRevision.value
+    for (const table of tables) {
+      const key = objectKey(table)
+      if (busy.value || revision !== objectsRevision.value) break
+      if (columns.value.has(key)) continue
+      if (!probing.has(key)) {
+        const job = metadata({ action: 'describe', ...objectRequest(table) })
+          .then(response => { if (revision === objectsRevision.value) cache(table, response) })
+          .catch(() => { /* Completion is optional, surface errors on explicit inspection. */ })
+          .finally(() => { probing.delete(key) })
+        probing.set(key, job)
+      }
+      await probing.get(key)
+    }
+    return columns.value
+  }
+
+  async function inspect(item: Tab, detail: Detail = item.detail, force = false) {
+    if (!item.table || busy.value) return
+    item.detail = detail
+    const ddl = detail === 'ddl'
+    if (!force && (ddl ? item.ddl : item.description)) { item.error = ''; return }
+    const table = item.table
+    await task(ddl ? '读取 DDL' : '读取表结构', async () => {
+      item.error = ''
+      try {
+        const response = await request({ action: ddl ? 'ddl' : 'describe', ...objectRequest(table) })
+        if (ddl) item.ddl = response
+        else { item.description = response; cache(table, response) }
+      } catch (error) { item.error = errorText(error) }
+    })
+  }
+
+  function log(sql: string, duration: number, error: string, mode: string, scope: string, inTransaction: boolean) {
+    history.value.unshift({ sql, time: Date.now(), duration, error, mode, scope, inTransaction })
+    let size = 0
+    const cut = history.value.findIndex((row, i) => (size += row.sql.length) > 1_000_000 || i >= 100)
+    if (cut >= 0) history.value.splice(Math.max(1, cut))
+  }
+
+  async function execute(item: Tab, statements: Statement[], mode: RunMode) {
+    if (busy.value || !statements.length) return
+    const total = statements.length
+    const action = mode === 'explain' ? 'explain' : 'query'
+    let changed = false
+    await task('执行 SQL', async () => {
+      // SELECT * may return no rows. Describe separately to retain constraints,
+      // key identity and generated-column flags for inserts into empty tables.
+      if (item.kind === 'table' && item.table && !item.description) {
+        try {
+          item.description = await request({ action: 'describe', ...objectRequest(item.table) })
+          cache(item.table, item.description)
+        } catch (error) {
+          issue.value = '读取表结构失败，暂时只能浏览数据。' + errorText(error)
+        }
+      }
+      discard(item.results)
+      item.results = []
+      item.selected = 0
+      for (let i = 0; i < total && !cancelled.value; i++) {
+        const { sql, verb, write } = statements[i]
+        const scope = sessionScope(session)
+        const inTransaction = session.transaction
+        session.busy = (action === 'explain' ? '执行计划' : '执行 SQL') + (total > 1 ? ` ${i + 1} / ${total}` : '')
+        const title = mode === 'explain' ? '执行计划' : total > 1 ? `${i + 1} · ${verb}` : '结果'
+        const started = performance.now()
+        const entry = makeResult(title, sql)
+        try {
+          // pgJDBC buffers auto-commit queries. Let the Agent bound generated
+          // table reads while retaining the original SQL for editing and export.
+          const operation = mode === 'statement' && item.kind === 'table' && item.table &&
+            engine.value === 'postgresql' && !inTransaction
+            ? { action: 'browse', ...objectRequest(item.table) } : { action }
+          const response = await request({ ...operation, sql, limit: pageSize.value, timeout: timeout.value })
+          appendPage(entry, response)
+          if (write && mode !== 'explain' && !/^(INSERT|DELETE|UPDATE|MERGE|UPSERT|REPLACE)$/.test(verb)) changed = true
+          if (syncContext(response)) changed = true
+        } catch (error) {
+          entry.error = errorText(error)
+          entry.duration = Math.round(performance.now() - started)
+        }
+        if (item.kind === 'query') log(sql, entry.duration, entry.error, mode, scope, inTransaction)
+        item.results.push(entry)
+        if (item.results.length > 32) discard(item.results.splice(0, 1))
+        item.selected = item.results.length - 1
+        enforceLimits()
+        if (entry.error) {
+          if (i + 1 < total) issue.value = `第 ${i + 1} 条语句失败，剩余 ${total - i - 1} 条未执行`
+          break
+        }
+      }
+      if (cancelled.value) issue.value = '已请求停止，请检查已完成的语句及事务状态'
+      if (total > 32 && !issue.value) issue.value = '仅保留最近 32 个结果集，可在历史中查看执行记录'
+    })
+    if (changed) resetMetadata()
+  }
+
+  async function browse(item: Tab) {
+    if (!item.table || busy.value) return
+    const sql = tableSQL(engine.value, item.table) +
+      (item.filter.trim() ? '\nWHERE ' + item.filter.trim() : '') +
+      (item.order.trim() ? '\nORDER BY ' + item.order.trim() : '')
+    const statements = splitSQL(sql, dialect(engine.value).language)
+    if (statements.length !== 1 || statements[0].write || statements[0].verb !== 'SELECT') {
+      issue.value = '筛选和排序仅支持单条 SELECT 表达式，复杂语句请在查询页运行'
+      return
+    }
+    item.sql = statements[0].sql
+    await execute(item, statements, 'statement')
+  }
+  async function openObject(table: DBObject, target: Detail | 'data') {
+    const kind = target === 'data' ? 'table' : 'object'
+    const existing = tabs.value.find(t => t.kind === kind && t.table && objectKey(t.table) === objectKey(table))
+    const item = existing ?? newTab(kind, '', table)
+    current.value = item.id
+    if (target !== 'data') await inspect(item, target)
+    else if (!item.results.length || !result.value?.pages.length) await browse(item)
+  }
+  async function flip(direction: 1 | -1) {
+    const selected = result.value
+    if (!selected || busy.value) return
+    const index = selected.page + direction
+    if (index < 0) return
+    if (selected.pages[index]) {
+      selected.page = index
+      touch(selected)
+      return
+    }
+    if (!selected.cursor) return
+    await task('读取下一页', async () => {
+      try {
+        const response = await request({ action: 'fetch', cursor: selected.cursor, limit: pageSize.value, timeout: timeout.value })
+        appendPage(selected, response)
+        enforceLimits()
+      } catch (error) {
+        release(selected.cursor)
+        dropCursor(selected, '读取失败，请重新执行以继续翻页')
+        throw error
+      }
+    })
+  }
+
+  async function transaction(action: 'begin' | 'commit' | 'rollback') {
+    let changed = false
+    await task({ begin: '开启事务', commit: '提交事务', rollback: '回滚事务' }[action], async () => {
+      const response = await request({ action })
+      transactionChanged(response.inTransaction)
+      changed = syncContext(response)
+      if (action !== 'begin') {
+        for (const t of tabs.value) if (t.kind === 'table') t.results.forEach(r => {
+          r.warning = '事务已结束，请刷新表数据'
+        })
+      }
+    })
+    if (changed) resetMetadata()
+  }
+
+  watch(() => session.expired, expired => {
+    if (expired) {
+      cancelled.value = true
+      for (const item of allResults()) dropCursor(item, '会话已过期，请重新连接后执行')
+    }
+  })
+  watch(() => session.connection.sessionId, () => {
+    cancelled.value = false
+    issue.value = ''
+    resetMetadata()
+  })
+  onScopeDispose(() => { disposed = true; cancelled.value = true })
+
+  return { engine, tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
+    issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse,
+    metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata }
+}

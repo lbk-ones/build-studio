@@ -36,6 +36,7 @@ func (r *Runtime) capabilities() p.Capabilities {
 		Plugins: []p.ToolRef{}, MaxConcurrency: r.config.MaxConcurrency,
 		AuthorizedDirectories: slices.Sorted(maps.Keys(r.config.Directories)), Toolchains: []p.ToolRef{}, ToolPresets: true}
 	result.Shell = &p.ShellPolicy{Enabled: r.config.Shell.Enabled, Native: r.config.Shell.nativeEnabled(), AllowlistEnabled: &r.config.Shell.AllowlistEnabled}
+	result.Database = r.config.Database.policy()
 	if r.config.Shell.Enabled && r.config.Shell.AllowlistEnabled {
 		result.Shell.Commands = slices.Sorted(maps.Keys(r.config.Shell.Allowlist))
 	}
@@ -121,16 +122,27 @@ func (r *Runtime) defaultTool(name string) (string, error) {
 }
 
 func (r *Runtime) defaultManagedTool(name string) (string, error) {
+	return r.matchManagedTool(name, nil)
+}
+
+func (r *Runtime) matchManagedTool(name string, accept func(version, file string) bool) (string, error) {
+	find := func(version string) string {
+		file, err := r.managedTool(p.ToolRef{Name: name, Version: version})
+		if err != nil || (accept != nil && !accept(version, file)) {
+			return ""
+		}
+		return file
+	}
 	// Prefer the catalog's current recommended version before scanning manually installed versions.
 	for _, version := range toolpreset.Versions(name, runtime.GOOS, runtime.GOARCH) {
-		if file, err := r.managedTool(p.ToolRef{Name: name, Version: version}); err == nil {
+		if file := find(version); file != "" {
 			return file, nil
 		}
 	}
 	versions, _ := os.ReadDir(filepath.Join(r.root, "toolchains", name))
 	for i := len(versions) - 1; i >= 0; i-- {
 		if versions[i].IsDir() {
-			if file, err := r.managedTool(p.ToolRef{Name: name, Version: versions[i].Name()}); err == nil {
+			if file := find(versions[i].Name()); file != "" {
 				return file, nil
 			}
 		}

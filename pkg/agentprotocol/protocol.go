@@ -210,15 +210,16 @@ type ToolRef struct {
 
 // Capabilities 描述 Agent 可用的执行器、工具和授权目录。
 type Capabilities struct {
-	Shell                 *ShellPolicy `json:"shell,omitempty"`
-	Platform              Platform     `json:"platform"`
-	Resources             Resources    `json:"resources"`
-	Toolchains            []ToolRef    `json:"toolchains"`
-	ToolPresets           bool         `json:"toolPresets,omitempty"`
-	Executors             []string     `json:"executors"`
-	Plugins               []ToolRef    `json:"plugins"`
-	AuthorizedDirectories []string     `json:"authorizedDirectories"`
-	MaxConcurrency        int          `json:"maxConcurrency"`
+	Database              *DatabasePolicy `json:"database,omitempty"`
+	Shell                 *ShellPolicy    `json:"shell,omitempty"`
+	Platform              Platform        `json:"platform"`
+	Resources             Resources       `json:"resources"`
+	Toolchains            []ToolRef       `json:"toolchains"`
+	ToolPresets           bool            `json:"toolPresets,omitempty"`
+	Executors             []string        `json:"executors"`
+	Plugins               []ToolRef       `json:"plugins"`
+	AuthorizedDirectories []string        `json:"authorizedDirectories"`
+	MaxConcurrency        int             `json:"maxConcurrency"`
 }
 
 // ShellPolicy 只公开命令别名，程序路径和参数由节点保管。

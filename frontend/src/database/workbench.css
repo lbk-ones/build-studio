@@ -1,0 +1,99 @@
+.database-studio {
+  height: 100%; min-height: 450px; display: flex; flex-direction: column; min-width: 0;
+  font-size: 12px; color: var(--text); background: var(--canvas);
+}
+.database-studio > .session-shell { flex: 1; }
+.database-studio .db-btn {
+  display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px;
+  height: 26px; min-width: 24px; padding: 0 6px; border: 1px solid transparent; background: transparent;
+  border-radius: 5px; color: #4a536d; font-size: 12px; white-space: nowrap; font-weight: 500;
+}
+.database-studio .db-btn:hover:not(:disabled), .database-studio .db-btn.picked { background: #ebe9fb; color: var(--accent-dark); }
+.database-studio .db-btn:disabled { cursor: default; opacity: .47; }
+.database-studio .db-search {
+  min-width: 0; display: flex; align-items: center; background: #fff; gap: 6px; height: 28px;
+  padding: 0 7px; border: 1px solid #daddeb; color: #7b849f; border-radius: 6px;
+}
+.database-studio .db-search:focus-within { border-color: #8173dc; box-shadow: 0 0 0 2px #6f5fdb12; }
+.database-studio .db-search input { color: var(--text); flex: 1; padding: 0; min-width: 0; border: none; outline: none; background: transparent; }
+.database-studio .db-search input::placeholder { color: #8a93aa; }
+.database-studio .db-search .db-btn { height: 20px; min-width: 20px; padding-inline: 2px; }
+.database-studio .db-spin { animation: db-spin .95s linear infinite; }
+@keyframes db-spin { to { transform: rotate(360deg); } }
+.database-studio .db-header, .database-studio .db-home, .database-studio .session-strip, .database-studio .session-chip {
+  display: flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap;
+}
+.database-studio .db-header { height: 46px; padding: 0 12px; background: #fff; border-bottom: 1px solid var(--line); }
+.database-studio .db-home {
+  border: 0; border-radius: 6px; padding: 0 11px; height: 30px; color: #49516b;
+  font-size: 13px; font-weight: 660; background: transparent;
+}
+.database-studio .db-home.selected, .database-studio .db-home:hover { background: #eeecfd; color: var(--accent-dark); }
+.database-studio .db-home span { font-size: 11px; min-width: 18px; padding: 1px 5px; border-radius: 20px; background: #e7e9f4; }
+.database-studio .session-strip { flex: 1; min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.database-studio .session-chip { height: 30px; border: 1px solid var(--line); color: #525b76; cursor: pointer; border-radius: 6px; padding: 0 4px 0 9px; }
+.database-studio .session-chip > span { max-width: 170px; }
+.database-studio .session-chip .db-btn { min-width: 18px; height: 18px; padding: 0; }
+.database-studio .session-chip:hover { background: #f7f8fc; }
+.database-studio .session-chip[aria-selected=true] { background: #f1efff; color: var(--accent-dark); border-color: #c6bef4; font-weight: 610; }
+.database-studio .session-dot { width: 8px; height: 8px; border-radius: 50%; }
+.database-studio .transaction { color: #af6918; }
+.database-studio .expired { color: var(--ep-color-danger); }
+.database-studio .db-btn.new-profile, .database-studio .db-btn.create-first { background: var(--accent); color: white; height: 30px; padding-inline: 11px; font-weight: 610; }
+.database-studio .db-btn.new-profile:hover:not(:disabled), .database-studio .db-btn.create-first:hover:not(:disabled) { color: white; background: var(--accent-dark); }
+.database-studio .database-error { padding: 8px 14px; display: flex; align-items: center; background: #ffeff2; color: #a8223b; gap: 6px; }
+.database-studio .database-error span { flex: 1; max-height: 105px; overflow-y: auto; overflow-wrap: anywhere; }
+.database-home { flex: 1; min-height: 0; overflow-y: auto; container-type: inline-size; }
+.database-home .home-inner { margin: 0 auto; max-width: 1280px; padding: 28px clamp(20px, 3cqw, 42px); }
+.database-home .home-title, .database-home .profile-tools, .database-home .profile-actions, .database-home .profile-group h2,
+.database-home .profile-agent span, .database-home .home-note, .database-home .route-visual { display: flex; align-items: center; gap: 9px; }
+.database-home .home-title { justify-content: space-between; margin-bottom: 22px; }
+.database-home .home-title h1 { font-size: 25px; letter-spacing: -.03em; line-height: 1.35; }
+.database-home .home-title p { margin-top: 6px; color: var(--muted); font-size: 13px; }
+.database-home .profile-tools .db-search { flex: 1; max-width: 450px; padding-inline: 11px; height: 35px; font-size: 13px; }
+.database-home .profile-tools .ep-select { width: min(210px, 30%); }
+.database-home .profile-tools span:last-child { margin-left: auto; color: var(--muted); }
+.database-home .profile-group { margin: 24px 0 18px; }
+.database-home .profile-group h2 { font-size: 13px; color: #48516c; margin-bottom: 10px; }
+.database-home .profile-group h2 small { font-size: 11px; font-weight: 500; }
+.database-home .profile-list { overflow: hidden; background: white; border: 1px solid var(--line); box-shadow: var(--shadow); border-radius: 11px; }
+.database-home .profile {
+  display: grid; align-items: center; gap: 14px; padding: 15px 17px; cursor: default;
+  grid-template-columns: 40px minmax(0, 1.25fr) minmax(0, 1fr) auto;
+}
+.database-home .profile + .profile { border-top: 1px solid var(--line); }
+.database-home .profile:hover { background: #fcfcff; }
+.database-home .profile-mark {
+  display: grid; place-items: center; width: 39px; height: 39px; border-radius: 10px;
+  background: color-mix(in srgb, currentColor 10%, white);
+}
+.database-home .profile-name, .database-home .profile-agent { min-width: 0; display: grid; gap: 6px; white-space: nowrap; }
+.database-home .profile-name { padding: 0; text-align: left; border: 0; background: transparent; color: var(--text); font-size: 14px; }
+.database-home .profile-name:hover { color: var(--accent-dark); }
+.database-home .profile-name small, .database-home .profile-agent small { font-size: 12px; }
+.database-home .profile-agent span { gap: 5px; }
+.database-home .profile-actions { gap: 3px; }
+.database-home .profile-actions .enter-profile { margin-left: 7px; min-width: 84px; height: 30px; background: #f3f1ff; color: var(--accent-dark); }
+.database-home .home-empty {
+  min-height: 300px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  background: white; border-radius: 12px; border: 1px solid var(--line); box-shadow: var(--shadow); margin-top: 20px;
+}
+.database-home .home-empty.new { min-height: min(435px, 58dvh); padding: 38px 20px; }
+.database-home .home-empty h2 { font-size: 18px; }
+.database-home .home-empty p { font-size: 13px; color: var(--muted); text-align: center; line-height: 1.75; }
+.database-home .route-visual { gap: 18px; color: #a3abc4; margin-bottom: 16px; }
+.database-home .route-visual span {
+  display: grid; gap: 6px; justify-items: center; align-content: center; border: 1px solid #e4e6f4; border-radius: 15px;
+  width: 75px; height: 75px; background: #fafbff; color: #68749b;
+}
+.database-home .route-visual span:nth-of-type(2) { color: var(--accent-dark); background: #f1eeff; border-color: #ded8fa; }
+.database-home .route-visual span:last-child { color: #147b64; background: #edfaf5; border-color: #cfefe4; }
+.database-home .route-visual small { color: inherit; font-size: 11px; }
+.database-home .db-btn.create-first { margin-top: 11px; height: 35px; border-radius: 7px; padding-inline: 14px; }
+.database-home .home-note { margin-top: 18px; color: #757d97; font-size: 12px; }
+.db-warning { font-size: 13px; line-height: 1.8; }
+.db-warning-actions { display: flex; gap: 8px; justify-content: flex-end; }
+@container (max-width: 710px) {
+  .database-home .profile { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 8px; padding-inline: 12px; }
+  .database-home .profile-agent { display: none; }
+}

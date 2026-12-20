@@ -23,13 +23,25 @@ import (
 )
 
 type AgentDeployRequest struct {
-	Node                 AgentNodeRequest `json:"node"`
-	CredentialID         string           `json:"credentialId"`
-	Revision             string           `json:"revision"`
-	ConfirmedFingerprint string           `json:"confirmedFingerprint"`
-	Autostart            bool             `json:"autostart"`
-	Overwrite            bool             `json:"overwrite,omitempty"`
-	ShellEnabled         *bool            `json:"shellEnabled,omitempty"`
+	Node                 AgentNodeRequest    `json:"node"`
+	CredentialID         string              `json:"credentialId"`
+	Revision             string              `json:"revision"`
+	ConfirmedFingerprint string              `json:"confirmedFingerprint"`
+	Autostart            bool                `json:"autostart"`
+	Overwrite            bool                `json:"overwrite,omitempty"`
+	ShellEnabled         *bool               `json:"shellEnabled,omitempty"`
+	Database             *AgentDatabaseSetup `json:"database,omitempty"`
+}
+
+// AgentDatabaseSetup exposes deployment policy only. A JDK executable
+// override can be set solely in the Agent's local configuration.
+type AgentDatabaseSetup struct {
+	Enabled      bool     `json:"enabled"`
+	ReadOnly     bool     `json:"readOnly"`
+	FileAccess   bool     `json:"fileAccess"`
+	AllowedHosts []string `json:"allowedHosts"`
+	MaxSessions  int      `json:"maxSessions"`
+	IdleMinutes  int      `json:"idleMinutes"`
 }
 
 type AgentDeployResult struct {
@@ -122,6 +134,28 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 		return result, err
 	}
 	port := deployPort(node.Address)
+	config := defaultAgentConfig(node.ID, node.Password)
+	// 仅一键新装默认开启原生终端。手动配置和原地更新沿用各自的 Shell 策略。
+	config.Shell.Enabled = request.ShellEnabled == nil || *request.ShellEnabled
+	config.Shell.AllowlistEnabled = false
+	listen := "0.0.0.0"
+	if strings.Contains(host, ":") {
+		listen = "::"
+	}
+	config.Listen = net.JoinHostPort(listen, port)
+	// 两种启动方式都将工作目录固定在新建的 Agent 目录中。
+	config.TLSCertFile, config.TLSKeyFile = "server.crt", "server.key"
+	if policy := request.Database; policy != nil && policy.Enabled {
+		config.Database.Enabled = true
+		config.Database.FileAccess = policy.FileAccess
+		config.Database.ReadOnly = policy.ReadOnly
+		config.Database.MaxSessions = policy.MaxSessions
+		config.Database.IdleMinutes = policy.IdleMinutes
+		config.Database.AllowedHosts = append([]string{}, policy.AllowedHosts...)
+		if err := config.ValidateDatabase(); err != nil {
+			return result, fmt.Errorf("数据库中转配置无效，请检查连接上限、空闲时间和目标列表: %w", err)
+		}
+	}
 	var replaced *AgentNode
 	for _, existing := range nodes {
 		if existing.ID == node.ID {
@@ -166,17 +200,6 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 		return result, err
 	}
 	defer clear(key)
-	config := defaultAgentConfig(node.ID, node.Password)
-	// 仅一键新装默认开启原生终端。手动配置和原地更新沿用各自的 Shell 策略。
-	config.Shell.Enabled = request.ShellEnabled == nil || *request.ShellEnabled
-	config.Shell.AllowlistEnabled = false
-	listen := "0.0.0.0"
-	if strings.Contains(host, ":") {
-		listen = "::"
-	}
-	config.Listen = net.JoinHostPort(listen, port)
-	// 两种启动方式都将工作目录固定在新建的 Agent 目录中。
-	config.TLSCertFile, config.TLSKeyFile = "server.crt", "server.key"
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return result, err

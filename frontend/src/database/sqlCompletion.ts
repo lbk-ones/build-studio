@@ -1,0 +1,278 @@
+import type { Completion, CompletionContext, CompletionSource } from '@codemirror/autocomplete'
+import { syntaxTree } from '@codemirror/language'
+import { MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLDialect, SQLite, StandardSQL, schemaCompletionSource, type SQLNamespace } from '@codemirror/lang-sql'
+import type { Column, DBObject } from './api'
+import { dialect, objectKey, qualified, quote } from './dialect'
+import { atCursor, splitSQL } from './sqlScript'
+
+// Use native language tokens for both highlighting and keyword completion.
+// In Doris -- begins a comment even when no whitespace follows the dashes.
+const coreKeywords = 'add all alter and any as asc avg between by case cast check column comment commit constraint count' +
+  ' create cross current_date current_timestamp database default delete desc describe distinct drop else end escape except' +
+  ' exists explain fetch first for foreign from full function group having in index inner insert intersect into is join key' +
+  ' left like limit max min natural next not null nulls offset on only or order outer over partition primary procedure' +
+  ' range references rename replace right rollback row rows schema select set sum table then to truncate union unique update' +
+  ' using values view when where window with'
+const coreTypes = 'bigint binary bit boolean char character date decimal double float int integer numeric precision real' +
+  ' smallint time timestamp varchar varying'
+const doris = SQLDialect.define({
+  ...MySQL.spec,
+  spaceAfterDashes: false,
+  backslashEscapes: true,
+  keywords: MySQL.spec.keywords + ' aggregate auto buckets build cluster complete deferred distributed duplicate' +
+    ' dynamic_partition immediate manual materialized olap partitions properties random refresh rollup routine' +
+    ' schedule storage tablet tablets verbose async sync broker catalogs colocate inverted',
+  types: MySQL.spec.types + ' bitmap datev2 datetimev2 decimalv3 hll ipv4 ipv6 json jsonb largeint map quantile_state string struct variant',
+  builtin: MySQL.spec.builtin + ' bitmap_union bitmap_union_count date_floor date_trunc explode hll_union' +
+    ' json_extract mv_infos numbers partition_values set_var to_bitmap window_funnel',
+})
+const starrocks = SQLDialect.define({
+  ...MySQL.spec, spaceAfterDashes: false, backslashEscapes: true,
+  keywords: MySQL.spec.keywords + ' aggregate buckets distributed duplicate materialized olap partitions properties' +
+    ' random refresh rollup routine storage tablet tablets verbose async sync broker catalogs colocate inverted',
+  types: MySQL.spec.types + ' bitmap hll json largeint map percentile string struct',
+  builtin: MySQL.spec.builtin + ' bitmap_union bitmap_union_count date_trunc explode hll_union to_bitmap unnest',
+})
+const tidb = SQLDialect.define({
+  ...MySQL.spec, backslashEscapes: true,
+  keywords: MySQL.spec.keywords + ' admin auto_random backup clustered nonclustered placement regions restore' +
+    ' scatter split stats_meta stats_histograms tidb tiflash tikv ttl',
+  types: MySQL.spec.types + ' json vector',
+  builtin: MySQL.spec.builtin + ' tidb_version tidb_decode_key tidb_parse_tso',
+})
+const gauss = SQLDialect.define({
+  ...PostgreSQL.spec,
+  keywords: PostgreSQL.spec.keywords + ' orientation distribute column row compression tablespace tablesample' +
+    ' nodegroup partition subpartition rownum nologging',
+  types: PostgreSQL.spec.types + ' varchar2 nvarchar2 binary_integer blob clob number raw',
+  builtin: 'pg_get_tabledef pg_get_viewdef pg_get_indexdef nvl decode sysdate',
+})
+const dolphin = SQLDialect.define({
+  ...MySQL.spec, spaceAfterDashes: false, backslashEscapes: false, doubleDollarQuotedStrings: true,
+  keywords: MySQL.spec.keywords + ' auto_increment duplicate orientation distribute separator',
+  types: MySQL.spec.types + ' bytea text numeric json jsonb',
+  builtin: MySQL.spec.builtin + ' ifnull group_concat pg_get_tabledef pg_get_viewdef pg_get_indexdef',
+})
+function gaussDBParser(base: SQLDialect) {
+  return SQLDialect.define({
+    ...base.spec,
+    keywords: base.spec.keywords?.replace(/\borientation\b/g, '') + ' partition range maxvalue less than identity generated',
+    types: base.spec.types?.replace(/\bdatetime\b/g, '') + ' json jsonb timetz timestamptz varbit',
+    builtin: base.spec.builtin + ' nvl decode sysdate',
+  })
+}
+const gaussdb = gaussDBParser(gauss)
+const gaussdbB = gaussDBParser(dolphin)
+const dm = SQLDialect.define({
+  ...PLSQL.spec, identifierQuotes: '"', doubleQuotedStrings: false,
+  keywords: PLSQL.spec.keywords + ' top explain rownum identity',
+  types: PLSQL.spec.types + ' bigint bit datetime time clob blob',
+  builtin: PLSQL.spec.builtin + ' all_tab_columns user_tab_columns dbms_lob nvl sysdate dateadd datediff',
+})
+const hive = SQLDialect.define({
+  ...StandardSQL.spec, identifierQuotes: '`', doubleQuotedStrings: true, backslashEscapes: true,
+  keywords: coreKeywords + ' buckets clustered databases dfs distribute explode' +
+    ' extended external fields files formatted functions grouped inpath lateral load location mapjoin msck overwrite' +
+    ' partition partitioned partitions repair rowformat serde serdeproperties show sort sorted stored tables tblproperties' +
+    ' terminated transform unbounded use views',
+  types: coreTypes + ' array map string struct tinyint uniontype',
+  builtin: 'array_contains collect_list collect_set concat_ws date_format from_unixtime get_json_object input__file__name' +
+    ' json_tuple nvl posexplode regexp_extract size split to_date unix_timestamp',
+})
+const iris = SQLDialect.define({
+  ...StandardSQL.spec, operatorChars: '*+-<>!=&|~^/', specialVar: '?%$',
+  keywords: coreKeywords + ' top identity idkey sqlname fieldprocedure computed rowversion classname collate selectmode classnameprefix',
+  types: coreTypes + ' datetime longvarbinary longvarchar tinyint varbinary',
+  builtin: 'dateadd datediff datepart getdate isnull list listagg now string sysdate timestampadd timestampdiff',
+})
+const irisTerms: Completion[] = [
+  { label: '%ID', detail: '行标识符', type: 'property' },
+  { label: '%CLASSNAME', detail: '类名', type: 'function' },
+  { label: '%EXACT', detail: '精确比较', type: 'function' },
+  { label: '%STARTSWITH', detail: '前缀匹配', type: 'keyword' },
+  { label: '%INLIST', detail: '列表匹配', type: 'keyword' },
+  { label: '$LENGTH', detail: '字符串长度', type: 'function' },
+  { label: '$PIECE', detail: '按分隔符取子串', type: 'function' },
+]
+export function irisCompletion(context: CompletionContext) {
+  const field = context.matchBefore(/[%$]\w*$/)
+  return field ? { from: field.from, options: irisTerms.filter(item => item.label[0] === field.text[0]), validFor: /^[%$]\w*$/ } : null
+}
+const clickhouse = SQLDialect.define({
+  ...StandardSQL.spec, identifierQuotes: '"`', hashComments: true, backslashEscapes: true, doubleDollarQuotedStrings: true,
+  keywords: coreKeywords + ' codec databases engine final format global materialized merge' +
+    ' mergetree mutations partition prewhere sample settings show system tables ttl',
+  types: coreTypes + ' array bool date32 datetime datetime64 decimal32 decimal64 enum8 enum16 float32 float64' +
+    ' int8 int16 int32 int64 ipv4 ipv6 lowcardinality map nullable string tuple uint8 uint16 uint32 uint64 uuid',
+  builtin: 'arrayjoin countif currentdatabase grouparray now quantile sumif todate toyyyymm uniq uniqexact',
+})
+
+export function parserFor(engine: string) {
+  if (engine === 'gaussdb') return gaussdb
+  if (engine === 'gaussdb-b') return gaussdbB
+  return ({
+    mysql: MySQL, mariadb: MariaSQL, tidb, sqlite: SQLite, doris, starrocks, opengauss: gauss, 'opengauss-b': dolphin, hive, iris, clickhouse,
+    postgresql: PostgreSQL, plsql: PLSQL, dm, transactsql: MSSQL,
+  } as Record<string, typeof StandardSQL>)[dialect(engine).language] ?? StandardSQL
+}
+
+// The stock schema provider accepts explicit requests inside strings and
+// comments. Don't fetch metadata or propose SQL snippets in these positions.
+export function codeOnly(source: CompletionSource): CompletionSource {
+  return context => {
+    const token = syntaxTree(context.state).resolveInner(context.pos, -1)
+    return /^(String|LineComment|BlockComment|Bits|Bytes)$/.test(token.name) ? null : source(context)
+  }
+}
+
+function unquote(text: string) {
+  if (!/^["`\[]/.test(text)) return text
+  const end = text[0] === '[' ? ']' : text[0]
+  return text.slice(1, text.length > 1 && text.endsWith(end) ? -1 : undefined).replaceAll(end + end, end)
+}
+
+// A dot after FROM db. requests tables in that database. A dot after SELECT
+// alias. requests columns. Use the syntax tree so a dot inside quotes is data.
+function qualifiedPrefix({ state, pos }: CompletionContext, fold: (name: string) => string) {
+  const token = syntaxTree(state).resolveInner(pos, -1)
+  const parent = token.parent
+  if (parent?.name !== 'CompositeIdentifier') return
+  const verb = parent.prevSibling
+  const table = verb?.name === 'Keyword' && /^(FROM|JOIN|INTO|UPDATE)$/i.test(state.sliceDoc(verb.from, verb.to))
+  const names: string[] = []
+  let current = '', from = pos
+  for (let node = parent.firstChild; node && node.from < pos; node = node.nextSibling) {
+    if (node.name === '.') {
+      names.push(current)
+      current = ''
+      from = node.to
+    } else if (node.name.endsWith('Identifier')) {
+      current = unquote(state.sliceDoc(node.from, Math.min(pos, node.to)))
+      if (node.name === 'Identifier') current = fold(current)
+      from = node.from
+    }
+  }
+  if (names.length) return { table, path: names.concat(current), from, to: Math.max(pos, token.to) }
+}
+
+export type Hints = {
+  tables: () => DBObject[] | undefined
+  describe?: (tables: DBObject[]) => Promise<Map<string, Column[]>>
+  lookup?: (path: string[]) => Promise<DBObject[]>
+  connection?: () => { catalog: string, schema: string } | undefined
+}
+
+export function metadataSource(engine: string, hints: Hints): CompletionSource {
+  const parser = parserFor(engine)
+  const { namespace, language } = dialect(engine)
+  const pg = engine === 'postgresql' || engine === 'postgres' || language === 'opengauss' || language === 'opengauss-b'
+  const fold = (value: string) => pg ? value.toLowerCase() : language === 'dm' ? value.toUpperCase() : value
+  // Keep quoted names distinct when both "orders" and "ORDERS" exist.
+  // splitSQL already folds bare identifiers using the same dialect rules.
+  const comparable = (value: string) => pg || language === 'dm' ? value : value.toLowerCase()
+  let cachedTables: DBObject[] | undefined
+  let cachedColumns: Map<string, Column[]> | undefined
+  let cachedKey = ''
+  let source: CompletionSource | undefined
+
+  function pathFor(table: DBObject) {
+    const parents = namespace === 'catalog' ? [table.catalog || table.schema]
+      : namespace === 'both' ? [table.catalog, table.schema] : [table.schema]
+    return [...parents.filter(Boolean), table.name]
+  }
+  function option(table: DBObject, scoped = false): Completion {
+    return { label: table.name, type: 'class', detail: table.type,
+      apply: scoped ? quote(engine, table.name) : qualified(engine, table), info: table.comment || undefined, boost: 12 }
+  }
+  function property(col: Column): Completion {
+    return { label: col.name, apply: quote(engine, col.name), type: 'property',
+      detail: col.type, info: col.comment || undefined, boost: 20 }
+  }
+  function namespaceFor(tables: DBObject[], columns: Map<string, Column[]>, referenced: DBObject[]) {
+    const keys = new Set(referenced.map(objectKey))
+    const key = JSON.stringify([...keys])
+    if (source && cachedTables === tables && cachedColumns === columns && key === cachedKey) return source
+    cachedTables = tables
+    cachedColumns = columns
+    cachedKey = key
+    const schema: Record<string, SQLNamespace> = Object.create(null)
+    const escape = (name: string) => name.replaceAll('.', '\\.')
+    const projected = new Map<string, Completion | null>()
+    for (const table of tables) {
+      const id = objectKey(table)
+      const fields = (columns.get(id) || []).map(property)
+      if (keys.has(id)) {
+        for (const field of fields) {
+          // Only suggest unqualified columns that identify one joined table.
+          // Shared names remain available through their table aliases.
+          const identifier = comparable(field.label)
+          projected.set(identifier, projected.has(identifier) ? null :
+            { ...field, detail: field.detail + ' · ' + table.name })
+        }
+      }
+      const name = escape(table.name)
+      schema[name] = { self: option(table), children: fields }
+      const parts = pathFor(table).map(escape)
+      for (let i = 0; i < parts.length - 1; i++) {
+        const path = parts.slice(i).join('.')
+        schema[path] = { self: option(table, true), children: fields }
+      }
+    }
+    const available = [...projected.values()].filter((c): c is Completion => c !== null)
+    return source = schemaCompletionSource({ dialect: parser, schema, tables: available })
+  }
+  return codeOnly(async context => {
+    const tables = hints.tables()
+    if (!tables) return null
+    const prefix = qualifiedPrefix(context, fold)
+    if (prefix?.table && hints.lookup) {
+      const matches = await hints.lookup(prefix.path)
+      if (context.aborted || tables !== hints.tables()) return null
+      if (matches.length) return { from: prefix.from, to: prefix.to, filter: false,
+        options: matches.map(table => option(table, true)) }
+    }
+    const doc = context.state.doc
+    const pos = context.pos
+    // Bound the parsing cost for multi-megabyte scripts.
+    const start = Math.max(0, pos - 32_768)
+    const visible = doc.sliceString(start, Math.min(doc.length, pos + 32_768))
+    const statement = atCursor(splitSQL(visible, language), pos - start)
+    const refs = statement?.references ?? []
+    const alias = prefix && !prefix.table && prefix.path.length === 2
+      ? statement?.aliases?.find(item => comparable(item.name) === comparable(prefix.path[0])) : undefined
+    let aliasTarget: DBObject | undefined
+    const referenced: DBObject[] = []
+    const extra = new Map<string, DBObject>()
+    const seen = new Set(tables.map(objectKey))
+    const wantsColumns = !!context.matchBefore(/\.\w*$/)
+    const partial = context.matchBefore(/[\p{L}_][\p{L}\p{N}_]*$/u)?.text
+    const defaults = hints.connection?.()
+    let lookups = 0
+    for (const ref of alias ? [alias.path] : refs) {
+      const full = ref.length === 1 && defaults
+        ? pathFor({ ...defaults, type: '', name: ref[0], comment: '' }) : ref
+      const path = comparable(JSON.stringify(full))
+      const same = (table: DBObject) => comparable(JSON.stringify(pathFor(table).slice(-full.length))) === path
+      let match = tables.find(same)
+      if (!match && hints.lookup && lookups < 3 && (context.explicit || wantsColumns || (partial && partial === ref.at(-1) && partial.length >= 3))) {
+        lookups++
+        const more = await hints.lookup(full)
+        if (context.aborted || tables !== hints.tables()) return null
+        for (const table of more) if (!seen.has(objectKey(table))) extra.set(objectKey(table), table)
+        match = more.find(same)
+      }
+      if (alias && match) aliasTarget = match
+      if (match && !referenced.includes(match)) referenced.push(match)
+      if (referenced.length >= 4) break
+    }
+    const columns = await hints.describe?.(referenced) ?? new Map()
+    if (context.aborted || tables !== hints.tables()) return null
+    if (prefix && aliasTarget) {
+      const part = prefix.path[1].toLowerCase()
+      const fields = columns.get(objectKey(aliasTarget)) ?? []
+      return { from: prefix.from, to: prefix.to, filter: false,
+        options: fields.filter(c => c.name.toLowerCase().includes(part)).map(property) }
+    }
+    return namespaceFor(extra.size ? tables.concat([...extra.values()]) : tables, columns, referenced)(context)
+  })
+}

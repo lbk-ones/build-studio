@@ -33,6 +33,7 @@ type Studio struct {
 	agents              *agentConnections
 	agentDeployCancel   context.CancelFunc
 	sshSessions         map[string]*sshSession
+	databaseProfileOps  map[string]bool
 }
 
 func Open(root string, notify func()) (*Studio, error) {
@@ -70,6 +71,7 @@ func Open(root string, notify func()) (*Studio, error) {
 		active:              make(map[string]bool),
 		toolInstalls:        make(map[string]context.CancelFunc),
 		sshSessions:         make(map[string]*sshSession),
+		databaseProfileOps:  make(map[string]bool),
 	}
 	s.agents = newAgentConnections(s)
 	if err := s.recoverArtifactTrash(); err != nil {
@@ -117,7 +119,7 @@ func (s *Studio) Close() {
 func (s *Studio) Busy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.jobs) > 0 || len(s.toolInstalls) > 0 || len(s.sshSessions) > 0 || s.agentDeployCancel != nil || s.agents.shellBusy()
+	return len(s.jobs) > 0 || len(s.toolInstalls) > 0 || len(s.sshSessions) > 0 || s.agentDeployCancel != nil || s.agents.shellBusy() || s.agents.databaseBusy()
 }
 
 // RestartWhenIdle reserves the idle engine until the updater hands off to the new process.
@@ -130,6 +132,10 @@ func (s *Studio) RestartWhenIdle(restart func() error) error {
 	if len(s.sshSessions) != 0 {
 		s.mu.Unlock()
 		return fmt.Errorf("请先断开 SSH 或 Agent 终端会话，再重启更新")
+	}
+	if s.agents.databaseBusy() {
+		s.mu.Unlock()
+		return fmt.Errorf("请先断开数据库会话并等待驱动下载结束，再重启更新")
 	}
 	if s.agents.shellBusy() {
 		s.mu.Unlock()

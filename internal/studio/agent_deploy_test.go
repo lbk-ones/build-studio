@@ -180,6 +180,14 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 		if initial && (cfg.Shell.Enabled != wantShell || cfg.Shell.AllowlistEnabled) {
 			return fmt.Errorf("deployed shell enabled=%t allowlist=%t, want %t and false", cfg.Shell.Enabled, cfg.Shell.AllowlistEnabled, wantShell)
 		}
+		if initial && cfg.Database.Enabled == wantShell {
+			return errors.New("database policy should be independent of shell")
+		}
+		if initial && !wantShell && (!cfg.Database.ReadOnly || cfg.Database.FileAccess ||
+			cfg.Database.MaxSessions != 3 || cfg.Database.IdleMinutes != 7 ||
+			len(cfg.Database.AllowedHosts) != 1 || cfg.Database.AllowedHosts[0] != "db.internal:3306") {
+			return fmt.Errorf("database policy lost in deployment: %+v", cfg.Database)
+		}
 		// 从切换后的正式目录读取证书，预上传和校验失败不能覆盖运行中实例的证书。
 		for _, name := range []string{cfg.TLSCertFile, cfg.TLSKeyFile} {
 			b, err := read(name)
@@ -369,6 +377,9 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 		t.Fatal(err)
 	}
 	req := AgentDeployRequest{Node: node, Autostart: true, ShellEnabled: shellEnabled, CredentialID: credential.ID, Revision: credential.Revision}
+	if !wantShell {
+		req.Database = &AgentDatabaseSetup{Enabled: true, ReadOnly: true, MaxSessions: 3, IdleMinutes: 7, AllowedHosts: []string{"db.internal:3306"}}
+	}
 	deploy := func() (AgentDeployResult, error) {
 		return s.DeployAgent(ctx, req, *cert, programs, func(string) {})
 	}

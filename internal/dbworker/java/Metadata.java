@@ -1,0 +1,596 @@
+import java.nio.charset.StandardCharsets;
+import java.sql.*;
+import java.util.*;
+import java.util.regex.*;
+import static java.sql.DatabaseMetaData.*;
+
+// JDBC metadata is the common path. SQL adapters cover engines whose drivers
+// expose an incomplete DatabaseMetaData, or where a JDBC catalog means a
+// different object than the database shown in the navigator.
+final class Metadata {
+    final DbSession db;
+    final Operation op;
+    final Request req;
+    final Reply out = new Reply();
+    final String catalog, schema;
+    private int skipped;
+    private int budget = Wire.JSON_BUDGET;
+
+    Metadata(DbSession db, Operation op, Request req) {
+        this.db = db;
+        this.op = op;
+        this.req = req;
+        catalog = req.catalog.isEmpty() ? db.catalog : req.catalog;
+        schema = req.schema.isEmpty() ? db.schema : req.schema;
+    }
+
+    Reply execute() throws Exception {
+        if (db.engine.equals("postgresql")) Postgres.checkContext(this);
+        switch (req.action) {
+            case "catalogs": catalogs(); break;
+            case "schemas": schemas(); break;
+            case "tables": tables(); break;
+            case "describe": describe(); break;
+            case "ddl": return new Definition(this).load();
+            default: throw new SQLException("未知元数据操作");
+        }
+        return out;
+    }
+
+    @FunctionalInterface interface Each { boolean accept(ResultSet row) throws SQLException; }
+
+    void select(String sql, Each each, String... params) throws SQLException {
+        boolean bind = params.length != 0;
+        try (Statement stmt = bind ? db.conn.prepareStatement(sql) : db.conn.createStatement()) {
+            op.watch(stmt);
+            if (bind) {
+                for (int i=0; i<params.length; i++) ((PreparedStatement)stmt).setString(i+1,params[i]);
+            }
+            try (ResultSet rs = bind ? ((PreparedStatement)stmt).executeQuery() : stmt.executeQuery(sql)) {
+                eachRow(rs,each);
+            }
+        }
+    }
+
+    void eachRow(ResultSet rs, Each each) throws SQLException {
+        while (rs.next()) {
+            op.check();
+            if (!each.accept(rs)) break;
+        }
+    }
+
+    String scalar(String sql, int column, String... params) throws SQLException {
+        String[] result = new String[1];
+        select(sql, rs -> {
+            result[0] = rs.getString(column);
+            return false;
+        },params);
+        return result[0];
+    }
+
+    boolean add(String cat, String owner, String name, String type, String comment) throws SQLException {
+        if (name == null || name.isEmpty()) return true;
+        if (!req.search.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(req.search)) return true;
+        if (skipped < req.offset) { skipped++; return true; }
+        return addPageItem(cat,owner,name,type,comment);
+    }
+
+    // SQL adapters that already applied a search and an offset on the
+    // server still have to respect the byte and item limits of the frame.
+    boolean addPageItem(String cat, String owner, String name, String type, String comment) throws SQLException {
+        int bytes = 96 + Wire.jsonBytes(cat) + Wire.jsonBytes(owner) + Wire.jsonBytes(name)
+            + Wire.jsonBytes(type) + Wire.jsonBytes(comment);
+        if (db.engine.equals("doris") || db.engine.equals("starrocks")) bytes += 13; // May become MATERIALIZED VIEW.
+        if (out.objects.size() >= req.limit || bytes > budget) {
+            if (out.objects.isEmpty()) throw new SQLException("对象信息超过单页限制");
+            out.more = true;
+            return false;
+        }
+        budget -= bytes;
+        out.objects.add(new DbObject(cat,owner,name,type,comment));
+        return true;
+    }
+
+    private boolean addCatalog(String name) throws SQLException {
+        return add(name,"",name,"CATALOG","");
+    }
+
+    private void catalogs() throws SQLException {
+        if (db.sqlite) select("PRAGMA database_list", rs -> addCatalog(rs.getString(2)));
+        else if (db.usesCatalog()) select("SHOW DATABASES", rs -> addCatalog(rs.getString(1)));
+        else if (db.engine.equals("sqlserver")) {
+            try (ResultSet rs = db.conn.getMetaData().getCatalogs()) {
+                eachRow(rs,row -> addCatalog(row.getString(1)));
+            }
+        } else addCatalog(db.catalog);
+    }
+
+    private void schemas() throws SQLException {
+        if (db.usesCatalog()) return;
+        if (db.engine.equals("postgresql")) {
+            Postgres.objects(this,true);
+            return;
+        }
+        if (db.engine.equals("sqlserver") && !catalog.isEmpty()) {
+            select("SELECT name FROM " + db.quote(catalog) + ".sys.schemas ORDER BY name",
+                rs -> add(catalog,rs.getString(1),rs.getString(1),"SCHEMA",""));
+            return;
+        }
+        try (ResultSet rs = db.conn.getMetaData().getSchemas()) {
+            eachRow(rs, row -> add(catalog,row.getString(1),row.getString(1),"SCHEMA",""));
+        }
+    }
+
+    String jdbcCatalog() {
+        return (db.engine.equals("sqlserver") || db.engine.equals("gbase") || db.mysql) && !catalog.isEmpty()
+            ? catalog : null;
+    }
+
+    private String pattern(String value) {
+        if (value.isEmpty()) return null;
+        String escape = DbSession.optional(() -> db.conn.getMetaData().getSearchStringEscape(),"");
+        if (escape.isEmpty()) return value;
+        return value.replace(escape,escape+escape).replace("_",escape+"_").replace("%",escape+"%");
+    }
+
+    private boolean sameIdentifier(String a, String b) {
+        return db.engine.equals("iris") ? a.equalsIgnoreCase(b) : a.equals(b);
+    }
+
+    private void tables() throws SQLException {
+        if (db.engine.equals("postgresql")) {
+            Postgres.objects(this,false);
+        } else if (db.engine.equals("hive")) {
+            Hive.tables(this);
+        } else if (db.sqlite) {
+            select("SELECT name, upper(type) FROM " + db.quote(catalog)
+                + ".sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+                rs -> add(catalog,"",rs.getString(1),rs.getString(2),""));
+        } else if (db.mysql) {
+            String source = catalog.isEmpty() ? "" : " FROM " + db.quote(catalog);
+            try {
+                select("SHOW FULL TABLES" + source, rs -> {
+                    String kind = rs.getMetaData().getColumnCount() >= 2 ? rs.getString(2) : "TABLE";
+                    return add(catalog,"",rs.getString(1),"BASE TABLE".equalsIgnoreCase(kind) ? "TABLE" : kind,"");
+                });
+            } catch (SQLException failed) {
+                if (db.transaction || !out.objects.isEmpty()) throw failed;
+                op.check();
+                select("SHOW TABLES" + source, rs -> add(catalog,"",rs.getString(1),"TABLE",""));
+            }
+            if (db.engine.equals("doris") || db.engine.equals("starrocks")) analyticMaterializedViews();
+        } else if (db.engine.equals("clickhouse")) {
+            select("SELECT name, engine, comment FROM system.tables WHERE database = ? ORDER BY name",
+                rs -> add(catalog,"",rs.getString(1),rs.getString(2).endsWith("View") ? "VIEW" : "TABLE",
+                    rs.getString(3)),catalog);
+        } else {
+            DatabaseMetaData md = db.conn.getMetaData();
+            try (ResultSet rs = md.getTables(jdbcCatalog(),pattern(schema),"%",null)) {
+                eachRow(rs,row -> {
+                    String owner = row.getString("TABLE_SCHEM");
+                    if (!schema.isEmpty() && owner != null && !sameIdentifier(schema,owner)) return true;
+                    String type = row.getString("TABLE_TYPE");
+                    if (type == null) type = "TABLE";
+                    if (type.equals("BASE TABLE")) type = "TABLE";
+                    return add(catalog,owner,row.getString("TABLE_NAME"),type,row.getString("REMARKS"));
+                });
+            }
+        }
+    }
+
+    // SHOW FULL TABLES reports asynchronous materialized views as BASE TABLE
+    // on Doris 4.1 and VIEW on StarRocks 4.2. Resolve just this page in one query.
+    // Flight SQL has no JDBC bind slots. Only use a plain literal for the
+    // required TVF argument, and encode arbitrary object names as hex.
+    private void analyticMaterializedViews() throws SQLException {
+        if (catalog == null || catalog.isBlank() || catalog.length() > 1024
+                || catalog.indexOf('\'') >= 0 || catalog.indexOf('\\') >= 0
+                || catalog.chars().anyMatch(Character::isISOControl)) return;
+        StringJoiner names = new StringJoiner(",");
+        boolean doris = db.engine.equals("doris");
+        for (DbObject obj : out.objects) {
+            if ((doris ? "TABLE" : "VIEW").equalsIgnoreCase(obj.type()))
+                names.add("UNHEX('" + HexFormat.of().formatHex(obj.name().getBytes(StandardCharsets.UTF_8)) + "')");
+        }
+        if (names.length() == 0) return;
+        Set<String> views = new HashSet<>();
+        try {
+            String query = doris ? "SELECT Name FROM mv_infos('database'='" + catalog + "') WHERE Name"
+                : "SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA='" + catalog + "' AND TABLE_NAME";
+            select(query + " IN (" + names + ")",
+                rs -> { views.add(rs.getString(1)); return views.size() < out.objects.size(); });
+        } catch (SQLException unavailable) {
+            // Older servers, external catalogs and restricted accounts may
+            // lack these metadata sources. Retain the SHOW FULL TABLES result.
+            op.check();
+            return;
+        }
+        if (!views.isEmpty()) out.objects.replaceAll(o -> views.contains(o.name())
+            ? new DbObject(o.catalog(),o.schema(),o.name(),"MATERIALIZED VIEW",o.comment()) : o);
+    }
+
+    void addColumn(Column col) throws SQLException {
+        budget -= col.jsonBytes();
+        if (budget < 0 || out.columns.size() >= Wire.MAX_COLUMNS)
+            throw new SQLException("表字段信息过大，请按列查询元数据");
+        out.columns.add(col);
+    }
+
+    void describe() throws SQLException {
+        if (req.table.isEmpty()) throw new SQLException("缺少表名");
+        if (db.sqlite) sqliteColumns();
+        else if (db.engine.equals("hive")) Hive.columns(this);
+        else if (db.engine.equals("doris") || db.engine.equals("starrocks")) analyticColumns();
+        else if (db.engine.equals("clickhouse")) clickhouseColumns();
+        else jdbcColumns();
+        if (out.columns.isEmpty()) throw new SQLException("未找到该对象的字段，请检查库名、模式和权限");
+        importedKeys();
+    }
+
+    void importedKeys() throws SQLException {
+        if (!req.objectType.toUpperCase(Locale.ROOT).contains("VIEW")
+                && !db.engine.equals("clickhouse") && !db.engine.equals("hive") && !db.flight) {
+            try {
+                // Optional JDBC metadata must not discard the columns and
+                // indexes of a driver with no imported-key implementation.
+                out.foreignKeys.addAll(new ForeignKeys(this,budget).load());
+            } catch (SQLException | UnsupportedOperationException | AbstractMethodError unsupported) {
+                op.check();
+                String note = "未能获取完整外键信息，请核对原生 DDL";
+                out.message = out.message == null ? note : out.message + "。" + note;
+            }
+        }
+    }
+
+    private void jdbcColumns() throws SQLException {
+        DatabaseMetaData md = db.conn.getMetaData();
+        String cat = jdbcCatalog();
+        String owner = db.mysql || schema.isEmpty() ? null : schema;
+        try (ResultSet rs = md.getColumns(cat,owner == null ? null : pattern(owner),pattern(req.table),"%")) {
+            eachRow(rs,row -> {
+                if (!sameIdentifier(req.table,row.getString("TABLE_NAME"))) return true;
+                String name = row.getString("TABLE_SCHEM");
+                if (owner != null && name != null && !sameIdentifier(owner,name)) return true;
+                Column c = new Column();
+                c.name = row.getString("COLUMN_NAME");
+                c.type = row.getString("TYPE_NAME");
+                c.size = row.getInt("COLUMN_SIZE");
+                c.jdbcType = row.getInt("DATA_TYPE");
+                c.nullable = row.getInt("NULLABLE") != columnNoNulls;
+                c.defaultValue = row.getString("COLUMN_DEF");
+                c.comment = row.getString("REMARKS");
+                c.autoIncrement = "YES".equalsIgnoreCase(DbSession.optional(() -> row.getString("IS_AUTOINCREMENT"),""));
+                c.generated = "YES".equalsIgnoreCase(DbSession.optional(() -> row.getString("IS_GENERATEDCOLUMN"),""));
+                // GaussDB and openGauss B drivers can report AUTO_INCREMENT
+                // as COLUMN_DEF while leaving IS_AUTOINCREMENT unset.
+                if ((db.engine.equals("opengauss") || db.engine.equals("gaussdb")) && db.compatibility.equals("B")
+                        && "AUTO_INCREMENT".equalsIgnoreCase(c.defaultValue)) {
+                    c.autoIncrement = true;
+                    c.defaultValue = null;
+                }
+                // DM8 reports old vendor type numbers here, but uses the
+                // standard JDBC 4.2 names and numbers in ResultSetMetaData.
+                // Keep grid edits and imports on the same offset-aware path.
+                if (db.engine.equals("dm")) {
+                    if ("DATETIME WITH TIME ZONE".equalsIgnoreCase(c.type)) {
+                        c.type = "TIMESTAMP WITH TIME ZONE";
+                        c.jdbcType = Types.TIMESTAMP_WITH_TIMEZONE;
+                    } else if ("TIME WITH TIME ZONE".equalsIgnoreCase(c.type)) {
+                        c.jdbcType = Types.TIME_WITH_TIMEZONE;
+                    }
+                }
+                if (c.supportsScale()) {
+                    int scale = row.getInt("DECIMAL_DIGITS");
+                    if (!DbSession.optional(row::wasNull,true)) c.scale = scale;
+                }
+                if (db.engine.equals("sqlserver") && c.type!=null) {
+                    if (c.type.toUpperCase(Locale.ROOT).endsWith(" IDENTITY")) {
+                        c.type = c.type.substring(0,c.type.length()-9);
+                        c.autoIncrement = true;
+                    }
+                    if ("timestamp".equalsIgnoreCase(c.type) || "rowversion".equalsIgnoreCase(c.type))
+                        c.generated = true;
+                }
+                addColumn(c);
+                return true;
+            });
+        }
+        if (db.engine.equals("postgresql") && !out.columns.isEmpty())
+            Postgres.enrich(this);
+        if (db.engine.equals("oracle") && owner!=null && !out.columns.isEmpty())
+            oracleDetails(owner);
+        if (db.engine.equals("oceanbase") && !out.columns.isEmpty()) {
+            // OceanBase Connector/J 2.4 omits UNSIGNED in getColumns(). A
+            // signed BIGINT binder would reject the upper half of its range.
+            // Enrich the JDBC metadata in one lookup, not one per column.
+            Map<String,Column> columns = new HashMap<>();
+            for (Column c : out.columns) columns.put(c.name, c);
+            try {
+                select("SHOW FULL COLUMNS FROM " + db.qualified(req), row -> {
+                    Column c = columns.get(row.getString("Field"));
+                    if (c == null) return true;
+                    String type = SqlText.baseType(row.getString("Type"));
+                    if (type.endsWith(" UNSIGNED") && type.length() <= 32) c.type = type;
+                    String extra = Objects.toString(row.getString("Extra"), "").toLowerCase(Locale.ROOT);
+                    c.generated |= extra.contains("stored generated") || extra.contains("virtual generated");
+                    c.autoIncrement |= extra.contains("auto_increment");
+                    return true;
+                });
+            } catch (SQLException | UnsupportedOperationException unsupported) {
+                op.check();
+                out.message = "当前驱动未能核对无符号类型与生成列，请检查原生 DDL";
+            }
+        }
+        if ((db.engine.equals("opengauss") || db.engine.equals("gaussdb")) && owner != null
+                && out.columns.stream().anyMatch(c -> !c.generated && c.defaultValue != null)) {
+            // openGauss JDBC 6/7 and GaussDB 506 expose stored expressions as
+            // COLUMN_DEF and omit IS_GENERATEDCOLUMN. One lookup for the table
+            // avoids classifying ordinary expression defaults as generated.
+            // GaussDB 507 also reports both kinds of IDENTITY as NEVER in
+            // information_schema. Only ALWAYS forbids explicit inserts.
+            String generatedSQL = db.engine.equals("gaussdb")
+                ? "SELECT a.attname FROM pg_catalog.pg_class c "
+                    + "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                    + "JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid "
+                    + "LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum "
+                    + "WHERE n.nspname=? AND c.relname=? AND a.attnum>0 AND NOT a.attisdropped "
+                    + "AND (a.attidentity='a' OR d.adgencol='s')"
+                : "SELECT column_name FROM information_schema.columns "
+                    + "WHERE table_schema=? AND table_name=? AND is_generated='ALWAYS'";
+            Set<String> generated = new HashSet<>();
+            select(generatedSQL,row -> { generated.add(row.getString(1)); return true; },owner,req.table);
+            for (Column c : out.columns) {
+                if (generated.contains(c.name)) {
+                    c.generated = true;
+                    c.defaultValue = null;
+                }
+            }
+        }
+        Map<String,Integer> keys = new HashMap<>();
+        try (ResultSet rs = md.getPrimaryKeys(cat,owner,req.table)) {
+            eachRow(rs,row -> {
+                keys.put(row.getString("COLUMN_NAME"),DbSession.optional(() -> row.getInt("KEY_SEQ"),0));
+                return true;
+            });
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+            keys.clear();
+            out.message = "驱动不提供主键信息";
+        }
+        for (Column c : out.columns) {
+            c.primaryKey = keys.containsKey(c.name);
+            c.keyPosition = keys.getOrDefault(c.name,0);
+        }
+        if (db.engine.equals("tidb") && keys.size() == 1 && out.columns.stream().anyMatch(c ->
+                c.primaryKey && !c.autoIncrement && c.jdbcType == Types.BIGINT)) {
+            // Connector/J and SHOW FULL COLUMNS omit AUTO_RANDOM. TiDB
+            // identifies it independently of AUTO_INCREMENT in NEXT_ROW_ID.
+            try {
+                select("SHOW TABLE " + db.qualified(req) + " NEXT_ROW_ID", row -> {
+                    if ("AUTO_RANDOM".equalsIgnoreCase(row.getString("ID_TYPE"))) {
+                        String key = row.getString("COLUMN_NAME");
+                        for (Column c : out.columns) {
+                            if (c.primaryKey && c.name.equals(key)) {
+                                c.generated = true;
+                                c.autoIncrement = true;
+                            }
+                        }
+                    }
+                    return true;
+                });
+            } catch (SQLException unsupported) {
+                op.check();
+                out.message = "无法核对 TiDB AUTO_RANDOM 属性，请在新增或导入前查看原生 DDL";
+            }
+        }
+        Map<String,DbIndex> indexes = new LinkedHashMap<>();
+        try (ResultSet rs = md.getIndexInfo(cat,owner,req.table,false,true)) {
+            eachRow(rs,row -> {
+                String name = row.getString("INDEX_NAME");
+                String column = row.getString("COLUMN_NAME");
+                if (name == null || column == null) return true;
+                addIndex(indexes,name,!row.getBoolean("NON_UNIQUE"),column);
+                return true;
+            });
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+            out.message = "驱动不提供索引信息";
+        }
+        out.indexes.addAll(indexes.values());
+    }
+
+    // Older ojdbc11 drivers expose identity columns as a sequence default,
+    // and ordinary JDBC metadata omits comments unless remarksReporting is
+    // enabled for the whole connection. Resolve just the requested table.
+    private void oracleDetails(String owner) throws SQLException {
+        Map<String,Column> columns = new HashMap<>();
+        for (Column c : out.columns) columns.put(c.name,c);
+        boolean identity = db.conn.getMetaData().getDatabaseMajorVersion()>=12;
+        String query = identity ? """
+            SELECT c.COLUMN_NAME,c.COMMENTS,i.GENERATION_TYPE
+              FROM ALL_COL_COMMENTS c LEFT JOIN ALL_TAB_IDENTITY_COLS i
+                ON i.OWNER=c.OWNER AND i.TABLE_NAME=c.TABLE_NAME AND i.COLUMN_NAME=c.COLUMN_NAME
+             WHERE c.OWNER=? AND c.TABLE_NAME=? AND (c.COMMENTS IS NOT NULL OR i.COLUMN_NAME IS NOT NULL)
+            """ : "SELECT COLUMN_NAME,COMMENTS,NULL FROM ALL_COL_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND COMMENTS IS NOT NULL";
+        select(query,rs -> {
+            Column c = columns.get(rs.getString(1));
+            if (c==null) return true;
+            String comment = rs.getString(2);
+            String generation = rs.getString(3);
+            if (generation!=null) {
+                c.autoIncrement=true;
+                c.generated="ALWAYS".equalsIgnoreCase(generation);
+                c.defaultValue=null;
+            }
+            if (comment!=null) {
+                budget += Wire.jsonBytes(c.comment)-Wire.jsonBytes(comment);
+                if (budget<0) throw new SQLException("表字段注释超出传输限制");
+                c.comment=comment;
+            }
+            return true;
+        },owner,req.table);
+    }
+
+    private void addIndex(Map<String,DbIndex> indexes, String name, boolean unique, String column) throws SQLException {
+        DbIndex idx = indexes.computeIfAbsent(name,k -> new DbIndex(k,unique,new ArrayList<>()));
+        budget -= 64 + Wire.jsonBytes(name) + Wire.jsonBytes(column);
+        if (budget < 0 || indexes.size() > Wire.MAX_COLUMNS || idx.columns().size() >= Wire.MAX_COLUMNS)
+            throw new SQLException("索引信息过大");
+        idx.columns().add(column);
+    }
+
+    private void sqliteColumns() throws SQLException {
+        String prefix = "PRAGMA " + db.quote(catalog) + ".";
+        String table = "(" + db.quote(req.table) + ")";
+        select(prefix + "table_xinfo" + table, rs -> {
+            if (rs.getInt("hidden") == 1) return true;
+            Column c = new Column();
+            c.name = rs.getString("name");
+            c.type = rs.getString("type");
+            readType(c);
+            c.keyPosition = rs.getInt("pk");
+            c.primaryKey = c.keyPosition > 0;
+            c.nullable = rs.getInt("notnull") == 0;
+            c.defaultValue = rs.getString("dflt_value");
+            c.generated = rs.getInt("hidden") >= 2;
+            addColumn(c);
+            return true;
+        });
+        List<Column> keys = out.columns.stream().filter(c -> c.primaryKey).toList();
+        // Only a rowid alias receives an implicit value. WITHOUT ROWID and
+        // INTEGER PRIMARY KEY DESC have a distinct PK index, even for one key.
+        if (keys.size() == 1 && "INTEGER".equalsIgnoreCase(keys.get(0).type)) keys.get(0).autoIncrement = true;
+        // Let SQLite expand both PRAGMAs in a single statement instead of one
+        // round trip per index. Bind the catalog for attached databases too.
+        Map<String,DbIndex> indexes = new LinkedHashMap<>();
+        select("""
+            SELECT il.name, il."unique", ic.name, il.origin
+              FROM pragma_index_list(?, ?) il CROSS JOIN pragma_index_info(il.name, ?) ic
+             WHERE ic.name IS NOT NULL ORDER BY il.seq, ic.seqno
+            """, rs -> {
+            if (keys.size() == 1 && "pk".equals(rs.getString(4))) keys.get(0).autoIncrement = false;
+            addIndex(indexes,rs.getString(1),rs.getBoolean(2),rs.getString(3));
+            return true;
+        },req.table,catalog,catalog);
+        if (keys.size() == 1 && keys.get(0).autoIncrement) keys.get(0).nullable = false;
+        out.indexes.addAll(indexes.values());
+    }
+
+    // SHOW FULL COLUMNS on both servers can omit generated and identity
+    // flags. Read their canonical SHOW CREATE column lines, stopping before
+    // quoted literals so a default or a comment cannot set either flag.
+    private static final Pattern ANALYTIC_COLUMN = Pattern.compile(
+        "(?m)^[ \\t]*`((?:[^`\\r\\n]|``)++)`[ \\t]+([^'\"`\\r\\n]*)");
+    private static final Pattern ANALYTIC_ATTRIBUTE = Pattern.compile(
+        "(?i)\\s(AS|AUTO_INCREMENT)(?=[\\s(]|$)");
+
+    private static Map<String,String> analyticAttributes(String ddl) {
+        Map<String,String> attributes = new HashMap<>();
+        Matcher column = ANALYTIC_COLUMN.matcher(ddl);
+        while (column.find()) {
+            Matcher attribute = ANALYTIC_ATTRIBUTE.matcher(column.group(2));
+            if (attribute.find())
+                attributes.put(column.group(1).replace("``","`"),attribute.group(1).toUpperCase(Locale.ROOT));
+        }
+        return attributes;
+    }
+
+    private void analyticColumns() throws SQLException {
+        String table = db.qualified(req);
+        // OLAP sort keys are not necessarily unique. Do not offer edits based
+        // on a DUPLICATE KEY or AGGREGATE KEY as if it were a primary key.
+        String ddl = DbSession.optional(() -> scalar("SHOW CREATE TABLE " + table,2),"");
+        boolean unique = Pattern.compile("(?im)^\\s*(PRIMARY|UNIQUE)\\s+KEY\\s*\\(").matcher(ddl).find();
+        Map<String,String> attributes = req.objectType.toUpperCase(Locale.ROOT).contains("VIEW")
+            ? Map.of() : analyticAttributes(ddl);
+        Each column = rs -> {
+            Column c = new Column();
+            c.name = rs.getString("Field");
+            c.type = rs.getString("Type");
+            readType(c);
+            c.nullable = !"NO".equalsIgnoreCase(rs.getString("Null"));
+            String key = rs.getString("Key");
+            c.primaryKey = "PRI".equalsIgnoreCase(key) || (unique && ("YES".equalsIgnoreCase(key) || "true".equalsIgnoreCase(key)));
+            c.defaultValue = rs.getString("Default");
+            c.comment = DbSession.optional(() -> rs.getString("Comment"),"");
+            String extra = DbSession.optional(() -> rs.getString("Extra"),"").toLowerCase(Locale.ROOT);
+            String attribute = attributes.get(c.name);
+            c.autoIncrement = extra.contains("auto_increment") || "AUTO_INCREMENT".equals(attribute);
+            c.generated = extra.contains("generated") && !extra.contains("default_generated") || "AS".equals(attribute);
+            addColumn(c);
+            return true;
+        };
+        try { select("SHOW FULL COLUMNS FROM " + table,column); }
+        catch (SQLException e) {
+            if (!out.columns.isEmpty() || db.transaction) throw e;
+            op.check();
+            select("DESC " + table,column);
+        }
+        Map<String,DbIndex> indexes = new LinkedHashMap<>();
+        try {
+            select("SHOW INDEX FROM " + table, rs -> {
+                String name = rs.getString("Key_name"), field = rs.getString("Column_name");
+                // Doris returns an empty Non_unique cell even for INVERTED
+                // and BITMAP indexes. Neither index enforces uniqueness.
+                if (name != null && field != null)
+                    addIndex(indexes,name,!db.engine.equals("doris") && !rs.getBoolean("Non_unique"),field);
+                return true;
+            });
+        } catch (SQLException unsupported) {
+            op.check();
+            out.message = "当前驱动未返回索引信息，可查看原生 DDL";
+        }
+        out.indexes.addAll(indexes.values());
+    }
+
+    private void clickhouseColumns() throws SQLException {
+        select("SELECT name, type, default_expression, comment, default_kind FROM system.columns "
+                + "WHERE database = ? AND table = ? ORDER BY position", rs -> {
+            Column c = new Column();
+            c.name = rs.getString(1);
+            c.type = rs.getString(2);
+            readType(c);
+            c.nullable = c.type.startsWith("Nullable(");
+            c.defaultValue = rs.getString(3);
+            c.comment = rs.getString(4);
+            c.generated = Set.of("MATERIALIZED","ALIAS","EPHEMERAL").contains(rs.getString(5));
+            addColumn(c);
+            return true;
+        },catalog,req.table);
+    }
+
+    private static final Pattern SIZE = Pattern.compile("\\(\\s*([0-9]{1,9})\\s*(?:,\\s*([0-9]{1,9})\\s*)?\\)");
+
+    static void readType(Column col) {
+        String base = col.type == null ? "" : SqlText.baseType(col.type);
+        col.jdbcType = switch (base) {
+            case "STRING","TEXT","VARCHAR2" -> Types.VARCHAR;
+            case "INT","INT32","UINT32" -> Types.INTEGER;
+            case "UINT64","INT64" -> Types.BIGINT;
+            case "LARGEINT","INT128","UINT128","INT256","UINT256" -> Types.NUMERIC;
+            case "INT16","UINT16" -> Types.SMALLINT;
+            case "INT8","UINT8" -> Types.TINYINT;
+            case "DATEV2","DATE32" -> Types.DATE;
+            case "DATETIME","DATETIMEV2","DATETIME64","TIMESTAMP WITHOUT TIME ZONE" -> Types.TIMESTAMP;
+            case "TIMESTAMP WITH TIME ZONE" -> Types.TIMESTAMP_WITH_TIMEZONE;
+            case "TIME WITH TIME ZONE" -> Types.TIME_WITH_TIMEZONE;
+            case "TIME WITHOUT TIME ZONE" -> Types.TIME;
+            case "FLOAT32" -> Types.FLOAT;
+            case "FLOAT64","DOUBLE PRECISION" -> Types.DOUBLE;
+            case "DEC","FIXED","DECIMALV2","DECIMALV3" -> Types.DECIMAL;
+            case "BOOL" -> Types.BOOLEAN;
+            default -> {
+                try { yield JDBCType.valueOf(base).getVendorTypeNumber(); }
+                catch (IllegalArgumentException unknown) { yield Types.OTHER; }
+            }
+        };
+        if (col.type == null || col.type.indexOf('(') < 0) return;
+        switch (col.jdbcType) {
+            case Types.CHAR, Types.VARCHAR, Types.BINARY, Types.VARBINARY, Types.DECIMAL, Types.NUMERIC -> {
+                Matcher size = SIZE.matcher(col.type);
+                if (size.find()) {
+                    col.size = Integer.parseInt(size.group(1));
+                    if (size.group(2) != null) col.scale = Integer.parseInt(size.group(2));
+                }
+            }
+        }
+    }
+}

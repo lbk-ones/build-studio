@@ -3,6 +3,7 @@
 
 export type {
     AgentCertificate,
+    AgentDatabaseSetup,
     AgentDeployRequest,
     AgentDeployResult,
     AgentExecutionPage,
@@ -20,6 +21,12 @@ export type {
     Component,
     Credential,
     CredentialRequest,
+    DatabaseExport,
+    DatabaseFileProgress,
+    DatabaseImport,
+    DatabasePreview,
+    DatabaseProfile,
+    DatabaseSettings,
     Day,
     Execution,
     ExecutionPage,

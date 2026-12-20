@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentConfigJSON } from '../src/agentSetup.ts'
+import { agentConfigJSON, agentTags, databaseSetupIssue } from '../src/agentSetup.ts'
 
 test('一键部署的 Shell 设置实时反映在配置预览，切换到手动部署不改变原模板', () => {
   const template = {
@@ -17,4 +17,24 @@ test('一键部署的 Shell 设置实时反映在配置预览，切换到手动�
   assert.equal(manual.tlsCertFile, '/etc/buildstudio/tls/server.crt')
   assert.deepEqual(manual.shell, { enabled: false, allowlistEnabled: false, allowlist: {} })
   assert.equal(template.shell.enabled, false)
+})
+
+test('手工和 SSH 部署使用一致的数据库限制，关闭中转还原模板', () => {
+  const template = {
+    shell: { enabled: false, allowlistEnabled: false, allowlist: {} },
+    database: { enabled: false, readOnly: false, fileAccess: false, allowedHosts: [], idleMinutes: 30, maxSessions: 6 },
+  }
+  const database = { enabled: true, fileAccess: true, readOnly: true, maxSessions: 3, idleMinutes: 7,
+    allowedHosts: agentTags('db.internal:3306， [::1]:5432 db.internal:3306') }
+  assert.equal(databaseSetupIssue(database), '')
+  assert.deepEqual(database.allowedHosts, ['db.internal:3306', '[::1]:5432'])
+  const preview = (dir, policy) => JSON.parse(agentConfigJSON(template, 'https://builder:18765', dir, false, policy))
+  assert.deepEqual(preview(undefined, database).database, database)
+  assert.deepEqual(preview('/etc/agent', database).database, database)
+  assert.deepEqual(preview(undefined, { ...database, enabled: false }).database, template.database)
+  for (const entry of ['db:0', 'abc', '*:1234', 'db:99999', 'db:0001', '::1:8080', 'http://host:1234']) {
+    assert.ok(databaseSetupIssue({ ...database, allowedHosts: [entry] }), entry)
+  }
+  assert.ok(databaseSetupIssue({ ...database, idleMinutes: 1441 }))
+  assert.ok(databaseSetupIssue({ ...database, maxSessions: 0 }))
 })
