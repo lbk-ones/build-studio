@@ -55,6 +55,12 @@ JDBC 驱动、Agent 传输和前端显示分别控制缓冲。编辑器查询在
 - Flight SQL JDBC 20.0.0 的独立 JAR 包含 Netty 4.2.20。[Netty 的 JDK 25 默认行为](https://netty.io/4.2/xref/io/netty/util/internal/PlatformDependent0.html#645)会使该版 Arrow 分配首个缓冲区失败，典型现象是 `USE` 报 `Failed to read message`。工作进程仅对 `org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver` 设置其内部重命名后的 `org.apache.arrow.driver.jdbc.shaded.io.netty.noUnsafe=false` 属性。其他驱动和宿主 JVM 不受影响。升级 Arrow 时需复测真实结果读取并检查是否仍需此兼容设置。
 - TiDB 由 [SHOW TABLE NEXT_ROW_ID](https://docs.pingcap.com/tidb/stable/sql-statement-show-table-next-rowid/) 补充识别 `AUTO_RANDOM` 列。提取和回放 DDL 时保留 `/*T!…*/` 指令。只读查询会拒绝可执行注释，表结构回放须使用有建表权限的可写连接。
 
+## 达梦与华为 GaussDB
+
+- 达梦连接读取 `ID_CODE()` 补充 JDBC 的通用版本号，按当前模式精确查找对象。只读连接要求驱动确认 `isReadOnly()`。`EXPLAIN` 文本由 [DamengPlan](java/DamengPlan.java) 通过驱动公开的 `getExplain()` 提取和分页。`EXPLAIN [AS 名称] FOR` 写入计划表，限可写连接使用。DDL 前会先提交已有改动，详见[达梦的事务说明](https://eco.dameng.com/community/post/20260715203532HHMRKBZQG95W8JZ7ME)。
+- DM8 默认模式和 Oracle 兼容模式的 DATE 分别按驱动报告的 DATE 或 TIMESTAMP 处理。对带时区的时间字段，统一列目录和结果集使用的 JDBC 类型。`scale` 保留数据库声明的小数精度，0 与缺失值分开传递。BLOB 和 CLOB 的乐观锁检查使用 `DBMS_LOB.COMPARE`。
+- GaussDB 使用 `version()` 获取真实内核版本，按 `SHOW sql_compatibility` 选择模式。原生 `pg_get_tabledef` 和 `pg_get_viewdef` 提供服务端定义。GaussDB 与 openGauss 共用[时间和位串参数绑定](java/GaussDB.java)，分别处理 DATEA、时间偏移、位串的前导零和 Dolphin 对输入类型的要求。
+
 ## PostgreSQL
 
 - 每个连接仅访问当前数据库。模式、表、普通视图和物化视图通过系统目录按名称搜索，在服务器端分页。`%` 和 `_` 按名称中的普通字符匹配。切换 `search_path` 后，未指定模式的请求会使用当前有效模式。

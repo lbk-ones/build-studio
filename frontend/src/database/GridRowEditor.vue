@@ -161,7 +161,7 @@ async function save() {
           <div class="field-info">
             <b :title="field.column.name"><KeyRound v-if="field.column.primaryKey" :size="12" />{{ field.column.name }}</b>
             <small>{{ field.column.type }}
-              {{ generated(engine, field.column) ? ' · 生成列' : field.column.autoIncrement ? ' · 自增' : field.column.primaryKey ? ' · 主键' : !field.column.nullable ? ' · 必填' : '' }}
+              {{ field.column.autoIncrement ? ' · 自增' : generated(engine, field.column) ? ' · 生成列' : field.column.primaryKey ? ' · 主键' : !field.column.nullable ? ' · 必填' : '' }}
             </small>
             <small v-if="field.column.comment" :title="field.column.comment" class="truncate">{{ field.column.comment }}</small>
           </div>
@@ -169,7 +169,7 @@ async function save() {
           <template v-else>
             <div class="field-input">
               <textarea :value="field.kind === 'value' ? field.text : ''" :disabled="saving || blocked" :aria-label="field.column.name"
-                :placeholder="hint(field)" :title="fieldHint(fieldType(field))" spellcheck="false"
+                :placeholder="hint(field)" :title="fieldHint(fieldType(field), engine)" spellcheck="false"
                 :rows="field.text.length > 66 || field.text.includes('\n') ? 3 : 1" @input="input(field, $event)" />
               <small v-if="submitted && errorFor(field)" class="invalid">{{ errorFor(field) }}</small>
               <small v-else-if="updating && fieldChanged(field)" class="truncate" :title="previous(field)">原值　{{ previous(field) }}</small>

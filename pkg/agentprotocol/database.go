@@ -76,6 +76,7 @@ type DBColumn struct {
 	AutoIncrement bool   `json:"autoIncrement"`
 	Generated     bool   `json:"generated"`
 	Size          int    `json:"size"`
+	Scale         *int   `json:"scale,omitempty"`
 	JDBCType      int    `json:"jdbcType"`
 }
 

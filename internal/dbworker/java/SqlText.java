@@ -62,7 +62,7 @@ final class SqlText {
         List<Integer> planMarkers = null;
         int end = -1;
         int depth = 0;
-        boolean ordered = false;
+        boolean ordered = false, dmExplain = false;
         boolean backslash = false;
         for (int i=0; i<sql.length();) {
             char c = sql.charAt(i);
@@ -179,6 +179,11 @@ final class SqlText {
             if (depth == 0 && word.equals("ORDER")) ordered = true;
             backslash = pg && word.equals("E");
             if (restricted) {
+                // EXPLAIN [AS name] FOR writes plan rows on DM8. The plain
+                // EXPLAIN form returns plan text without modifying the DB.
+                if (dmExplain && !PLAN.contains(word))
+                    throw new SQLException("达梦 EXPLAIN FOR 需要写入计划表，只读连接请使用 EXPLAIN","25006");
+                dmExplain = engine.equals("dm") && first == null && word.equals("EXPLAIN");
                 afterFetch = word.equals("FETCH");
                 if (first == null && (tsql || plsql || engine.equals("db2"))
                         && (word.equals("BEGIN") || word.equals("DECLARE"))) throw denied();
@@ -379,6 +384,8 @@ final class SqlText {
     private static void set(PreparedStatement stmt, int i, String type, String value, String engine)
             throws SQLException {
         if (engine.equals("postgresql") && Postgres.bind(stmt,i,type,value)) return;
+        if ((engine.equals("gaussdb") || engine.equals("opengauss"))
+                && GaussDB.bind(stmt,i,type,value,engine.equals("opengauss"))) return;
         if (value == null) {
             int code;
             try { code = JDBCType.valueOf(type).getVendorTypeNumber(); }
@@ -425,7 +432,7 @@ final class SqlText {
                     // A mode a DATE declaration is reported as TIMESTAMP.
                     LocalDateTime dateTime = value.length() == 10
                         ? LocalDate.parse(value).atStartOfDay() : LocalDateTime.parse(value.replace(' ','T'));
-                    if (engine.equals("h2")) stmt.setObject(i,dateTime);
+                    if (engine.equals("h2") || engine.equals("dm")) stmt.setObject(i,dateTime);
                     else stmt.setTimestamp(i,Timestamp.valueOf(dateTime));
                 }
             }
@@ -449,7 +456,8 @@ final class SqlText {
         }
     }
 
-    private static String normalizeOffset(String value) {
+    static String normalizeOffset(String value) {
+        if (value.endsWith(" Z")) return value.substring(0,value.length()-1).stripTrailing()+"Z";
         int sign = Math.max(value.lastIndexOf('+'),value.lastIndexOf('-'));
         if (sign < 5) return value;
         // Some JDBC drivers format a numeric offset as +08, +0830 or " +08:30".

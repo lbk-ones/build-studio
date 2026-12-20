@@ -1,6 +1,7 @@
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
+import java.sql.Types;
 import java.util.*;
 
 // Private pipe format. Keep in sync with wire.go, never emit driver logs on it.
@@ -86,6 +87,8 @@ final class Wire {
             out.writeBoolean(col.generated);
             out.writeInt(col.size);
             out.writeInt(col.jdbcType);
+            out.writeBoolean(col.scale != null);
+            if (col.scale != null) out.writeInt(col.scale);
         }
         out.writeInt(result.rows.size());
         for (String[] row : result.rows) {
@@ -220,9 +223,17 @@ final class Reply {
 final class Column {
     String name, type, defaultValue, comment;
     boolean nullable, primaryKey, autoIncrement, generated;
-    int size, jdbcType, scale, keyPosition;
+    int size, jdbcType, keyPosition;
+    Integer scale;
+    boolean supportsScale() {
+        return switch (jdbcType) {
+            case Types.DECIMAL, Types.NUMERIC, Types.TIME, Types.TIME_WITH_TIMEZONE,
+                 Types.TIMESTAMP, Types.TIMESTAMP_WITH_TIMEZONE -> true;
+            default -> false;
+        };
+    }
     int jsonBytes() {
-        return 192 + Wire.jsonBytes(name) + Wire.jsonBytes(type)
+        return 216 + Wire.jsonBytes(name) + Wire.jsonBytes(type)
             + Wire.jsonBytes(defaultValue) + Wire.jsonBytes(comment);
     }
 }

@@ -73,6 +73,19 @@ func TestJDBC(t *testing.T) {
 			t.Run("foreign-keys", func(t *testing.T) { testForeignKeys(t, s, info, item.engine) })
 			t.Run("typed-edit", func(t *testing.T) { testTypedEdit(t, s, info, item.engine, "bst_typed") })
 			if item.engine == "h2" {
+				t.Run("column-scale", func(t *testing.T) {
+					run(t, s, p.DBRequest{Action: "query", SQL: "CREATE TABLE SCALES (n DECIMAL(18,2), stamp TIMESTAMP(0), txt VARCHAR(10))"})
+					for _, req := range []p.DBRequest{
+						{Action: "describe", Schema: info.Schema, Table: "SCALES"},
+						{Action: "query", SQL: "SELECT * FROM SCALES"},
+					} {
+						cols := run(t, s, req).Columns
+						if len(cols) != 3 || cols[0].Scale == nil || *cols[0].Scale != 2 ||
+							cols[1].Scale == nil || *cols[1].Scale != 0 || cols[2].Scale != nil {
+							t.Fatalf("%s: column scale missing or unexpected: %+v", req.Action, cols)
+						}
+					}
+				})
 				t.Run("unsupported-keys", func(t *testing.T) { testUnsupportedKeys(t, cfg, classes) })
 				t.Run("catalog-ddl", func(t *testing.T) { testCatalogDefinition(t, cfg, classes) })
 			}

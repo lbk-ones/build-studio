@@ -17,6 +17,7 @@ export type RowEdit = {
   row: number
 }
 const mysql = new Set(['mysql', 'mariadb', 'oceanbase', 'tidb'])
+const gauss = new Set(['gaussdb', 'gaussdb-b', 'opengauss', 'opengauss-b'])
 const binary = /^(BLOB|BINARY|VARBINARY|BINARY VARYING|LONGVARBINARY|BYTEA|RAW|LONG RAW|IMAGE|TINYBLOB|MEDIUMBLOB|LONGBLOB|BINARY LARGE OBJECT)$/
 const integral = /^(INTEGER|INT|INT2|INT4|INT8|SMALLINT|TINYINT|MEDIUMINT|BIGINT|INT16|INT32|INT64|SERIAL|BIGSERIAL|U?INT(8|16|32|64|128|256))(\s+UNSIGNED)?$/
 const decimal = /^(NUMERIC|DECIMAL|NUMBER|MONEY|DECFLOAT|FLOAT|REAL|DOUBLE|DOUBLE PRECISION|FLOAT(4|8|32|64))$/
@@ -80,7 +81,7 @@ export function editBlock(engine: string, columns: Column[], result: Response, r
 }
 
 export function generated(engine: string, column: Column) {
-  return column.generated || (engine === 'iris' && column.autoIncrement) ||
+  return column.generated || ((engine === 'iris' || engine === 'dm') && column.autoIncrement) ||
     (engine === 'sqlserver' && /^(TIMESTAMP|ROWVERSION)$/.test(baseType(column)))
 }
 export function locked(engine: string, mode: EditMode, column: Column) {
@@ -106,7 +107,7 @@ export function fieldChanged(field: GridField) {
   return field.kind === 'default' || (field.kind === 'null' ? null : field.text) !== field.original
 }
 function pgBits(type: string, engine: string) {
-  return engine === 'postgresql' && /^(BIT|VARBIT|BIT VARYING)$/.test(type)
+  return (engine === 'postgresql' || gauss.has(engine)) && /^(BIT|VARBIT|BIT VARYING)$/.test(type)
 }
 
 export function fieldHint(type: string, engine = '') {
@@ -118,6 +119,7 @@ export function fieldHint(type: string, engine = '') {
   if (type === 'INET' || type === 'CIDR') return 'IP 地址或网络，例如 192.0.2.0/24'
   if (pgBits(type, engine)) return '位串，例如 01011'
   if (type === 'DATE') return 'YYYY-MM-DD'
+  if (type === 'DATEA') return 'YYYY-MM-DD HH:mm:ss，例如 2024-02-29 20:21:22 AD'
   if (dateTime.test(type)) return 'YYYY-MM-DD HH:mm:ss[.fff]'
   if (type.startsWith('TIME') && !type.startsWith('TIMESTAMP')) return 'HH:mm:ss[.fff]'
   if (bool.test(type)) return 'true / false，或 1 / 0'
@@ -127,6 +129,27 @@ export function fieldHint(type: string, engine = '') {
   return '输入值，留空表示空字符串'
 }
 
+function validDate(text: string) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(text)) return false
+  const date = new Date(text)
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === text
+}
+const localTime = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?$/
+const offsetTime = /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})? ?(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/
+
+function timePrecision(engine: string, column: Column, type: string, text: string) {
+  if (!gauss.has(engine) && engine !== 'dm') return ''
+  // DM TIMESTAMP(9) round-trips nanoseconds. TIME tops out at microseconds.
+  // GaussDB and openGauss can report TIME(0) and TIMESTAMP(0). This is
+  // distinct from older Agents omitting scale in the response.
+  const limit = engine === 'dm' && (type.startsWith('TIMESTAMP') || type === 'DATETIME') ? 9 : 6
+  const scale = column.scale != null && Number.isInteger(column.scale) && column.scale >= 0
+    ? Math.min(limit, column.scale) : limit
+  const fraction = text.match(/\.(\d+)/)?.[1]?.replace(/0+$/, '') || ''
+  if ((type === 'DATEA' || scale === 0) && fraction) return type + ' 只保留到秒，请移除小数秒'
+  return fraction.length > scale ? `小数秒精度不能超过 ${scale} 位` : ''
+}
+
 export function validateField(engine: string, field: GridField): string {
   const { column, kind, text } = field
   if (kind === 'null') return !column.nullable ? '该列不可为 NULL' : ''
@@ -134,14 +157,40 @@ export function validateField(engine: string, field: GridField): string {
   const type = paramType(column, engine)
   if (engine === 'hive' && /^(ARRAY|MAP|STRUCT|UNIONTYPE)(?:\b|<)/.test(type))
     return 'Hive 复杂类型请在 SQL 编辑器中使用原生表达式写入'
-  if (pgBits(type, engine)) return /^[01]*$/.test(text) ? '' : '位串只能包含 0 和 1'
+  if (pgBits(type, engine)) {
+    if (!/^[01]*$/.test(text)) return '位串只能包含 0 和 1'
+    if (column.size > 0 && type === 'BIT' && text.length !== column.size) return `位串需要 ${column.size} 位`
+    if (column.size > 0 && text.length > column.size) return `位串长度不能超过 ${column.size} 位`
+    return ''
+  }
   if (type === 'UUID' && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(text)) return '请输入有效的 UUID'
-  if (engine === 'postgresql' && /^(?:TIMESTAMPTZ|TIMETZ|TIME(STAMP)? WITH TIME ZONE)$/.test(type)) {
+  const nativeDates = engine === 'dm' || gauss.has(engine)
+  if ((nativeDates || engine === 'postgresql') && /^(?:TIMESTAMPTZ|TIMETZ|TIME(STAMP)? WITH TIME ZONE)$/.test(type)) {
     const stamp = type.startsWith('TIMESTAMP')
     const time = stamp ? text.slice(11) : text
-    if ((stamp && !/^\d{4}-\d\d-\d\d[ T]/.test(text)) ||
-        !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:0\d|1[0-5])(?::?[0-5]\d)?)$/.test(time))
+    if ((stamp && (!validDate(text.slice(0, 10)) || !/[ T]/.test(text[10]))) || !offsetTime.test(time))
       return '请填写带时区的' + (stamp ? '时间戳，例如 2026-01-01 12:00:00+08:00' : '时间，例如 12:00:00+08:00')
+    if (engine === 'dm') {
+      const zone = time.match(/([+-])(\d{2})(?::?(\d{2}))?$/)
+      if (zone) {
+        const minutes = (zone[1] === '-' ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3] || 0))
+        if (minutes <= -13 * 60 || minutes > 14 * 60) return '达梦时区偏移范围为 -12:59 至 +14:00'
+      }
+    }
+    return timePrecision(engine, column, type, text)
+  }
+  if (nativeDates) {
+    if (type === 'DATE') return validDate(text) ? '' : '请填写有效日期 YYYY-MM-DD'
+    if (/^(TIME|TIME WITHOUT TIME ZONE)$/.test(type))
+      return localTime.test(text) ? timePrecision(engine, column, type, text) : '请填写有效时间 HH:mm:ss'
+    if (type === 'DATEA' || dateTime.test(type)) {
+      // GaussDB A-mode DATE is a date with a clock and may include the era.
+      const stamp = type === 'DATEA' ? text.replace(/ AD$/i, '') : text
+      if (!validDate(stamp.slice(0, 10)) ||
+          (stamp.length > 10 && (!/[ T]/.test(stamp[10]) || !localTime.test(stamp.slice(11)))))
+        return '请填写有效日期时间 YYYY-MM-DD HH:mm:ss'
+      return timePrecision(engine, column, type, stamp)
+    }
   }
   if (type === 'BINARY' && !/^0x(?:[\da-f]{2})*$/i.test(text)) return '需要 0x 开头的偶数位十六进制字节'
   if (integral.test(type) && !/^[+-]?\d+$/.test(text)) return '请输入整数'
@@ -218,6 +267,8 @@ export function editRequest(edit: RowEdit, fields: GridField[]): Request {
       const old = originals![i]
       if (old === null) return key + ' IS NULL'
       const type = paramType(column, engine)
+      if (engine === 'dm' && ([2004, 2005].includes(column.jdbcType) || /^(BLOB|CLOB)$/.test(baseType(column))))
+        return `DBMS_LOB.COMPARE(${key}, ${bind(column, old)}) = 0`
       if (['postgresql', 'opengauss', 'opengauss-b'].includes(dialect(engine).language) && (type === 'JSON' || column.jdbcType === 2002))
         return `CAST(${key} AS TEXT) = ${bind(column, old, 'VARCHAR')}`
       if (mysql.has(engine) && /^(VAR)?CHAR|TEXT|ENUM|SET|JSON/.test(type))

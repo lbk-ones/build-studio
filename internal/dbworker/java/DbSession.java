@@ -98,8 +98,10 @@ final class DbSession {
         if (readOnly) {
             if (sqlite) {
                 try (Statement stmt = conn.createStatement()) { stmt.execute("PRAGMA query_only=ON"); }
-            } else if (engine.equals("postgresql")) {
+            } else if (engine.equals("postgresql") || engine.equals("dm")) {
                 conn.setReadOnly(true);
+                if (engine.equals("dm") && !conn.isReadOnly())
+                    throw new SQLException("达梦驱动未启用只读模式，请检查连接兼容设置","25006");
             } else {
                 optional(() -> { conn.setReadOnly(true); return true; },false);
             }
@@ -130,14 +132,26 @@ final class DbSession {
                 }
             },out.version);
             out.version = build.replaceFirst("(?i)^.*?-TiDB-v?", "");
-        } else if (engine.equals("opengauss")) {
-            out.product = "openGauss";
+        } else if (engine.equals("dm")) {
+            // The JDBC metadata only reports the generic 8.0.0.0. ID_CODE
+            // is also available to ordinary users who cannot query V$VERSION.
+            String build = optional(() -> {
+                try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery("SELECT ID_CODE() FROM DUAL")) {
+                    return rs.next() ? rs.getString(1) : null;
+                }
+            },"").strip().replaceFirst("^-+","");
+            if (!build.isEmpty()) out.version = out.version.isEmpty() ? build : out.version + " (" + build + ")";
+        } else if (engine.equals("opengauss") || engine.equals("gaussdb")) {
+            boolean gaussDB = engine.equals("gaussdb");
+            out.product = gaussDB ? "GaussDB" : "openGauss";
             String build = optional(() -> {
                 try (Statement stmt = conn.createStatement(); ResultSet rs = stmt.executeQuery("SELECT version()")) {
                     return rs.next() ? rs.getString(1) : null;
                 }
             },"");
-            Matcher version = Pattern.compile("(?i)openGauss\\s+([^\\s)]+)").matcher(build);
+            // The GaussDB JDBC metadata can report 9.2.4 for kernel 507.0.T1.
+            String product = gaussDB ? "GaussDB\\s+Kernel" : "openGauss";
+            Matcher version = Pattern.compile("(?i)" + product + "\\s+([^\\s)]+)").matcher(build);
             if (version.find()) out.version = version.group(1);
         }
         return withContext(out);
@@ -248,16 +262,18 @@ final class DbSession {
                 if (explain) yield explain(op,req,parsed);
                 if (browse) yield firstPage(op,req.limit,new PostgresBrowse(this,req,parsed));
                 if (export && !transaction && engine.equals("postgresql")) yield streamExport(op,req,sql);
-                Reply result = query(op,req,sql);
+                Reply result = query(op,req,sql,parsed.verb().equals("EXPLAIN"));
                 // Do not issue a second SELECT after DML. It would invalidate
                 // ROW_COUNT() and similar session-specific diagnostics.
                 switch (parsed.verb()) {
                     case "USE","SET","RESET","ALTER","DISCARD" -> refreshContext();
                 }
-                if (transaction && (mysql || engine.equals("h2") || engine.equals("oracle"))) {
+                if (transaction && (mysql || engine.equals("h2") || engine.equals("oracle") || engine.equals("dm"))) {
                     switch (parsed.verb()) {
                         case "CREATE","ALTER","DROP","TRUNCATE","RENAME","GRANT","REVOKE" ->
-                            result.message = "此类语句可能导致数据库隐式提交，事务标志仅表示 JDBC 自动提交已关闭";
+                            result.message = engine.equals("dm")
+                                ? "达梦执行 DDL 前会隐式提交此前的操作。DDL 本身能否回滚取决于 DDL_AUTO_COMMIT 等设置"
+                                : "此类语句可能导致数据库隐式提交，事务标志仅表示 JDBC 自动提交已关闭";
                     }
                 }
                 yield result;
@@ -344,6 +360,13 @@ final class DbSession {
     }
 
     private Reply query(Operation op, Request req, String sql) throws Exception {
+        return query(op,req,sql,false);
+    }
+
+    private Reply query(Operation op, Request req, String sql, boolean explain) throws Exception {
+        boolean dmPlan = explain && engine.equals("dm");
+        if (dmPlan && req.params.length > 0)
+            throw new SQLException("达梦 EXPLAIN 不支持 JDBC 参数，请在编辑器中填写查询常量","0A000");
         // Keep extended protocol fetches for ordinary openGauss transaction
         // reads. Do not treat a native JSON ? operator as a bind marker.
         boolean cursorRead = transaction && engine.equals("opengauss") && !sql.contains("?")
@@ -364,6 +387,7 @@ final class DbSession {
             op.check();
             boolean rows = bind ? ((PreparedStatement)stmt).execute() : stmt.execute(sql);
             if (!rows) {
+                if (dmPlan) return firstPage(op,req.limit,new DamengPlan(stmt));
                 Reply out = new Reply();
                 out.affected = Math.max(0,optional(stmt::getLargeUpdateCount,(long)stmt.getUpdateCount()));
                 return out;
@@ -460,7 +484,7 @@ final class DbSession {
             case "sqlite": return query(op,req,"EXPLAIN QUERY PLAN " + sql);
             case "sqlserver": return EnterprisePlan.sqlServer(this,op,req,parsed);
             case "oracle", "db2": return EnterprisePlan.explain(this,op,req,sql);
-            default: return query(op,req,"EXPLAIN " + sql);
+            default: return query(op,req,"EXPLAIN " + sql,true);
         }
     }
 

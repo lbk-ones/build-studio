@@ -40,13 +40,14 @@ const olap = 'BIGINT INT SMALLINT TINYINT LARGEINT DECIMAL DOUBLE FLOAT VARCHAR 
 const types: Record<string, string> = {
   mysql, mariadb: mysql, tidb: mysql, oceanbase: mysql,
   doris: olap, starrocks: olap,
-  opengauss: pg, gaussdb: pg, 'opengauss-b': pg + ' DATETIME JSON JSONB', kingbase: pg, vastbase: pg,
+  opengauss: pg, 'opengauss-b': pg + ' DATETIME JSON JSONB', kingbase: pg, vastbase: pg,
+  gaussdb: pg + ' JSON JSONB', 'gaussdb-b': pg + ' JSON JSONB',
   postgres: postgresql, postgresql,
   hive: 'BIGINT INT SMALLINT TINYINT DECIMAL DOUBLE FLOAT STRING VARCHAR CHAR DATE TIMESTAMP BOOLEAN BINARY',
   iris: 'BIGINT INTEGER SMALLINT TINYINT NUMERIC DOUBLE_PRECISION REAL VARCHAR CHAR DATE TIME TIMESTAMP BIT VARBINARY',
   clickhouse: 'UInt64 UInt32 UInt16 UInt8 Int64 Int32 Int16 Int8 Float32 Float64 Decimal String Bool Date DateTime UUID',
   oracle: 'NUMBER INTEGER BINARY_FLOAT BINARY_DOUBLE VARCHAR2 NVARCHAR2 CHAR DATE TIMESTAMP CLOB BLOB RAW',
-  dm: 'BIGINT INT SMALLINT DECIMAL DOUBLE VARCHAR VARCHAR2 CHAR BIT DATE DATETIME TIMESTAMP CLOB BLOB',
+  dm: 'BIGINT INT INTEGER SMALLINT DECIMAL DOUBLE VARCHAR VARCHAR2 CHAR BIT DATE TIME DATETIME TIMESTAMP CLOB BLOB',
   db2: 'BIGINT INTEGER SMALLINT DECIMAL DOUBLE REAL VARCHAR CHAR DATE TIMESTAMP TIME CLOB BLOB',
   h2: 'BIGINT INTEGER SMALLINT DECIMAL DOUBLE REAL VARCHAR CHAR BOOLEAN DATE TIME TIMESTAMP UUID CLOB BLOB',
   sqlserver: 'BIGINT INT SMALLINT TINYINT DECIMAL FLOAT REAL NVARCHAR VARCHAR CHAR NCHAR BIT DATE DATETIME2 TIME UNIQUEIDENTIFIER VARBINARY',
@@ -61,14 +62,16 @@ export function fieldTypes(engine: string): readonly string[] {
   return typeLists.get(Object.hasOwn(types, engine) ? types[engine] : generic)!
 }
 export function isOlap(engine: string) { return engine === 'doris' || engine === 'starrocks' }
+export function isDolphin(engine: string) { return engine === 'opengauss-b' || engine === 'gaussdb-b' }
 
 export function templateNote(engine: string) {
   if (!Object.hasOwn(types, engine)) return '通用 SQL 模板，请按数据库语法核对类型和约束。'
   if (engine === 'oceanbase') return 'MySQL 租户模板，请核对当前租户的兼容模式。'
   if (engine === 'hive') return 'Hive 表默认允许空值。主键不保证唯一，不生成主键和默认值约束。'
-  if (engine === 'opengauss-b') return 'B 兼容模式使用反引号限定模式名、表名和列名。自增列使用 AUTO_INCREMENT。'
+  if (isDolphin(engine)) return 'B 兼容模式使用反引号限定模式名、表名和列名。自增列使用 AUTO_INCREMENT。'
+  if (engine === 'dm') return '达梦自增列使用 IDENTITY(1,1)，支持 INT、INTEGER 和 BIGINT。'
   if (engine === 'iris') return '使用当前 IRIS 命名空间中的 SQL 模式。IDENTITY 由服务器生成。'
-  if (['gbase', 'shenzhou', 'dm', 'kingbase', 'vastbase', 'gaussdb'].includes(engine))
+  if (['gbase', 'shenzhou', 'kingbase', 'vastbase'].includes(engine))
     return '方言模板，请按实例版本和兼容模式核对字段类型、默认值及约束。'
   return ''
 }
@@ -144,10 +147,11 @@ export function defaultModes(engine: string, field: Field): DefaultMode[] {
   if (!key && nullable) options.push('null')
   if (datetime.test(type)) options.push('now')
   if ((type === 'Date' || type === 'DATE') &&
-      ['sqlite', 'h2', 'postgres', 'postgresql', 'opengauss', 'opengauss-b', 'gaussdb', 'kingbase', 'vastbase', 'clickhouse', 'db2', 'doris'].includes(engine))
+      ['sqlite', 'h2', 'postgres', 'postgresql', 'opengauss', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'kingbase', 'vastbase', 'clickhouse', 'db2', 'doris', 'dm'].includes(engine))
     options.push('today')
   if (key && (
-    (integer.test(type) && ['mysql', 'mariadb', 'tidb', 'oceanbase', 'opengauss-b', 'sqlite', 'h2', 'sqlserver', 'db2', 'postgresql', 'postgres', 'iris'].includes(engine)) ||
+    (integer.test(type) && ['mysql', 'mariadb', 'tidb', 'oceanbase', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'sqlite', 'h2', 'sqlserver', 'db2', 'postgresql', 'postgres', 'iris'].includes(engine)) ||
+    (engine === 'dm' && /^(?:INT|INTEGER|BIGINT)$/.test(type)) ||
     (engine === 'oracle' && type === 'NUMBER' && field.scale === '0')
   )) options.push('identity')
   return options
@@ -172,11 +176,11 @@ function maxNameSize(engine: string) {
 }
 
 function identifierIssue(engine: string, name: string) {
-  if (engine === 'opengauss-b' && name.includes('`')) return 'B 兼容模式下名称不能包含反引号'
+  if (isDolphin(engine) && name.includes('`')) return 'B 兼容模式下名称不能包含反引号'
   if (invalidIdentifier(name)) return '名称不能留空，不能含首尾空白、换行或反斜杠'
   const max = maxNameSize(engine)
   if (max && Array.from(name).length > max) return `名称不能超过 ${max} 个字符`
-  if (['postgres', 'postgresql', 'opengauss', 'opengauss-b', 'gaussdb', 'vastbase'].includes(engine) &&
+  if (['postgres', 'postgresql', 'opengauss', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'vastbase'].includes(engine) &&
       new TextEncoder().encode(name).length > 63) return '名称的 UTF-8 长度不能超过 63 字节'
   return ''
 }
@@ -244,9 +248,9 @@ function defaultSQL(engine: string, field: Field) {
     case 'today': return ' DEFAULT ' + (engine === 'clickhouse' ? 'today()' : engine === 'db2' ? 'CURRENT DATE' : 'CURRENT_DATE')
     case 'identity':
       if (engine === 'sqlite') return ' PRIMARY KEY AUTOINCREMENT'
-      if (engine === 'sqlserver') return ' IDENTITY(1,1)'
+      if (engine === 'sqlserver' || engine === 'dm') return ' IDENTITY(1,1)'
       if (engine === 'iris') return ' IDENTITY'
-      if (['mysql', 'mariadb', 'tidb', 'oceanbase', 'opengauss-b'].includes(engine)) return ' AUTO_INCREMENT'
+      if (['mysql', 'mariadb', 'tidb', 'oceanbase', 'opengauss-b', 'gaussdb-b'].includes(engine)) return ' AUTO_INCREMENT'
       return ' GENERATED BY DEFAULT AS IDENTITY'
   }
 }
@@ -280,7 +284,7 @@ function columnDefinition(engine: string, field: Field, ids: Identifiers, adding
     (type === 'TIMESTAMP' && ['mysql', 'mariadb', 'tidb', 'oceanbase'].includes(engine))
   const constraint = nullable ? (explicitNull ? ' NULL' : '') : ' NOT NULL'
   if (adding && engine === 'db2' && defaults) defaults = ' WITH' + defaults
-  const constraintFirst = olap || ['mysql', 'mariadb', 'tidb', 'oceanbase', 'opengauss-b'].includes(engine) ||
+  const constraintFirst = olap || ['mysql', 'mariadb', 'tidb', 'oceanbase', 'opengauss-b', 'gaussdb-b'].includes(engine) ||
     (adding && (engine === 'db2' || engine === 'sqlserver'))
   const suffix = constraintFirst ? constraint + defaults : defaults + constraint
   return { sql: name + ' ' + sqlType + suffix, issue: '' }
@@ -294,7 +298,7 @@ export function buildTableDDL(target: Target, design: Design, ids: Identifiers):
   const fail = (issue: string, fieldId?: number) => ({ issue, fieldId, sql: '' })
   const tableIssue = identifierIssue(engine, design.name)
   if (tableIssue) return fail('表名 · ' + tableIssue)
-  if (engine === 'opengauss-b' && target.schema.includes('`')) return fail('B 兼容模式下模式名不能包含反引号')
+  if (isDolphin(engine) && target.schema.includes('`')) return fail('B 兼容模式下模式名不能包含反引号')
   if ([target.catalog, target.schema].some(value => value && /[\u0000-\u001f\u007f\\]/u.test(value)))
     return fail('当前库或模式名称含特殊字符，请在查询编辑器中手动核对')
   if (!fields.length) return fail('请至少添加一个字段')
@@ -380,9 +384,9 @@ export type TableChange = {
 
 const relational = new Set([
   'mysql', 'mariadb', 'tidb', 'oceanbase', 'sqlite', 'h2', 'db2', 'oracle', 'sqlserver',
-  'opengauss', 'opengauss-b', 'postgresql', 'postgres', 'kingbase', 'gaussdb', 'dm', 'iris',
+  'opengauss', 'opengauss-b', 'postgresql', 'postgres', 'kingbase', 'gaussdb', 'gaussdb-b', 'dm', 'iris',
 ])
-const renameColumn = new Set(['db2', 'h2', 'oracle', 'opengauss', 'opengauss-b', 'postgresql', 'postgres', 'dm'])
+const renameColumn = new Set(['db2', 'h2', 'oracle', 'opengauss', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'postgresql', 'postgres', 'dm'])
 const fold = (s: string) => s.normalize('NFC').toLowerCase()
 
 export function newChange(engine: string, selected: string[] = []): TableChange {
@@ -402,7 +406,7 @@ export function changeIssue(target: ChangeTarget) {
     return '当前方言尚未验证结构变更语法，请在查询编辑器中编写 DDL'
   if (target.error || !meta?.columns?.length || meta.error || meta.more || meta.truncated)
     return '请先在列页签刷新完整的表结构'
-  if (engine === 'opengauss-b' && [table.schema, table.name, ...meta.columns.map(c => c.name)].some(s => s?.includes('`')))
+  if (isDolphin(engine) && [table.schema, table.name, ...meta.columns.map(c => c.name)].some(s => s?.includes('`')))
     return 'B 兼容模式下名称不能包含反引号'
   if (invalidIdentifier(table.name) || [table.schema, table.catalog].some(s => s && invalidIdentifier(s)))
     return '目标表或命名空间含特殊字符，请手动核对'

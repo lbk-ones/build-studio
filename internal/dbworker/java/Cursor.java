@@ -35,6 +35,10 @@ final class Cursor implements PageSource {
             column.name = meta.getColumnLabel(i);
             column.jdbcType = meta.getColumnType(i);
             column.type = meta.getColumnTypeName(i);
+            if (column.supportsScale()) {
+                int index = i;
+                column.scale = DbSession.optional(() -> meta.getScale(index),null);
+            }
             try {
                 column.size = meta.getPrecision(i);
                 column.nullable = meta.isNullable(i) != ResultSetMetaData.columnNoNulls;

@@ -158,7 +158,7 @@ final class Definition {
                 switch (type.toUpperCase(Locale.ROOT)) {
                     case "VARCHAR", "VARCHAR2", "NVARCHAR", "NVARCHAR2", "CHAR", "NCHAR",
                          "CHARACTER", "CHARACTER VARYING", "BINARY", "VARBINARY" -> type += "(" + col.size + ")";
-                    case "NUMERIC","DECIMAL" -> type += "(" + col.size + "," + col.scale + ")";
+                    case "NUMERIC","DECIMAL" -> type += "(" + col.size + (col.scale == null ? "" : "," + col.scale) + ")";
                 }
             }
             String def = field + " " + type;

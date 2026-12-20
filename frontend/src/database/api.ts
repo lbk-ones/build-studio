@@ -22,6 +22,7 @@ export type DBObject = { name: string; type: string; comment: string; schema: st
 export type Column = {
   name: string; type: string; default: string; comment: string; nullable: boolean
   primaryKey: boolean; autoIncrement: boolean; generated: boolean; size: number; jdbcType: number
+  scale?: number | null
 }
 export type DBIndex = { name: string; unique: boolean; columns: string[] }
 export type DBForeignKey = {

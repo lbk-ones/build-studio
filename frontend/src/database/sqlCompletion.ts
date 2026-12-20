@@ -53,6 +53,22 @@ const dolphin = SQLDialect.define({
   types: MySQL.spec.types + ' bytea text numeric json jsonb',
   builtin: MySQL.spec.builtin + ' ifnull group_concat pg_get_tabledef pg_get_viewdef pg_get_indexdef',
 })
+function gaussDBParser(base: SQLDialect) {
+  return SQLDialect.define({
+    ...base.spec,
+    keywords: base.spec.keywords?.replace(/\borientation\b/g, '') + ' partition range maxvalue less than identity generated',
+    types: base.spec.types?.replace(/\bdatetime\b/g, '') + ' json jsonb timetz timestamptz varbit',
+    builtin: base.spec.builtin + ' nvl decode sysdate',
+  })
+}
+const gaussdb = gaussDBParser(gauss)
+const gaussdbB = gaussDBParser(dolphin)
+const dm = SQLDialect.define({
+  ...PLSQL.spec, identifierQuotes: '"', doubleQuotedStrings: false,
+  keywords: PLSQL.spec.keywords + ' top explain rownum identity',
+  types: PLSQL.spec.types + ' bigint bit datetime time clob blob',
+  builtin: PLSQL.spec.builtin + ' all_tab_columns user_tab_columns dbms_lob nvl sysdate dateadd datediff',
+})
 const hive = SQLDialect.define({
   ...StandardSQL.spec, identifierQuotes: '`', doubleQuotedStrings: true, backslashEscapes: true,
   keywords: coreKeywords + ' buckets clustered databases dfs distribute explode' +
@@ -92,9 +108,11 @@ const clickhouse = SQLDialect.define({
 })
 
 export function parserFor(engine: string) {
+  if (engine === 'gaussdb') return gaussdb
+  if (engine === 'gaussdb-b') return gaussdbB
   return ({
     mysql: MySQL, mariadb: MariaSQL, tidb, sqlite: SQLite, doris, starrocks, opengauss: gauss, 'opengauss-b': dolphin, hive, iris, clickhouse,
-    postgresql: PostgreSQL, plsql: PLSQL, transactsql: MSSQL,
+    postgresql: PostgreSQL, plsql: PLSQL, dm, transactsql: MSSQL,
   } as Record<string, typeof StandardSQL>)[dialect(engine).language] ?? StandardSQL
 }
 
@@ -115,7 +133,7 @@ function unquote(text: string) {
 
 // A dot after FROM db. requests tables in that database. A dot after SELECT
 // alias. requests columns. Use the syntax tree so a dot inside quotes is data.
-function qualifiedPrefix({ state, pos }: CompletionContext, fold: boolean) {
+function qualifiedPrefix({ state, pos }: CompletionContext, fold: (name: string) => string) {
   const token = syntaxTree(state).resolveInner(pos, -1)
   const parent = token.parent
   if (parent?.name !== 'CompositeIdentifier') return
@@ -130,7 +148,7 @@ function qualifiedPrefix({ state, pos }: CompletionContext, fold: boolean) {
       from = node.to
     } else if (node.name.endsWith('Identifier')) {
       current = unquote(state.sliceDoc(node.from, Math.min(pos, node.to)))
-      if (fold && node.name === 'Identifier') current = current.toLowerCase()
+      if (node.name === 'Identifier') current = fold(current)
       from = node.from
     }
   }
@@ -147,8 +165,11 @@ export type Hints = {
 export function metadataSource(engine: string, hints: Hints): CompletionSource {
   const parser = parserFor(engine)
   const { namespace, language } = dialect(engine)
-  const pg = engine === 'postgresql' || engine === 'postgres'
-  const comparable = (value: string) => pg ? value : value.toLowerCase()
+  const pg = engine === 'postgresql' || engine === 'postgres' || language === 'opengauss' || language === 'opengauss-b'
+  const fold = (value: string) => pg ? value.toLowerCase() : language === 'dm' ? value.toUpperCase() : value
+  // Keep quoted names distinct when both "orders" and "ORDERS" exist.
+  // splitSQL already folds bare identifiers using the same dialect rules.
+  const comparable = (value: string) => pg || language === 'dm' ? value : value.toLowerCase()
   let cachedTables: DBObject[] | undefined
   let cachedColumns: Map<string, Column[]> | undefined
   let cachedKey = ''
@@ -203,7 +224,7 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
   return codeOnly(async context => {
     const tables = hints.tables()
     if (!tables) return null
-    const prefix = qualifiedPrefix(context, pg)
+    const prefix = qualifiedPrefix(context, fold)
     if (prefix?.table && hints.lookup) {
       const matches = await hints.lookup(prefix.path)
       if (context.aborted || tables !== hints.tables()) return null

@@ -27,6 +27,7 @@ export interface DBColumn {
     "autoIncrement": boolean;
     "generated": boolean;
     "size": number;
+    "scale"?: number | null;
     "jdbcType": number;
 }
 

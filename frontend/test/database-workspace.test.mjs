@@ -39,7 +39,7 @@ const { metadataSource, parserFor, irisCompletion } = await server.ssrLoadModule
 const { templatesFor } = await server.ssrLoadModule('/src/database/sqlTemplates.ts')
 const { formatSQL, compatibleFormat } = await server.ssrLoadModule('/src/database/sqlFormat.ts')
 const { exportRequest, importPolicy, inspectMapping, replaySQL } = await server.ssrLoadModule('/src/database/transfer.ts')
-const { editBlock, editRequest, fieldsFor, paramType, validateField } = await server.ssrLoadModule('/src/database/gridEdit.ts')
+const { editBlock, editRequest, fieldHint, fieldsFor, locked, paramType, validateField } = await server.ssrLoadModule('/src/database/gridEdit.ts')
 const { db, DatabaseError } = await server.ssrLoadModule('mock:api')
 
 const table = { catalog: 'shop', schema: '', name: 'books', type: 'TABLE', comment: '' }
@@ -530,7 +530,7 @@ test('reactive openGauss sessions route browsing, completion, row edits and expo
     }))
     assert.match(await render(), /aria-label="编辑行"/)
     const b = sqlEngine(engine, page.compatibility)
-    assert.equal(b, 'opengauss-b')
+    assert.equal(b, engine + '-b')
     const tables = [books]
     const hints = metadataSource(ws.engine.value, { tables: () => tables, describe: ws.describe })
     const completions = await hints(atMark('SELECT x.| FROM `biz`.`books` x', b))
@@ -563,16 +563,40 @@ test('reactive openGauss sessions route browsing, completion, row edits and expo
   }
 })
 
-test('PostgreSQL completion distinguishes quoted identifiers and folded bare names', async () => {
-  const tables = ['Orders', 'orders'].map(name => ({ ...table, schema: 'public', name }))
-  const source = metadataSource('postgresql', {
-    tables: () => tables,
-    describe: async refs => new Map(refs.map(t => [objectKey(t), [{ name: t.name + '_id', type: 'UUID' }]])),
-  })
-  for (const [name, expected] of [['"Orders"', 'Orders_id'], ['"orders"', 'orders_id'], ['ORDERS', 'orders_id']]) {
-    const context = atMark('SELECT x.| FROM PUBLIC.' + name + ' AS x', 'postgresql')
-    assert.equal((await source(context)).options[0].apply, '"' + expected + '"')
+test('completion distinguishes case-sensitive DM and PostgreSQL family names and folded bare identifiers', async () => {
+  for (const engine of ['postgresql', 'gaussdb', 'gaussdb-b', 'opengauss', 'opengauss-b', 'dm']) {
+    const q = engine.endsWith('-b') ? '`' : '"'
+    const schema = engine === 'dm' ? 'BSTEST2' : 'public'
+    const tables = ['Orders', 'orders', 'ORDERS'].map(name => ({ ...table, schema, name }))
+    const source = metadataSource(engine, {
+      tables: () => tables,
+      describe: async refs => new Map(refs.map(t => [objectKey(t), [{ name: t.name + '_id', type: 'INTEGER' }]])),
+    })
+    for (const [name, expected] of [[q + 'Orders' + q, 'Orders'], [q + 'orders' + q, 'orders'],
+      [q + 'ORDERS' + q, 'ORDERS'], ['OrDeRs', engine === 'dm' ? 'ORDERS' : 'orders']]) {
+      const context = atMark('SELECT x.| FROM ' + (schema === 'public' ? 'PUBLIC' : 'bstest2') + '.' + name + ' AS X', engine)
+      assert.equal((await source(context)).options[0].apply, q + expected + '_id' + q, engine + ' ' + name)
+    }
   }
+})
+
+test('DM and GaussDB templates preserve exact case and stay within native engine capabilities', () => {
+  const native = engine => Object.fromEntries(templatesFor(engine).map(t => [t.label, t.text]))
+  const dm = native('dm')
+  assert.match(dm.dmcols, /FROM all_tab_columns\nWHERE owner = '\$\{schema_name\}' AND table_name = '\$\{table_name\}'/)
+  assert.doesNotMatch(dm.dmcols, /UPPER|user_tab_columns/i)
+  assert.match(dm.dmtop, /^SELECT TOP 100 \* FROM "\$\{schema_name\}"\."\$\{table_name\}"/)
+  assert.match(dm.dmplan, /^EXPLAIN SELECT/)
+  assert.match(dm.dmid, /BIGINT IDENTITY\(1,1\) NOT NULL/)
+  for (const engine of ['gaussdb', 'gaussdb-b']) {
+    const templates = native(engine)
+    assert.match(templates.gaussddl, /pg_get_tabledef/)
+    assert.match(templates.gsrange, /PARTITION BY RANGE[\s\S]*VALUES LESS THAN \(MAXVALUE\)/)
+    assert.doesNotMatch(Object.values(templates).join('\n'), /SHOW CREATE TABLE|ORIENTATION|DATETIME/i)
+    assert.equal(!!templates.dupupdate, engine.endsWith('-b'))
+  }
+  assert.match(native('opengauss').gausscol, /ORIENTATION/)
+  assert.match(native('opengauss-b').showddl, /^SHOW CREATE TABLE/)
 })
 
 test('native keyword sources and real CodeMirror snippets across every engine survive formatting and reach the Agent unchanged', async t => {
@@ -581,6 +605,9 @@ test('native keyword sources and real CodeMirror snippets across every engine su
     postgresql: ['JSONB', 'UUID', 'TIMESTAMPTZ', 'RETURNING', 'CONFLICT'],
     opengauss: ['NVL', 'PG_GET_TABLEDEF', 'ORIENTATION', 'DISTRIBUTE'],
     'opengauss-b': ['IFNULL', 'GROUP_CONCAT', 'DUPLICATE', 'AUTO_INCREMENT'],
+    gaussdb: ['NVL', 'PG_GET_TABLEDEF', 'PARTITION', 'MAXVALUE', 'TIMESTAMPTZ'],
+    'gaussdb-b': ['PG_GET_TABLEDEF', 'IFNULL', 'GROUP_CONCAT', 'PARTITION', 'AUTO_INCREMENT'],
+    dm: ['TOP', 'ROWNUM', 'DATETIME', 'BIGINT', 'IDENTITY', 'ALL_TAB_COLUMNS', 'NVL', 'DBMS_LOB'],
     starrocks: ['DISTRIBUTED', 'ROLLUP', 'MATERIALIZED', 'BUCKETS'],
     tidb: ['AUTO_RANDOM', 'ADMIN', 'REGIONS', 'CLUSTERED'],
     clickhouse: ['PREWHERE', 'MERGETREE', 'LOWCARDINALITY'],
@@ -595,15 +622,16 @@ test('native keyword sources and real CodeMirror snippets across every engine su
     if (req.action === 'query') sent.push(req.sql)
     return response()
   })
-  for (const engine of [...Object.keys(engineNames), 'opengauss-b']) {
-    ws.session.profile.engine = engine === 'opengauss-b' ? 'opengauss' : engine
-    ws.session.connection.compatibility = engine === 'opengauss-b' ? 'B' : ''
+  for (const engine of [...Object.keys(engineNames), 'opengauss-b', 'gaussdb-b']) {
+    ws.session.profile.engine = engine.replace(/-b$/, '')
+    ws.session.connection.compatibility = engine.endsWith('-b') ? 'B' : ''
     const language = dialect(engine).language
     const words = ['SELECT', ...(keywords[engine] ?? [])]
     const parser = parserFor(engine)
     const source = keywordCompletionSource(parser, true)
     const offered = (await source(atMark('SELECT |', engine))).options.map(c => c.label)
     for (const word of words) assert.ok(offered.includes(word), engine + ' ' + word)
+    if (engine.startsWith('gaussdb')) assert.ok(!offered.includes('DATETIME') && !offered.includes('ORIENTATION'))
     const templates = templatesFor(engine)
     assert.equal(templates.length, new Set(templates.map(t => t.label)).size)
     for (const t of templates) {
@@ -672,6 +700,196 @@ test('Hive is append-only with typed batch values and IRIS omits generated ident
   assert.match(copy.sql, /^INSERT INTO "SQLUser"\."books" \("tenant", "title", "total"\)/)
   assert.equal(importPolicy('iris', false), 'atomic')
   assert.equal(importPolicy('iris', true), 'current')
+})
+
+test('DM8 default inserts, duplicates and imports never supply IDENTITY, even when explicitly edited', () => {
+  const id = { name: 'id', type: 'INT', jdbcType: 4, primaryKey: true, autoIncrement: true }
+  const flag = { name: 'flag', type: 'BIT', jdbcType: -7, default: '1' }
+  for (const columns of [[id], [id, flag]]) {
+    const edit = { mode: 'insert', engine: 'dm', table: { ...table, schema: 'BSTEST2' },
+      columns, row: 0, result: response({ columns, rows: [['12', '0'].slice(0, columns.length)] }) }
+    const fields = fieldsFor(edit)
+    assert.equal(locked('dm', 'insert', id), true)
+    fields[0].kind = 'value'
+    fields[0].text = '88'
+    const request = editRequest(edit, fields)
+    assert.equal(request.sql, 'INSERT INTO "BSTEST2"."books" DEFAULT VALUES')
+    assert.deepEqual(request.params, [])
+    const copy = { ...edit, mode: 'duplicate' }
+    assert.equal(locked('dm', 'duplicate', id), true)
+    const duplicate = editRequest(copy, fieldsFor(copy))
+    assert.doesNotMatch(duplicate.sql, /"id"/)
+    assert.deepEqual(duplicate.params, columns.length === 1 ? [] : ['0'])
+    const report = inspectMapping('dm', columns, ['id'], [['42']])
+    assert.match(report.errors.get(0), /生成列/)
+    assert.deepEqual(report.missing, [])
+  }
+})
+
+test('DM8 updates and deletes compare CLOB and BLOB data with typed DBMS_LOB predicates and preserve nulls', () => {
+  const columns = [
+    { name: 'id', type: 'INT', jdbcType: 4, primaryKey: true, autoIncrement: true },
+    { name: 'body', type: 'CLOB', jdbcType: 2005 }, { name: 'raw_data', type: 'BLOB', jdbcType: 2004 },
+    { name: 'missing', type: 'BLOB', jdbcType: 2004, nullable: true },
+    { name: 'day', type: 'DATE', jdbcType: 91 }, { name: 'stamp', type: 'DATETIME', jdbcType: 93 },
+    { name: 'offset_stamp', type: 'TIMESTAMP WITH TIME ZONE', jdbcType: 2014 },
+    { name: 'offset_time', type: 'TIME WITH TIME ZONE', jdbcType: 2013 },
+    { name: 'flag', type: 'BIT', jdbcType: -7 },
+  ]
+  const values = ['1', '原文', '0x00ff', null, '2026-03-30', '2026-01-02 03:04:05.123456',
+    '2026-12-20 15:09:28.686684 +00:00', '03:04:05.123456 +05:45', '1']
+  const edit = { mode: 'update', engine: 'dm', table: { ...table, schema: 'BSTEST2' },
+    columns, row: 0, result: response({ columns, rows: [values] }) }
+  const fields = fieldsFor(edit)
+  for (const field of fields) assert.equal(validateField('dm', field), '', field.column.type)
+  fields[1].text = '内容'
+  fields[2].text = '0x25'
+  const updated = editRequest(edit, fields)
+  const deleted = editRequest({ ...edit, mode: 'delete' }, fields)
+  for (const request of [updated, deleted]) {
+    assert.match(request.sql, /WHERE "id" = \? AND DBMS_LOB.COMPARE\("body", \?\) = 0 AND DBMS_LOB.COMPARE\("raw_data", \?\) = 0 AND "missing" IS NULL/)
+    assert.deepEqual(request.params.slice(-8), values.filter(v => v !== null))
+    assert.deepEqual(request.paramTypes.slice(-8),
+      ['INT', 'CLOB', 'BINARY', 'DATE', 'DATETIME', 'TIMESTAMP WITH TIME ZONE', 'TIME WITH TIME ZONE', 'BIT'])
+  }
+  assert.deepEqual(updated.params.slice(0, 2), ['内容', '0x25'])
+  assert.deepEqual(updated.paramTypes.slice(0, 2), ['CLOB', 'BINARY'])
+  assert.equal(paramType({ type: 'DATE', jdbcType: 93 }, 'dm'), 'TIMESTAMP')
+  const report = inspectMapping('dm', columns, ['day', 'stamp', 'offset_stamp', 'offset_time', 'flag'],
+    [['2023-02-29', '2024-01-01 24:00:00', '2026-12-20 15:09:28', '03:04:05 +05:91', '00101']])
+  assert.equal(report.errors.size, 5)
+})
+
+test('DM8 distinguishes unknown scale, whole seconds, microsecond TIME and nanosecond timestamps', () => {
+  const check = (type, scale, text) => validateField('dm', { column: { type, scale }, kind: 'value', text })
+  for (const zone of [' Z', 'Z', '-12:59', '+14:00', '+1400', '+14', '-00:30'])
+    assert.equal(check('TIME WITH TIME ZONE', 0, '12:34:56' + zone), '')
+  for (const zone of ['-13', '-13:00', '+14:01', '+1500'])
+    assert.match(check('TIMESTAMP WITH TIME ZONE', 6, '2024-02-29 12:34:56' + zone), /时区偏移/)
+  for (const scale of [undefined, null, 9]) {
+    assert.equal(check('TIMESTAMP', scale, '2024-02-29 12:34:56.123456789'), '')
+    assert.equal(check('TIMESTAMP WITH TIME ZONE', scale, '2024-02-29 12:34:56.123456789 +05:45'), '')
+    assert.equal(check('DATETIME', scale, '2024-02-29 12:34:56.123456789'), '')
+    assert.match(check('TIME', scale, '12:34:56.1234567'), /6 位/)
+    assert.match(check('TIME WITH TIME ZONE', scale, '12:34:56.1234567 -05:00'), /6 位/)
+  }
+  assert.match(check('TIME', 0, '12:34:56.1'), /到秒/)
+  assert.equal(check('TIME', 0, '12:34:56.000000'), '')
+  assert.match(check('DATETIME', 6, '2024-02-29 12:34:56.1234567'), /6 位/)
+  assert.equal(check('TIMESTAMP', 3, '2024-02-29 12:34:56.123000000'), '')
+  const report = inspectMapping('dm', [{ name: 'stamp', type: 'TIMESTAMP WITH TIME ZONE', scale: 3 }],
+    ['stamp'], [['2024-02-29 12:34:56.123 +08:00'], ['2024-02-29 12:34:56.1234 +08:00']])
+  assert.match(report.errors.get(0), /第 2 行.*3 位/)
+})
+
+test('the structure page displays exact decimal scale only when known, without duplicating type dimensions', async () => {
+  const { default: Detail } = await server.ssrLoadModule('/src/database/ObjectDetails.vue')
+  const columns = [
+    { name: 'amount', type: 'DECIMAL', size: 18, scale: 2 },
+    { name: 'whole', type: 'numeric', size: 12, scale: 0 },
+    { name: 'unknown', type: 'NUMBER', size: 10 },
+    { name: 'embedded', type: 'DECIMAL(16,4)', size: 16, scale: 4 },
+    { name: 'integer', type: 'INT', size: 10, scale: 0 },
+    { name: 'legacy', type: 'NUMBER', size: 0, scale: null },
+  ]
+  const html = await renderToString(h(Detail, {
+    engine: 'dm', tab: { table, detail: 'columns', description: response({ columns }) }, busy: false, readOnly: false,
+  }))
+  assert.match(html, /title="DECIMAL\(18,2\)"[^>]*>18,2</)
+  assert.match(html, /title="numeric\(12,0\)"[^>]*>12,0</)
+  assert.match(html, />NUMBER<\/td><td[^>]*>10</)
+  assert.match(html, />NUMBER<\/td><td[^>]*>—</)
+  assert.match(html, />INT<\/td><td[^>]*>10</)
+  assert.equal(html.match(/DECIMAL\(16,4\)/g)?.length, 1)
+})
+
+test('GaussDB DATEA, bit strings, offset and microsecond precision are consistent in row edits and import previews', () => {
+  const columns = [
+    { name: 'id', type: 'int8', jdbcType: -5, primaryKey: true },
+    { name: 'fixed', type: 'bit', jdbcType: -7, size: 5 }, { name: 'variable', type: 'varbit', jdbcType: 1111, size: 10 },
+    { name: 'active', type: 'bool', jdbcType: -7 }, { name: 'day', type: 'datea', jdbcType: 91 },
+    { name: 'stamp', type: 'timestamp', jdbcType: 93 }, { name: 'offset_stamp', type: 'timestamptz', jdbcType: 93 },
+    { name: 'offset_time', type: 'timetz', jdbcType: 92 }, { name: 'local_time', type: 'time', jdbcType: 92 },
+  ]
+  const values = ['1', '00101', '01010', 't', '2024-02-29 20:21:22 AD', '2024-02-29 21:22:23.456789',
+    '2024-02-29 23:52:23.456789+08', '21:22:23.456789+05:30', '21:22:23.456789']
+  for (const engine of ['gaussdb', 'gaussdb-b']) {
+    const edit = { mode: 'update', engine, table: { ...table, schema: 'biz' }, columns, row: 0, result: response({ columns, rows: [values] }) }
+    const fields = fieldsFor(edit)
+    const validate = (i, text) => validateField(engine, { ...fields[i], text })
+    assert.match(fieldHint('BIT', engine), /位串/)
+    assert.match(fieldHint('DATEA', engine), /HH:mm:ss/)
+    assert.equal(inspectMapping(engine, columns, columns.map(c => c.name), [values]).errors.size, 0)
+    fields[1].text = '01001'
+    const request = editRequest(edit, fields)
+    assert.deepEqual(request.params, ['01001', ...values])
+    assert.deepEqual(request.paramTypes, ['BIT', 'INT8', 'BIT', 'VARBIT', 'BOOL', 'DATEA', 'TIMESTAMP', 'TIMESTAMPTZ', 'TIMETZ', 'TIME'])
+    assert.match(validate(1, 'true'), /位串/)
+    assert.match(validate(1, '0'), /5 位/)
+    assert.match(validate(2, '0'.repeat(11)), /10 位/)
+    assert.match(validate(3, '01010'), /布尔值/)
+    for (const stamp of ['2024-02-29', '2024-02-29 20:21:22', '2024-02-29 20:21:22.000 ad']) assert.equal(validate(4, stamp), '')
+    assert.match(validate(4, '2024-02-29 20:21:22.01 AD'), /秒/)
+    assert.match(validate(4, '2025-02-29 20:21:22 AD'), /有效日期/)
+    assert.match(validate(5, '2024-02-29 20:21:22.1234567'), /精度/)
+    assert.equal(validate(5, '2024-02-29 20:21:22.123456000'), '')
+    for (const offset of ['Z', '+08', '+0800', ' -08:00']) assert.equal(validate(6, '2024-02-29 23:52:23.456789' + offset), '')
+    assert.match(validate(6, '2024-02-29 23:52:23.456789+16:00'), /时区/)
+    assert.match(validate(7, '21:22:23.4567891+08'), /精度/)
+    assert.match(validate(8, '21:22:63'), /有效时间/)
+  }
+})
+
+test('GaussDB and openGauss honor declared time scale in edits and imports without rejecting trailing zeroes', () => {
+  for (const engine of ['gaussdb', 'gaussdb-b', 'opengauss', 'opengauss-b']) {
+    for (const [type, prefix, suffix] of [
+      ['time', '', ''], ['timetz', '', '+05:30'],
+      ['timestamp', '2024-02-29 ', ''], ['timestamptz', '2024-02-29 ', '+08'],
+    ]) {
+      const column = { name: 'clock', type }
+      const value = fraction => prefix + '12:34:56.' + fraction + suffix
+      const check = (scale, fraction) => validateField(engine, { column: { ...column, scale }, kind: 'value', text: value(fraction) })
+      for (const scale of [undefined, null, -1, 6]) {
+        assert.equal(check(scale, '123456000'), '')
+        assert.match(check(scale, '1234561'), /6 位/)
+      }
+      assert.equal(check(0, '000'), '')
+      assert.match(check(0, '1'), /到秒/)
+      assert.equal(check(3, '123000'), '')
+      assert.match(check(3, '1234'), /3 位/)
+      const report = inspectMapping(engine, [{ ...column, scale: 2 }], ['clock'], [[value('1200')], [value('123')]])
+      assert.match(report.errors.get(0), /第 2 行.*2 位/)
+    }
+  }
+})
+
+test('openGauss edits follow native driver types across A, B and PG modes', () => {
+  for (const mode of ['A', 'B', 'PG']) {
+    const engine = sqlEngine('opengauss', mode)
+    const b = mode === 'B'
+    const columns = [
+      { name: 'day', type: mode === 'A' ? 'timestamp' : 'date', jdbcType: mode === 'A' ? 93 : 91 },
+      { name: 'stamp', type: b ? 'timestamptz' : 'timestamp', jdbcType: 93 },
+      { name: 'clock', type: 'timetz', jdbcType: 92 },
+      { name: 'flags', type: 'bit', size: 5, jdbcType: -7 },
+      { name: 'bits', type: 'varbit', size: 10, jdbcType: b ? 1 : 1111 },
+      { name: 'active', type: 'bool', jdbcType: 16 },
+      { name: 'metadata', type: 'jsonb', jdbcType: b ? 1 : 1111 },
+    ]
+    const date = mode === 'A' ? '2024-02-29 20:21:22' : '2024-02-29'
+    const stamp = '2024-02-29 21:22:23.456789' + (b ? '+08' : '')
+    const values = [date, stamp, '21:22:23.456789+05:30', '00101', '01010', b ? '1' : 't', '{"id":1}']
+    const mapping = columns.map(c => c.name)
+    assert.equal(inspectMapping(engine, columns, mapping, [values]).errors.size, 0, mode)
+    const bad = [...values]
+    bad[0] = '2024-02-29 20:21:22 AD'
+    bad[1] = b ? stamp.slice(0, -3) : stamp + '+08'
+    bad[2] = '11:14:15'
+    bad[3] = 'true'
+    bad[6] = '{invalid}'
+    const report = inspectMapping(engine, columns, mapping, [bad])
+    assert.deepEqual([...report.errors.keys()], [0, 1, 2, 3, 6])
+  }
 })
 
 test('PostgreSQL row edits retain typed parameters, bit strings and text snapshots of JSON and composite values', () => {

@@ -32,8 +32,8 @@ function setup(engine, version = '', selected = []) {
   return { target, change, sql, invalid }
 }
 
-test('Dolphin add, index and rename target the current schema and guard unsupported names', () => {
-  const { change, sql, invalid } = setup('opengauss-b', '7.0', ['owner'])
+for (const engine of ['opengauss-b', 'gaussdb-b']) test(engine + ' add, index and rename target the current schema and guard unsupported names', () => {
+  const { change, sql, invalid } = setup(engine, '7.0', ['owner'])
   assert.equal(sql(), 'ALTER TABLE `app`.`orders` ADD COLUMN `memo` VARCHAR(128);')
   change.kind = 'index'
   change.index.name = 'owner_idx'
@@ -43,6 +43,15 @@ test('Dolphin add, index and rename target the current schema and guard unsuppor
   assert.equal(sql(), 'ALTER TABLE `app`.`orders` RENAME COLUMN `owner` TO `assignee`;')
   change.rename.to = 'new`column'
   invalid(/反引号/)
+})
+
+test('DM8 and GaussDB rename the original quoted column without requiring a new type', () => {
+  for (const engine of ['dm', 'gaussdb']) {
+    const { change, sql } = setup(engine, '', ['owner'])
+    change.kind = 'rename'
+    change.rename.to = 'assignee'
+    assert.equal(sql(), 'ALTER TABLE "app"."orders" RENAME COLUMN "owner" TO "assignee";')
+  }
 })
 
 test('read-only, incomplete metadata, views and unsupported dialects fail closed for all operations', () => {

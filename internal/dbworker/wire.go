@@ -197,6 +197,9 @@ func readReply(src io.Reader, id uint32, out *p.DBResponse) error {
 		c.Nullable, c.PrimaryKey, c.AutoIncrement = r.flag(), r.flag(), r.flag()
 		c.Generated = r.flag()
 		c.Size, c.JDBCType = r.number(), r.number()
+		if r.flag() {
+			c.Scale = new(r.number())
+		}
 	}
 	nrows := r.count(p.DatabasePageLimit)
 	if nrows*len(out.Columns) > maxCells {

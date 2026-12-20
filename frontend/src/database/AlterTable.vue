@@ -6,7 +6,7 @@ import {
 import Modal from '../components/Modal.vue'
 import { qualified, quote } from './dialect'
 import {
-  addColumnModes, buildChangeDDL, defaultLabels as labels, dimensions, fieldTypes, indexColumnIssue, isOlap,
+  addColumnModes, buildChangeDDL, defaultLabels as labels, dimensions, fieldTypes, indexColumnIssue, isDolphin, isOlap,
   newChange, operationIssue, setFieldType, templateNote, type ChangeKind, type ChangeTarget,
 } from './tableDesigner'
 
@@ -78,7 +78,7 @@ function send() {
   <Modal v-if="databaseActive" title="结构变更" width="min(720px, calc(100vw - 36px))" @close="emit('close')">
     <section class="alter" @keydown.ctrl.enter.prevent.stop @keydown.meta.enter.prevent.stop>
       <div class="context"><Table2 :size="15" /><strong :title="table">{{ table }}</strong>
-        <span>{{ columns.length }} 列</span><b>{{ engine === 'opengauss-b' ? 'B 兼容模式' : engine }}</b>
+        <span>{{ columns.length }} 列</span><b>{{ isDolphin(engine) ? 'B 兼容模式' : engine }}</b>
       </div>
       <div class="switch" role="group" aria-label="变更类型">
         <button v-for="item in options" :key="item.id" type="button" :disabled="!!item.issue" :title="item.issue"

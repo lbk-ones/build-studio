@@ -112,6 +112,10 @@ function run(mode: RunMode, statements: Statement[]) {
     void execute(target, statements, mode)
   }
   const writes = statements.filter(stmt => stmt.write)
+  if (readOnly.value && engine.value === 'dm' && writes.some(stmt => stmt.verb === 'EXPLAIN')) {
+    issue.value = '达梦只读连接请使用 EXPLAIN SELECT …，EXPLAIN FOR 和 EXPLAIN AS … FOR 需要可写连接'
+    return
+  }
   if (!writes.length || mode === 'explain') return go()
   if (readOnly.value) { issue.value = '当前连接为只读模式，无法提交可能写入数据的语句'; return }
   modal.value = {
@@ -306,7 +310,7 @@ watch(databaseActive, active => {
     </div>
     <footer class="db-status">
       <Database :size="13" /><b class="truncate" :title="profile.driverId">{{ session.connection.product || profile.engine }} {{ session.connection.version }}</b>
-      <span v-if="session.connection.compatibility" :title="engine === 'opengauss-b' ? '标识符使用反引号，双引号表示字符串' : '数据库兼容模式'">
+      <span v-if="session.connection.compatibility" :title="session.connection.compatibility === 'B' ? '标识符使用反引号，双引号表示字符串' : '数据库兼容模式'">
         {{ session.connection.compatibility }} 兼容模式
       </span>
       <span v-if="scope" class="truncate" :title="'默认数据库和模式 ' + scope">{{ scope }}</span>

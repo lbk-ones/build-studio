@@ -218,6 +218,8 @@ Agent 按别名精确匹配本机配置。标准输出与标准错误合并，�
 
 `drivers` 返回的 `requiredJava` 是该驱动所需的最低 JDK 主版本。可选字段 `agentJava` 来自 Agent 用于 JDBC 的 JDK 安装目录，未识别时省略。面板据此推荐可用版本，响应不含本机文件路径。
 
+列元数据中的可选字段 `scale` 表示精确数值的小数位数或时间类型的秒小数位数。字段值为 0 时保留整数或整秒精度。驱动没有提供该信息时省略此字段，客户端应保留未知状态。
+
 openGauss 和 GaussDB 在连接时读取 `SHOW sql_compatibility`，可选响应字段 `compatibility` 记录服务端报告的模式。桌面端根据当前会话的值选择 SQL 分句、标识符和模板规则。字段缺失时不推断 B 模式。重新连接时以新会话为准，配置中的引擎和驱动 ID 保持不变。
 
 `run` 每次只执行一个动作。`catalogs`、`schemas`、`tables`、`describe`、`ddl` 获取元数据，`query`、`batch`、`explain` 执行单条语句或指定的绑定批次，`fetch` 和 `release` 读取或释放前向游标，`begin`、`commit`、`rollback` 管理同一 JDBC 连接上的事务。参数和行数据使用字符串或 JSON 的 `null`。仅 `more=true` 且持有有效游标时可继续取数。`truncated=true` 标明数据不完整，`nativeDdl=false` 表明 DDL 为重建结果。

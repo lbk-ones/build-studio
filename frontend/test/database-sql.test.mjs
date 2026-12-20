@@ -38,6 +38,23 @@ test('generated SQL uses the correct namespace and escapes each identifier', () 
   assert.ok(engineMatches('iris', 'InterSystems'))
 })
 
+test('DM8 plain EXPLAIN is read-only, named and persisted plans require a writable session', () => {
+  const language = dialect('dm').language
+  const statements = [
+    'EXPLAIN /* FOR */ SELECT * FROM "BSTEST2"."bs_dm_ui" WHERE "flag" = 1',
+    'EXPLAIN /* note */ FOR SELECT 1',
+    'EXPLAIN AS plan_demo FOR SELECT 1',
+    'SELECT TOP 100 "lower;case" FROM bstest2.orders',
+    "EXPLAIN SELECT 'FOR;SELECT' FROM dual",
+    'EXPLAIN DELETE FROM "BSTEST2"."bs_dm_ui"',
+  ]
+  const script = splitSQL(statements.join(';\n') + ';', language)
+  assert.deepEqual(script.map(s => s.sql), statements)
+  assert.deepEqual(script.map(s => s.write), [false, true, true, false, false, true])
+  assert.deepEqual(script[0].references, [['BSTEST2', 'bs_dm_ui']])
+  assert.deepEqual(script[3].references, [['BSTEST2', 'ORDERS']])
+})
+
 test('openGauss Dolphin sessions use schema-qualified backticks, two string delimiters and both line comments', () => {
   const table = { catalog: 'ignored', schema: 'biz', name: 'orders' }
   const statements = [
@@ -49,6 +66,7 @@ test('openGauss Dolphin sessions use schema-qualified backticks, two string deli
   ]
   for (const engine of ['opengauss', 'gaussdb']) {
     const b = sqlEngine(engine, 'B')
+    assert.equal(b, engine + '-b')
     assert.equal(tableSQL(b, table, ['name']), 'SELECT `name` FROM `biz`.`orders`')
     for (const mode of ['A', 'PG', '', undefined]) {
       assert.equal(sqlEngine(engine, mode), engine)

@@ -60,6 +60,8 @@
 | Apache Doris | FE MySQL 协议 9030，或 Apache Arrow Flight SQL JDBC 对接 FE Flight 端口 | 两种连接都可写原生 Doris SQL。Flight 还须能访问 BE 公告地址，部署前核对 [Flight SQL 的适用范围](https://doris.apache.org/docs/4.x/connection-integration/arrow-flight-sql/)。异步物化视图可从对象树查看，查询同步物化视图定义时需指定基表 |
 | StarRocks | 原生 `jdbc:starrocks`，9030，支持 `catalog.database` | 通过 `SHOW MATERIALIZED VIEWS` 和 `SHOW CREATE MATERIALIZED VIEW` 核对刷新策略及分布属性 |
 | openGauss | 原生 `org.opengauss.Driver`，5432 | 使用 `SHOW sql_compatibility` 确认兼容模式。表结构用 `pg_get_tabledef` 提取，保留列存、压缩和分区定义 |
+| 华为 GaussDB | 原生 `com.huawei.gaussdb.jdbc.Driver`，8000 | 连接后核对 A、B、PG 兼容模式和内核版本。可使用范围分区、`pg_get_tabledef` 和 `pg_get_viewdef`。实测集中式开发者版 B 模式支持反引号和 `ON DUPLICATE KEY UPDATE`，时间戳请用 `TIMESTAMP` |
+| 达梦 DM8 | 原生 `dm.jdbc.driver.DmDriver`，5236 | 数据库栏可填写默认模式，留空沿用账号设置。使用「按模式及表名精确查询列」时保留原始大小写。自增列请使用 INT、INTEGER 或 BIGINT。编辑和导入时让数据库生成标识值 |
 | TiDB | MySQL Connector/J，4000 | 原生 DDL 保留 `/*T!…*/` 里的聚簇索引、自增分配等属性。`AUTO_RANDOM` 列由服务端生成。只读连接可执行 `ADMIN CHECK TABLE`、`ADMIN CHECK INDEX`、`ADMIN CHECKSUM TABLE` 和 [ADMIN SHOW DDL JOBS](https://docs.pingcap.com/tidb/stable/sql-statement-admin-show-ddl/) |
 
 查看副本时，可在 Doris 和 StarRocks 的查询模板选择「副本状态」或「副本分布」，分别执行 `ADMIN SHOW REPLICA STATUS FROM 表名` 和 `ADMIN SHOW REPLICA DISTRIBUTION FROM 表名`。这些查询仍需对应的数据库权限。参见 [Doris 副本分布](https://doris.apache.org/docs/4.x/sql-manual/sql-statements/table-and-view/data-and-status-management/SHOW-REPLICA-DISTRIBUTION/)和 [StarRocks 副本状态](https://docs.starrocks.io/docs/sql-reference/sql-statements/cluster-management/tablet_replica/ADMIN_SHOW_REPLICA_STATUS/)。
@@ -109,11 +111,15 @@ SELECT id, customer, amount, memo FROM orders ORDER BY id;
 | --- | --- |
 | 新增字段 | 除 GBase 8s、神舟通用和 Vastbase 以外的 19 个引擎。Hive 生成 `ADD COLUMNS`。Doris、StarRocks 仅向支持的键模型追加值列，变更可能异步完成 |
 | 普通或唯一索引 | 上述引擎中的 15 个关系数据库，支持按顺序选择多列。分析型引擎的专用索引需手写 SQL |
-| 重命名字段 | MySQL 8.0+、MariaDB 10.5.3+、SQLite 3.25+、PostgreSQL、H2、Oracle、Db2、openGauss 和达梦。请先检查依赖的视图、存储过程和应用代码 |
+| 重命名字段 | MySQL 8.0+、MariaDB 10.5.3+、SQLite 3.25+、PostgreSQL、H2、Oracle、Db2、openGauss、GaussDB 和达梦。请先检查依赖的视图、存储过程和应用代码 |
 
 向导按方言生成语句。不同版本、兼容模式和数据库权限可能影响执行结果，已验证的服务端版本见[实测矩阵](agent-database-verification.md)。
 
 **编辑器**
+
+达梦的执行计划按钮和普通 `EXPLAIN SELECT …` 展示文本计划。需要结构化结果时，可在可写连接运行 `EXPLAIN FOR SELECT …` 或 `EXPLAIN AS 计划名 FOR SELECT …`，它们会写入计划表。达梦驱动的计划语句不支持 JDBC 参数占位符。
+
+**达梦执行 DDL 前会提交之前的写入。** 执行建表、改表等操作前请先检查未提交的事务。即使 `DDL_AUTO_COMMIT=0`，回滚也无法撤销之前的写入。该参数影响 DDL 自身能否回滚。详见[达梦事务管理说明](https://eco.dameng.com/community/post/20260715203532HHMRKBZQG95W8JZ7ME)。
 
 输入表名、限定名或别名加点号可以请求补全，也可按 Ctrl + Space 调出建议。编辑器按数据库方言高亮和格式化。执行计划依赖数据库权限和驱动支持。执行脚本时按顺序发送单条语句，失败后停止，已有的提交不会自动撤销。一次执行最多保留最近 32 个结果。手动运行历史保存在当前工作区内存中，最多 100 项，并限制 SQL 总长度。需要长期保存时请使用收藏或另存为文件。
 

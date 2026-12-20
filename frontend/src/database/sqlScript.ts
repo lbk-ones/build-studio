@@ -41,7 +41,7 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
   const names = language === 'iris' ? irisIdent : dolphin ? hashCommentIdent : ident
   const gauss = dolphin || language === 'opengauss'
   const postgres = language === 'postgresql' || gauss
-  const oracle = language === 'plsql'
+  const oracle = language === 'plsql' || language === 'dm'
   const tsql = language === 'transactsql' || language === 'tsql'
   const db2 = language === 'db2'
   const sqlite = language === 'sqlite'
@@ -121,6 +121,7 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
     // PostgreSQL folds bare names to lower case and preserves quoted ones.
     // Keep the distinction when both "Orders" and orders are present.
     if (postgres && !quoted) name = name.toLowerCase()
+    if (language === 'dm' && !quoted) name = word
     if (path && component && path.length < 3) {
       path.push(name)
       component = false
@@ -134,6 +135,8 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
     }
     if (quoted) return
     if (words.length < 6) words.push(word)
+    // DM's EXPLAIN FOR records a plan. Plain EXPLAIN returns it directly.
+    if (language === 'dm' && words.length === 2 && words[0] === 'EXPLAIN' && /^(AS|FOR)$/.test(word)) writes = true
     if (olap && words[0] === 'SHOW' && words.length === 2 && /^(STREAM|ROUTINE)$/.test(word)) inspection = true
     if (hive && hiveUnsafe.test(word)) writes = true
     if (mutation.test(word) || (olap && /^(LOAD|BACKUP|ANALYZE)$/.test(word))) {

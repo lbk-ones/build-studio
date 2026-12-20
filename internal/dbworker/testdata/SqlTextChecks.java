@@ -14,6 +14,13 @@ final class SqlTextChecks {
     // These examples test preservation and boundaries without a database.
     // Live JDBC behavior is exercised separately in the Studio tests.
     private static Set<String> checkCatalog(String[] catalog) throws Exception {
+        parse("dm","EXPLAIN SELECT 1 AS x FROM DUAL",true);
+        parse("dm","EXPLAIN WITH t AS (SELECT 1 AS x FROM DUAL) SELECT * FROM t",true);
+        parse("dm","EXPLAIN FOR SELECT 1 FROM DUAL",false);
+        reject("dm","EXPLAIN /* structured */ FOR SELECT 1 FROM DUAL",true);
+        parse("dm","EXPLAIN AS plan_demo FOR SELECT 1 FROM DUAL",false);
+        reject("dm","EXPLAIN AS plan_demo FOR SELECT 1 FROM DUAL",true);
+        reject("dm","explain /* plan */ as \"plan\" for select 1 from dual",true);
         Map<String,String> samples = Map.ofEntries(
             Map.entry("mysql","SELECT /*+ MAX_EXECUTION_TIME(1000) */ * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt"),
             Map.entry("mariadb","SELECT * FROM orders FOR SYSTEM_TIME ALL"),

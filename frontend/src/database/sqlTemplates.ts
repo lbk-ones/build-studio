@@ -88,15 +88,25 @@ const gauss = [
     'CREATE TABLE ${public}.${events} (\n  id BIGINT,\n  message TEXT\n) WITH (ORIENTATION = COLUMN);' },
   { label: 'gaussplan', detail: '详细执行计划', text: 'EXPLAIN VERBOSE SELECT * FROM ${table_name} WHERE ${condition};' },
 ]
-const dolphin = [
-  { label: 'showddl', detail: '查看建表语句', text: 'SHOW CREATE TABLE `${public}`.`${table_name}`;' },
+const dolphinFunctions = [
   { label: 'ifnullq', detail: '替换空值', text: "SELECT IFNULL(`${name}`, '') AS display_name FROM `${public}`.`${table_name}`;" },
   { label: 'groupconcat', detail: '按顺序拼接字符串', text:
     "SELECT GROUP_CONCAT(`${name}` ORDER BY `${name}` SEPARATOR ':') AS names\nFROM `${public}`.`${table_name}`;" },
   { label: 'dupupdate', detail: '键冲突时更新', text:
     "INSERT INTO `${public}`.`${table_name}` (`${id}`, `${v}`)\nVALUES (1, '${value}')\n" +
     'ON DUPLICATE KEY UPDATE `${v}` = VALUES(`${v}`);' },
-  ...pgInfo,
+]
+const dolphin = [
+  { label: 'showddl', detail: '查看建表语句', text: 'SHOW CREATE TABLE `${public}`.`${table_name}`;' },
+  ...dolphinFunctions, ...pgInfo,
+]
+// GaussDB's B mode supports the Dolphin functions, but table definitions
+// still come from pg_get_tabledef and column storage can be unavailable.
+const gaussdb = [
+  ...gauss.filter(t => t.label !== 'gausscol'),
+  { label: 'gsrange', detail: '范围分区表', text:
+    'CREATE TABLE ${public}.${events} (id BIGINT NOT NULL, message TEXT)\nPARTITION BY RANGE (id) (\n' +
+    '  PARTITION p1 VALUES LESS THAN (1000),\n  PARTITION pmax VALUES LESS THAN (MAXVALUE)\n);' },
 ]
 const hive = [
   showDDL,
@@ -127,9 +137,20 @@ const oracle = [
   { label: 'oracols', detail: '查看表的列', text: "SELECT column_name, data_type, nullable\nFROM user_tab_columns\nWHERE table_name = UPPER('${table_name}')\nORDER BY column_id;" },
   { label: 'orarows', detail: '查询前 100 行', text: 'SELECT * FROM ${table_name} WHERE ROWNUM <= 100;' },
 ]
+const dm = [
+  { label: 'dmcols', detail: '按模式及表名精确查询列', text:
+    "SELECT owner, table_name, column_name, data_type, nullable\nFROM all_tab_columns\n" +
+    "WHERE owner = '${schema_name}' AND table_name = '${table_name}'\nORDER BY column_id;" },
+  { label: 'dmtop', detail: '查询前 100 行', text: 'SELECT TOP 100 * FROM "${schema_name}"."${table_name}";' },
+  { label: 'dmplan', detail: '查看执行计划', text: 'EXPLAIN SELECT * FROM "${schema_name}"."${table_name}" WHERE ${condition};' },
+  { label: 'dmid', detail: '自增主键表', text:
+    'CREATE TABLE "${schema_name}"."${events}" (\n  "id" BIGINT IDENTITY(1,1) NOT NULL,\n  "flag" BIT DEFAULT 1,\n' +
+    '  "created_at" DATETIME DEFAULT CURRENT_TIMESTAMP,\n  PRIMARY KEY ("id")\n);' },
+]
 const native: Record<string, SQLTemplate[]> = {
   mysql, mariadb: mysql, oceanbase: mysql, tidb, starrocks, doris, postgresql: pg, postgres: pg,
-  opengauss: gauss, gaussdb: gauss, 'opengauss-b': dolphin, kingbase: pgInfo, vastbase: pgInfo, hive, iris, oracle, dm: oracle,
+  opengauss: gauss, 'opengauss-b': dolphin, gaussdb, 'gaussdb-b': [...gaussdb, ...dolphinFunctions],
+  kingbase: pgInfo, vastbase: pgInfo, hive, iris, oracle, dm,
   clickhouse: [showDDL,
     { label: 'chparts', detail: '活跃数据分片', text: "SELECT partition, sum(rows) AS row_count\nFROM system.parts\nWHERE active AND database = currentDatabase() AND table = '${table_name}'\nGROUP BY partition;" },
     { label: 'chmerge', detail: 'MergeTree 表', text: 'CREATE TABLE ${events} (\n  event_id UInt64,\n  payload String\n)\nENGINE = MergeTree()\nORDER BY event_id;' }],

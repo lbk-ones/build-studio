@@ -5,7 +5,7 @@
 ## 覆盖结论
 
 - 22 个引擎、47 个内置 JDBC 选项在 Windows 和 Linux 的 JDK 21 环境均完成真实下载、长度和 SHA-256 校验、类加载及 JDBC URL 解析。网络驱动还检查了能否向测试指定的回环端口发起连接。Linux Temurin 17.0.21.1 通过了适用的 46 个选项。另用 Hive JDBC 4.2.1 验证了 JDK 17 下的版本拦截和替代版本提示。
-- 其中 16 个引擎、36 个驱动选项通过了真实数据库的基础操作和原生 SQL 专项。其余 6 个引擎、11 个选项覆盖驱动和离线检查。完整版本和来源见[驱动清单](internal/dbdrivers/README.md)。
+- 其中 18 个引擎、40 个驱动选项通过了真实数据库的基础操作和原生 SQL 专项。其余 4 个引擎、7 个选项覆盖驱动和离线检查。完整版本和来源见[驱动清单](internal/dbdrivers/README.md)。
 - [Agent 语句检查](internal/dbworker/testdata/SqlTextChecks.java)从实际驱动目录取得全部引擎，按产品核对 SQL 原文、引号与注释、分句边界和只读拒绝。新增引擎缺少用例时测试会失败。编辑器、驱动、语句检查和真库分别验证，不使用兼容库的结果替代目标数据库。
 - 桌面测试使用独立数据目录、临时证书、测试 Agent 和自建样例。网络数据库使用 Kiri 管理的新临时容器，优先复用已有镜像。此次测试没有在用户原有实例或数据卷中建表。
 - 系统测试覆盖 Windows amd64、Linux amd64。Windows 主机使用 Go 1.26.9、Node 24.18.0、Dragonwell 21.0.11。Linux 端到端基线使用 Kiri 中独立的 Temurin 21.0.13.1 低权限进程，限制 2 个 CPU、1,500 MiB 内存。后续全量竞态回归使用 5 个 CPU、7 GiB 内存。
@@ -13,6 +13,8 @@
 - 另用工具链默认版本 Temurin 25.0.5.1 验证 Linux Agent。PostgreSQL 42.7.15、Doris FE 9.7.0、StarRocks 1.1.2、TiDB 9.7.0、openGauss 7.0.0-og 的 A、B、PG 模式和两版 Hive 均通过基础与原生专项。H2 和 SQLite 通过工作进程及文件库测试。
 
 ## 真库测试
+
+加入列精度字段后，Windows 端重新核对 40 个驱动选项。openGauss 和 GaussDB 各有 2 个驱动，每个驱动分别连接 A、B、PG 数据库，其余选项各测一种部署，共 48 组。每组都运行通用和原生专项，共 96 项。另有 12 项 Gauss 类型专项和 2 项从前端生成 SQL 的 Hive 临时集成测试，合计 110 项通过。此统计只包含有对应服务端的测试。
 
 [端到端夹具](internal/studio/database_server_test.go) 在临时目录中启动控制端和 HTTPS Agent，走真实的 WebSocket 认证、驱动下载、连接测试和 JDBC 会话。每次测试创建随机表，检验对象搜索、列、DDL、批量写入、3 页查询、CSV 和 JSON 导出、预览、反向映射和分批导入，最终回读 15 行后删除测试表。事务型引擎另外测试回滚。外键断言检查本地列、引用表、目标列和级联删除规则。新增断言按下表及专项记录注明。
 
@@ -31,20 +33,27 @@
 | Apache Doris 4.1.3 | FE 9.7.0、8.4.0 和 Arrow Flight SQL 20.0.0、18.3.0 | 两种协议读取原生表及视图定义，支持分桶、键模型，验证生成列读取 |
 | StarRocks 4.2.1 | 1.1.2、1.1.1 | 原生 `jdbc:starrocks`，原生表和视图定义、生成列和自增属性 |
 | openGauss 7.0.0-RC3.B025 | 7.0.0-og、6.0.6-og | 原生 `org.opengauss.Driver`，分别实测 A、B、PG 三种兼容模式，原生表和视图定义、生成列和外键 |
+| 华为 GaussDB 集中式开发者版，内核 507.0.T1，构建 c522022b | 506.0.0.b058、506.0.0.b058-jdk7 | 原生 `com.huawei.gaussdb.jdbc.Driver`，A、B、PG 三种模式，数据库 TLS、范围分区、原生表和视图定义 |
+| 达梦 DM8，构建 03134284604-20260707-335949-20228 | 8.1.3.140、8.1.3.62 | 默认和 Oracle 兼容模式，原生表和视图定义、外键、匿名块、两种执行计划、日期和大对象读写 |
 | ClickHouse 25.8.33.6 | 0.11.3、0.9.9 | HTTP JDBC，MergeTree 表原生 DDL，按批直接写入 |
 | OceanBase CE 4.4.2.1 | 2.4.19、2.4.17 | MySQL 租户，原生 DDL、外键，用原生列定义补齐 JDBC 遗漏的 UNSIGNED |
 | TiDB 8.5.3 | 9.7.0、8.4.0 | MySQL Connector/J 兼容协议，原生 DDL、外键、无符号大整数，测试实例使用单机存储 |
 
 ### 尚无真库的引擎
 
-达梦 DM、人大金仓 KingbaseES、南大通用 GBase 8s、神舟通用 Oscar、海量 Vastbase 和华为 GaussDB 缺少可用的厂商授权实例或可核实的测试介质。本轮无法确认这些引擎的服务端认证、TLS、元数据、SQL、DDL、导入导出及不同版本兼容性。GBase 仅配置了 8s 产品线，OceanBase 尚未验证 Oracle 租户，GaussDB 与 openGauss 分别统计。详见[厂商镜像核验记录](internal/dbdrivers/README.md#厂商镜像核验范围)。
+人大金仓 KingbaseES、南大通用 GBase 8s、神舟通用 Oscar、海量数据 Vastbase 缺少可用的厂商授权实例或可核实的测试介质。本轮无法确认这四个引擎的服务端认证、TLS、元数据、SQL、DDL、导入导出及不同版本兼容性。GBase 仅配置了 8s 产品线，OceanBase 尚未验证 Oracle 租户，GaussDB 与 openGauss 分别统计。详见[厂商镜像核验记录](internal/dbdrivers/README.md#厂商镜像核验范围)。
 
-[厂商专项测试](internal/studio/database_vendor_test.go)已分别定义这六种引擎的语句、元数据和原生 DDL 检查。在缺少对应实例时明确跳过。另有 [H2 目录模拟测试](internal/dbworker/catalog_definition_test.go)检查金仓、GBase 8s 和神通的视图定义读取、模式隔离和异常处理。
+[厂商专项测试](internal/studio/database_vendor_test.go)已分别定义这四种引擎的语句、元数据和 DDL 检查。在缺少对应实例时明确跳过。另有 [H2 目录模拟测试](internal/dbworker/catalog_definition_test.go)检查金仓、GBase 8s 和神通的视图定义读取、模式隔离和异常处理。
 
 ## 专项验证
 
 **原生 SQL 与兼容模式**
 
+- [Gauss 类型与导入](internal/studio/database_gaussdb_types_test.go) 覆盖两个产品的 12 组组合。核对闰日、时间偏移、A 模式日期、BIT 前导零、VARBIT、布尔、JSON 和 JSONB。每组 4 行样本分别通过 CSV 和 JSON 回灌，共回读 12 行，并检查旧值冲突。文件预览后的位串长度及秒精度溢出会触发整批回滚。华为 GaussDB B 模式的 JDBC 查询结果可能漏报自增属性，编辑和导入按表结构核对。`GENERATED ALWAYS` 的标识列禁止手填，`BY DEFAULT` 的标识列保留手填能力。
+- Hive 的两版驱动各执行了 23 条由前端生成的 SQL。覆盖 11 个模板、14 种列类型、ORC、PARQUET 和 TEXTFILE 分区表、加列与浏览。两版均能读回 `DECIMAL(18,2)` 的精度和小数位数。
+- [达梦 DM8](internal/studio/database_vendor_test.go) 在账号与当前模式不同的条件下验证原生 `DBMS_METADATA`、`LEVEL`、`DECODE`、`NVL`、`MERGE` 和带分号的匿名块。普通 `EXPLAIN` 读取驱动返回的多行文本，结构化 `EXPLAIN [AS 名称] FOR` 在可写连接返回计划表记录。两种模式分别执行向导生成的 16 种列类型、建表、自增列、加列、两类索引、改列名和 4 个专用模板。另测小写带引号的表名、默认值插入、CLOB 和 BLOB 并发编辑。默认模式的 DATE 按日期回读，Oracle 兼容模式保留时分秒。
+- 两版达梦驱动通过 `TIMESTAMP(9) WITH TIME ZONE`、`DATETIME(9)` 和 `TIME(6) WITH TIME ZONE` 参数化读写，保留 `+05:45` 偏移。导入 CSV 时，第 9 行超过时间列精度会定位行列并回滚之前的批次。另测显式事务下的 `INSERT → ALTER TABLE → ROLLBACK`，`DDL_AUTO_COMMIT=0` 时新增列回滚，`DDL_AUTO_COMMIT=1` 时新增列保留。两种配置均保留 DDL 前插入的记录。
+- [华为 GaussDB](internal/studio/database_vendor_test.go) 两种驱动构建分别验证 A、B、PG 模式的 `MERGE`、分区表、原生表和视图定义。A 模式验证层次查询，B 模式验证反引号、`IFNULL`、`GROUP_CONCAT` 和 `ON DUPLICATE KEY UPDATE`，PG 模式验证数组和美元引号。实测开发者版不支持列存表，B 模式不接受 `SHOW CREATE TABLE` 和 `DATETIME`，向导及模板已改用可用语法。三种模式分别通过 29、32、29 项前端生成的 SQL 检查。
 - [Doris](internal/studio/database_native_test.go) 的两版 FE 和两版 Flight SQL 均执行明细、聚合及唯一键模型，验证范围分区、追加分区、分桶、倒排索引、`SET_VAR`、CTE、`QUALIFY`、`LATERAL VIEW` 和 `EXPLAIN VERBOSE`。同步物化视图等待 ROLLUP 完成，异步视图按 `mv_infos` 识别类型，手动刷新后比对聚合值和服务端定义。只读会话允许查看作业和 DDL，拒绝执行变更。
 - Flight SQL 20.0.0 在 JDK 25 上首次执行 `USE` 时曾因缓冲区分配失败中断。[调整独立 JDBC 进程的 Netty 参数](internal/dbworker/README.md#opengaussdorisstarrocks-和-tidb)后，Linux JDK 17、21、25 上的 18.3.0 和 20.0.0 全部通过 `TestDatabaseDorisNative` 和 `TestDatabaseServer`。驱动下载探针增加了对真实 Arrow 缓冲区的分配和释放检查。
 - 在独立容器中复现 Doris 一体化镜像的地址问题。FE 和 BE 都公告 `127.0.0.1` 时，Agent 可以连接入口，但首次执行 `USE` 时驱动尝试连接 Agent 本机的 8070 端口。新版保留驱动原始错误并提示核对公告地址。改为独立 FE 和 BE，分别公告数据库专网的 8070 和 8071 端口后，两版 Flight 和两版 FE 驱动的通用、原生测试均通过。桌面通过 Flight 查看到了 `DUPLICATE KEY`、分桶和属性原文。
@@ -104,7 +113,7 @@
 
 ## 构建与复测
 
-Windows 全量 Go 测试和 `go vet` 通过。前端 98 项测试、`vue-tsc` 和 Vite 生产构建通过。Linux amd64 在 Kiri 的 Go 1.26.9、Temurin 21 容器中执行 `go test -mod=readonly -race -tags purego ./...`，并另外启用真实 Agent 的生命周期、文件库和空闲回收测试。Ubuntu 24.04 使用 Node.js 24、Wails 3.1.0 和 CGO 编译桌面生产包，另跑全量 Go 测试。Windows 和 Linux amd64 桌面包均逐字节核对嵌入的工作台资源、两份 Linux Agent 和版本文件。独立 Agent 在 Windows、Linux、macOS 各通过 amd64 和 arm64 构建，依赖检查未引入桌面或 Wails 包。在 Windows amd64 与 Linux amd64 执行了版本检查。
+Windows 全量 Go 测试和 `go vet` 通过。前端 111 项测试、`vue-tsc` 和 Vite 生产构建通过。Linux amd64 在 Kiri 的 Go 1.26.9、Temurin 21 容器中执行 `go test -mod=readonly -race -tags purego ./...`，并另外启用真实 Agent 的生命周期、文件库和空闲回收测试。Ubuntu 24.04 使用 Node.js 24、Wails 3.1.0 和 CGO 编译桌面生产包，另跑全量 Go 测试。Windows 和 Linux amd64 桌面包均逐字节核对嵌入的工作台资源、两份 Linux Agent 和版本文件。独立 Agent 在 Windows、Linux、macOS 各通过 amd64 和 arm64 构建，依赖检查未引入桌面或 Wails 包。在 Windows amd64 与 Linux amd64 执行了版本检查。
 
 Linux 桌面交互测试使用无宿主挂载、无公网路由的临时容器和普通用户。容器内不能再创建 WebKit 需要的用户命名空间，仅对该隔离测试进程关闭 WebKit 内层沙箱。应用代码和发布设置未改变。该环境未覆盖普通 Linux 桌面的系统总线、休眠唤醒及默认 WebKit 沙箱启动，也未做 macOS 原生桌面交互测试。
 
@@ -138,6 +147,6 @@ try {
 
 重复测试时可将 `BUILD_STUDIO_DATABASE_TEST_CACHE` 指向包含所需 `<sha256>.jar` 文件的目录。测试只复制符合该命名规则的普通文件，忽略本地驱动清单和其他文件。Agent 会校验长度和摘要，缺少依赖时仍需下载。本轮 Hive 的一次额外下载出现仓库限流，随后以锁定的 JAR 复测。
 
-完整驱动探针使用 `BUILD_STUDIO_TEST_JDBC`，确认有权使用 IRIS 驱动后另开启 `BUILD_STUDIO_TEST_IRIS_JDBC`。网络数据库的端到端测试使用 `BUILD_STUDIO_DATABASE_TEST`，配置样例见[驱动验证方法](internal/dbdrivers/README.md#验证方法)。设置单个实例和对应驱动 ID 后运行 `go test -count=1 -timeout 8m -v -run '^TestDatabase(Server|.*Native)$' ./internal/studio`。核对基础用例和目标引擎的专项均为 `PASS`，其他引擎会跳过。`Probe` 只执行探测语句，不能据此判断全套测试通过。
+完整驱动探针使用 `BUILD_STUDIO_TEST_JDBC`，确认有权使用 IRIS 驱动后另开启 `BUILD_STUDIO_TEST_IRIS_JDBC`。网络数据库的端到端测试使用 `BUILD_STUDIO_DATABASE_TEST`，配置样例见[驱动验证方法](internal/dbdrivers/README.md#验证方法)。设置单个实例和对应驱动 ID 后运行 `go test -count=1 -timeout 8m -v -run '^TestDatabase(Server|.*Native|OpenGaussTypes|GaussDBTypes)$' ./internal/studio`。核对基础用例和目标引擎的专项均为 `PASS`，其他引擎会跳过。`Probe` 只执行探测语句，不能据此判断全套测试通过。
 
 另可用 [DBWORKER_DIALECT_TEST 和 DBWORKER_POSTGRES_TEST](internal/dbworker/README.md#验证) 测试独立工作进程。[厂商专项夹具](internal/studio/database_vendor_test.go)随实例配置选择运行。真实实例测试会创建表、视图或模式并写入数据，只能指定有授权的可丢弃测试库。不要把连接凭据保存在仓库里。

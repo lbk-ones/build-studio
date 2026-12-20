@@ -255,19 +255,33 @@ final class Metadata {
                 c.name = row.getString("COLUMN_NAME");
                 c.type = row.getString("TYPE_NAME");
                 c.size = row.getInt("COLUMN_SIZE");
-                c.scale = row.getInt("DECIMAL_DIGITS");
                 c.jdbcType = row.getInt("DATA_TYPE");
                 c.nullable = row.getInt("NULLABLE") != columnNoNulls;
                 c.defaultValue = row.getString("COLUMN_DEF");
                 c.comment = row.getString("REMARKS");
                 c.autoIncrement = "YES".equalsIgnoreCase(DbSession.optional(() -> row.getString("IS_AUTOINCREMENT"),""));
                 c.generated = "YES".equalsIgnoreCase(DbSession.optional(() -> row.getString("IS_GENERATEDCOLUMN"),""));
-                // Both -og driver lines expose Dolphin AUTO_INCREMENT as
-                // COLUMN_DEF and leave IS_AUTOINCREMENT unset.
-                if (db.engine.equals("opengauss") && db.compatibility.equals("B")
+                // GaussDB and openGauss B drivers can report AUTO_INCREMENT
+                // as COLUMN_DEF while leaving IS_AUTOINCREMENT unset.
+                if ((db.engine.equals("opengauss") || db.engine.equals("gaussdb")) && db.compatibility.equals("B")
                         && "AUTO_INCREMENT".equalsIgnoreCase(c.defaultValue)) {
                     c.autoIncrement = true;
                     c.defaultValue = null;
+                }
+                // DM8 reports old vendor type numbers here, but uses the
+                // standard JDBC 4.2 names and numbers in ResultSetMetaData.
+                // Keep grid edits and imports on the same offset-aware path.
+                if (db.engine.equals("dm")) {
+                    if ("DATETIME WITH TIME ZONE".equalsIgnoreCase(c.type)) {
+                        c.type = "TIMESTAMP WITH TIME ZONE";
+                        c.jdbcType = Types.TIMESTAMP_WITH_TIMEZONE;
+                    } else if ("TIME WITH TIME ZONE".equalsIgnoreCase(c.type)) {
+                        c.jdbcType = Types.TIME_WITH_TIMEZONE;
+                    }
+                }
+                if (c.supportsScale()) {
+                    int scale = row.getInt("DECIMAL_DIGITS");
+                    if (!DbSession.optional(row::wasNull,true)) c.scale = scale;
                 }
                 if (db.engine.equals("sqlserver") && c.type!=null) {
                     if (c.type.toUpperCase(Locale.ROOT).endsWith(" IDENTITY")) {
@@ -307,15 +321,24 @@ final class Metadata {
                 out.message = "当前驱动未能核对无符号类型与生成列，请检查原生 DDL";
             }
         }
-        if (db.engine.equals("opengauss") && owner != null
+        if ((db.engine.equals("opengauss") || db.engine.equals("gaussdb")) && owner != null
                 && out.columns.stream().anyMatch(c -> !c.generated && c.defaultValue != null)) {
-            // openGauss JDBC 6 and 7 expose stored generated expressions as
+            // openGauss JDBC 6/7 and GaussDB 506 expose stored expressions as
             // COLUMN_DEF and omit IS_GENERATEDCOLUMN. One lookup for the table
             // avoids classifying ordinary expression defaults as generated.
+            // GaussDB 507 also reports both kinds of IDENTITY as NEVER in
+            // information_schema. Only ALWAYS forbids explicit inserts.
+            String generatedSQL = db.engine.equals("gaussdb")
+                ? "SELECT a.attname FROM pg_catalog.pg_class c "
+                    + "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                    + "JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid "
+                    + "LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum "
+                    + "WHERE n.nspname=? AND c.relname=? AND a.attnum>0 AND NOT a.attisdropped "
+                    + "AND (a.attidentity='a' OR d.adgencol='s')"
+                : "SELECT column_name FROM information_schema.columns "
+                    + "WHERE table_schema=? AND table_name=? AND is_generated='ALWAYS'";
             Set<String> generated = new HashSet<>();
-            select("SELECT column_name FROM information_schema.columns "
-                    + "WHERE table_schema=? AND table_name=? AND is_generated='ALWAYS'",
-                row -> { generated.add(row.getString(1)); return true; },owner,req.table);
+            select(generatedSQL,row -> { generated.add(row.getString(1)); return true; },owner,req.table);
             for (Column c : out.columns) {
                 if (generated.contains(c.name)) {
                     c.generated = true;

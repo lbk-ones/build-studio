@@ -283,7 +283,8 @@ func databaseTargetName(engine, compatibility string, table p.DBObject) (string,
 // sizes, nested Nullable(...) and qualifiers in the original vendor names.
 func databaseImportType(engine string, col p.DBColumn) (string, bool) {
 	name := strings.ToUpper(strings.TrimSpace(col.Type))
-	if col.Generated || engine == "sqlserver" && (name == "ROWVERSION" || name == "TIMESTAMP") {
+	if col.Generated || col.AutoIncrement && (engine == "dm" || engine == "iris") ||
+		engine == "sqlserver" && (name == "ROWVERSION" || name == "TIMESTAMP") {
 		return "", false
 	}
 	switch col.JDBCType {
@@ -365,6 +366,7 @@ func (s *Studio) DatabaseImport(ctx context.Context, src *DatabaseSource, req Da
 	if err != nil {
 		return result, err
 	}
+	checks := databaseImportChecks(t.session.engine, describe.Columns, req.Mapping)
 	direct := slices.Contains([]string{"doris", "starrocks", "clickhouse", "hive"}, t.session.engine)
 	t.progress.InTransaction = describe.InTransaction
 	switch req.Mode {
@@ -432,6 +434,9 @@ func (s *Studio) DatabaseImport(ctx context.Context, src *DatabaseSource, req Da
 		}
 		if readErr != nil {
 			return result, readErr
+		}
+		if err = checks.validate(row, t.progress.Rows+int64(len(request.Batch))+1); err != nil {
+			return result, err
 		}
 		values := make([]*string, len(indexes))
 		for i, index := range indexes {

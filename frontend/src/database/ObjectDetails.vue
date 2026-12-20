@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, ChevronLeft, ChevronRight, Copy, FileCode2, KeyRound, ListTree, RefreshCw, Search, Table2, TableProperties } from 'lucide-vue-next'
 import { copyText, errorText, useStudio } from '../studio'
-import type { DBObject } from './api'
+import type { Column, DBObject } from './api'
 import { objectKey, qualified, referencedTable, tableSQL } from './dialect'
 import type { Tab, Detail } from './workspace'
 import SqlEditor from './SqlEditor.vue'
@@ -42,6 +42,16 @@ const filtered = computed(() => columns.value.filter(c =>
 const offset = ref(0)
 const pageSize = 150
 const shown = computed(() => filtered.value.slice(offset.value, offset.value + pageSize))
+function columnLength({ type, size, scale }: Column) {
+  if (/^(DECIMAL(?:V[23])?|NUMERIC|NUMBER|DEC|FIXED)$/i.test(type?.trim()) &&
+      Number.isInteger(size) && size > 0 && scale != null && Number.isInteger(scale) && scale >= 0 && scale <= size)
+    return `${size},${scale}`
+  return size || '—'
+}
+function typeHint(column: Column) {
+  const length = columnLength(column)
+  return typeof length === 'string' && length.includes(',') ? `${column.type}(${length})` : undefined
+}
 watch(filtered, () => { offset.value = 0 })
 const groups = computed(() => ({
   columns: '列' + (props.tab.description ? ` (${columns.value.length})` : ''),
@@ -107,7 +117,7 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
       <table>
         <thead><tr>
           <th><input type="checkbox" :checked="allFiltered" aria-label="勾选当前筛选全部列" @change="toggleSelected" /></th>
-          <th>列名</th><th>数据类型</th><th>长度</th><th>允许空值</th><th>生成方式</th><th>默认值</th><th>注释</th>
+          <th>列名</th><th>数据类型</th><th title="精确小数显示总位数和小数位数">长度 / 精度</th><th>允许空值</th><th>生成方式</th><th>默认值</th><th>注释</th>
         </tr></thead>
         <tbody><tr v-for="column in shown" :key="column.name">
           <td><input type="checkbox" v-model="selected" :value="column.name" :aria-label="'选择 ' + column.name" /></td>
@@ -116,7 +126,7 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
               <KeyRound v-if="column.primaryKey" :size="13" aria-label="主键" />{{ column.name }}
             </button>
           </td>
-          <td>{{ column.type }}</td><td>{{ column.size || '—' }}</td>
+          <td>{{ column.type }}</td><td :title="typeHint(column)">{{ columnLength(column) }}</td>
           <td>{{ column.nullable ? '是' : '否' }}</td><td>{{ column.generated ? '生成列' : column.autoIncrement ? '自增' : '—' }}</td>
           <td :title="column.default">{{ column.default || '—' }}</td><td :title="column.comment">{{ column.comment || '—' }}</td>
         </tr></tbody>

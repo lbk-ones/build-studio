@@ -161,15 +161,20 @@ Db2 默认权限下 `db2start` 报 `SQL1042C`，单独增加共享内存无法�
 
 复测时按上面的测试夹具设置 `BUILD_STUDIO_DATABASE_TEST`，选择 `engine=iris`、`driverId=iris@3.11.1` 或 `iris@3.11.0`，填写专用账号、可写命名空间、主机名和映射端口。启用 TLS 时填写 `ssl=true` 和 `trustedCertificate` 的 PEM 文本。执行 `go test -count=1 -timeout 5m -run '^(TestDatabaseServer|TestDatabaseIRISNative)$' -v ./internal/studio`。
 
+### 达梦 DM8 与华为 GaussDB 实测
+
+两种引擎均在 Kiri 独立测试容器中安装，数据库端口只映射到回环地址。使用厂商介质前应确认适用版本与许可。测试包、内核及测试账号不会随桌面端或 Agent 分发。
+
+- 达梦使用 [DM8 20260710 安装包](https://eco.dameng.com/document/dm/zh-cn/start/dm-version-acquisition.html)和[离线安装步骤](https://eco.dameng.com/document/dm/zh-cn/ops/installation-install)。在 UTF-8 实例设置 `COMPATIBLE_MODE=0` 或 `2`，以普通账号连接其所属的非同名模式。两种驱动均通过连接、查询、执行计划、原生表及视图定义、批量导入和事务测试。使用 `engine=dm`、`driverId=dm@8.1.3.140` 或 `dm@8.1.3.62`，`database` 填实际模式名。可用 `go test -count=1 -timeout 6m -run '^TestDatabase(Server|DMNative)$' -v ./internal/studio` 复测。
+- 华为使用 [GaussDB 混合云开发者版](https://www.huaweicloud.com/intl/zh-cn/product/gaussdb/download.html)集中式内核 507.0.T1，使用范围见[开发者版服务声明](https://www.huaweicloud.com/intl/zh-cn/declaration/gaussdb-developer.html)。创建 A、B、PG 三种兼容模式的测试数据库。`engine=gaussdb`，`driverId` 选择 `gaussdb@506.0.0.b058` 或 `gaussdb@506.0.0.b058-jdk7`，`database` 填对应数据库名。测试连接设置 `ssl=true` 和专用 CA 的 PEM 文本，受信证书主机名匹配时成功，使用无关 CA 或主机名不匹配时连接失败。可用 `go test -count=1 -timeout 6m -run '^TestDatabase(Server|GaussDBNative|GaussDBTypes)$' -v ./internal/studio` 复测。
+
 ### 厂商镜像核验范围
 
 以下引擎均完成驱动安装、类加载和回环连接验证。本轮截至 2026-12-20 未取得可使用的厂商授权测试实例，因此没有把它们计入真库覆盖。已有许可的实例可使用上面的 `TestDatabaseServer` 复测。
 
 | 引擎 | 核验情况 |
 | --- | --- |
-| 达梦 | [开发版获取方式](https://eco.dameng.com/document/dm/zh-cn/start/dm-version-acquisition.html)和[安装说明](https://eco.dameng.com/document/dm/zh-cn/ops/installation-install)提供离线途径。获取并校验了 DM8 20260710 安装介质，未完成许可确认，未安装或运行数据库。 |
 | 人大金仓 | [官网提供 Docker tar 及试用授权申请](https://www.kingbase.com.cn/download.html)，[部署指南](https://docs.kingbase.com.cn/cn/KES-V9R3C15/quick_start/install/docker-install/)使用离线导入。本机没有该安装介质。 |
 | 南大通用 | [厂商下载页](https://www.gbase.cn/download/gbase-8s-1)有 GBase 8s 发行包。[社区示例](https://www.gbase.cn/community/post/190)使用个人维护的镜像，本轮未运行。 |
 | 神舟通用 | [厂商资料](https://shentongdata.com/index.php/download/list-27)与 [Docker Hub 同名镜像](https://hub.docker.com/r/shentongdata/shentongdb/tags)未能互相核实发布主体或测试授权，未执行该镜像。 |
 | 海量数据 | [Vastbase G100 镜像安装说明](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V2.2.14%20%28DMR%29/1/8e6e35101302438caf6008011852c41f)要求联系工程师获取镜像包，并准备许可文件。 |
-| 华为 GaussDB | [GaussDB 混合云开发者版](https://www.huaweicloud.com/intl/zh-cn/product/gaussdb/download.html)为独立下载包，下载即表示接受专门服务声明。本轮未代为接受条款。openGauss 的测试结果不计入 GaussDB。 |

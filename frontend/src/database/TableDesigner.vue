@@ -5,7 +5,7 @@ import Modal from '../components/Modal.vue'
 import { copyText, errorText } from '../studio'
 import { qualified, quote } from './dialect'
 import {
-  buildTableDDL, canPartitionByMonth, defaultModes, dimensions, fieldTypes, isOlap, keyAllowed,
+  buildTableDDL, canPartitionByMonth, defaultModes, dimensions, fieldTypes, isDolphin, isOlap, keyAllowed,
   defaultLabels as labels, newDesign, newField, setFieldType, templateNote, type Field,
 } from './tableDesigner'
 
@@ -113,7 +113,7 @@ function openEditor() {
           <input v-model="design.name" aria-label="表名" placeholder="输入新表名称" autofocus
             autocomplete="off" spellcheck="false" @keydown.enter.prevent="focusName(design.fields[0].id)" />
         </label>
-        <div class="location" :title="namespace"><Database :size="14" /><strong>{{ engine === 'opengauss-b' ? 'B 兼容模式' : engine }}</strong><span>{{ namespace }}</span></div>
+        <div class="location" :title="namespace"><Database :size="14" /><strong>{{ isDolphin(engine) ? 'B 兼容模式' : engine }}</strong><span>{{ namespace }}</span></div>
       </div>
 
       <div class="fields-title">

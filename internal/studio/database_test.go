@@ -206,6 +206,28 @@ func TestDatabaseCapabilityDisabled(t *testing.T) {
 	}
 }
 
+func TestDMImportTimePrecision(t *testing.T) {
+	for _, tc := range []struct {
+		jdbc  int
+		scale *int
+		text  string
+		valid bool
+	}{
+		{92, new(0), "10:15:00.0", true},
+		{92, new(0), "10:15:00.1", false},
+		{2013, new(6), "10:15:00.123456000 +05:45", true},
+		{2013, new(6), "10:15:00.123456789 +05:45", false},
+		{93, new(3), "2025-12-31 23:59:59.9999", false},
+		{93, nil, "2025-12-31 23:59:59.9999", true},
+		{2014, new(9), "2026-01-02T03:04:05.123456789Z", true},
+		{3, new(2), "1.234", true},
+	} {
+		if err := validateDatabaseImportScale(p.DBColumn{JDBCType: tc.jdbc, Scale: tc.scale}, tc.text); (err == nil) != tc.valid {
+			t.Errorf("type %d %q: %v", tc.jdbc, tc.text, err)
+		}
+	}
+}
+
 func TestDatabasePreviewAndMapping(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "qa.csv")
 	if err := os.WriteFile(file, []byte("id,value\n1,"+strings.Repeat("中", 300)+"\n"), 0600); err != nil {
@@ -244,6 +266,14 @@ func TestDatabasePreviewAndMapping(t *testing.T) {
 		req.Mapping = mapping
 		if _, _, err = databaseInsert("mysql", "", req, columns); err == nil {
 			t.Fatal("invalid mapping accepted", mapping)
+		}
+	}
+	req.Mapping = []string{"id", "name"}
+	columns[0].AutoIncrement = true
+	for _, engine := range []string{"dm", "iris", "mysql"} {
+		_, _, err = databaseInsert(engine, "", req, columns)
+		if (err == nil) != (engine == "mysql") {
+			t.Errorf("%s: unexpected identity mapping result: %v", engine, err)
 		}
 	}
 }
