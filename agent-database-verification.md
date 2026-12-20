@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | MySQL 8.4.13 | 9.7.0、8.4.0、26.10.0 | 原生 DDL，绑定测试 CA 并验证数据库 TLS，外键、无符号大整数 |
 | MariaDB 11.4.14 | 3.5.11、4.0.0 | 原生 DDL，外键、无符号大整数 |
-| PostgreSQL 16.16 和 17.12 | 42.7.15、42.5.7 | 16.16 通过 Agent WSS 和数据库 TLS，17.12 另测 JDBC 工作进程。表按系统目录重建，视图和物化视图提取服务端定义 |
+| PostgreSQL 16.16 和 17.12 | 42.7.15、42.5.7 | 两版均通过 Agent 通用和原生专项，16.16 另测数据库 TLS，17.12 另测独立工作进程和分网桌面。表按系统目录重建，视图和物化视图提取服务端定义 |
 | Apache HiveServer2 4.0.1 | 4.2.1、4.1.0 | 二进制协议，明文和 TLS，ORC 分区、复杂类型、表与视图原生 DDL，直接批写 |
 | InterSystems IRIS Community 2026.3.0.212 | 3.11.1、3.11.0 | 明文和 TLS，命名空间、复合索引、表定义重建和原生视图回放 |
 | H2 | 2.5.252、2.4.240、2.3.232 | 原生 DDL，文件库和内存库，事务中回退为重建定义 |
@@ -80,6 +80,7 @@
 - 在 H2 结果第 2 页选择全量导出，从桌面文件选择器读取 CSV，将 12 列按名称映射至 SQLite 表并以每批 200 行导入。两端按主键排序导出的 1,250 行中文订单逐字节一致，各 165,151 字节。重启应用后回读 SQLite，行数和最大主键均为 1,250，数量合计 3,750。
 - [冷启动重连](internal/studio/database_test.go)复现首次读取连接配置与 Agent 自动重连争用本地 SQLite 连接的问题。迁移提交后先加载应用表的元数据，避免在事务内等待 GoFrame 缓存锁。[升级回归](internal/studio/store_test.go)额外覆盖旧库中大写表名及含空格的外部备份表。Windows 和 Ubuntu 各连续通过 25 轮。
 - 分网测试使用两个无外网路由的 Kiri 内部网络。桌面只接入控制网，数据库只接入数据库网，Agent 同时接入两网。桌面到 9 个数据库端口全部不可达，Agent 到相同端口均可达。桌面同时打开 PostgreSQL、openGauss B、TiDB、StarRocks、Hive、Doris FE、Doris Flight 和 IRIS 共 8 个会话。PostgreSQL 和 openGauss 的 `inet_client_addr()` 均返回 Agent 的数据库网地址。
+- [连接栏测试](frontend/test/database-session-tabs.test.mjs)覆盖标签溢出、查找和键盘切换。另在上述 8 个会话中实测滚轮横向滚动、输入 `pg` 后回车切到被遮住的 PostgreSQL 标签、切回 TiDB 后保留事务标记和查询结果。关闭测试 Agent 后 8 个会话均标为已断开，SQL 草稿保留。重启 Agent 后重连 TiDB，原查询可再次执行。
 - 桌面实测 JSONB、含分号的反引号列别名、`TIDB_IS_DDL_OWNER()`、`ARRAY_SUM`、Hive 数组与映射、IRIS 的 `%UPPER`、`$PIECE` 和 `$LENGTH`。Doris 两种协议的 `QUALIFY` 窗口查询均返回最高值 320。另在 Agent 容器中按 16 个驱动选项和 openGauss 三种模式执行 20 组通用及原生测试，共 40 项通过。IRIS 临时账号初次缺少 DDL 权限，补齐建表、改表、删表及创建和删除视图权限后两版均通过。
 - Vue / CodeMirror 的交互测试使用模拟 Wails 通信，覆盖跨库补全、别名与 JOIN、片段跳位、选区执行、脚本、格式化、打开与另存、收藏、历史上下文、导入停止和切页状态。复杂嵌套子查询及 CTE 的局部列推断有局限。每次补全最多自动读取 4 张表的结构、发起 3 次远程表查找。
 - [网格测试](frontend/test/database-grid.test.mjs) 使用 4,096 列布局和 1,000,000 个逻辑行的窗口计算，检查滚动区、固定列、隐藏列、匹配、精度和复制。该测试验证渲染范围算法，不会在页面内实际载入一百万行。
@@ -100,7 +101,7 @@
 
 ## 构建与复测
 
-Windows 全量 Go 测试和 `go vet` 通过。前端 94 项测试、`vue-tsc` 和 Vite 生产构建通过。Linux amd64 在 Kiri 的 Go 1.26.9、Temurin 21 容器中执行 `go test -mod=readonly -race -tags purego ./...`，并另外启用真实 Agent 的生命周期、文件库和空闲回收测试。Ubuntu 24.04 使用 Node.js 24、Wails 3.1.0 和 CGO 编译桌面生产包，另跑全量 Go 测试。Windows 和 Linux amd64 桌面包均逐字节核对嵌入的工作台资源、两份 Linux Agent 和版本文件。独立 Agent 在 Windows、Linux、macOS 各通过 amd64 和 arm64 构建，依赖检查未引入桌面或 Wails 包。在 Windows amd64 与 Linux amd64 执行了版本检查。
+Windows 全量 Go 测试和 `go vet` 通过。前端 95 项测试、`vue-tsc` 和 Vite 生产构建通过。Linux amd64 在 Kiri 的 Go 1.26.9、Temurin 21 容器中执行 `go test -mod=readonly -race -tags purego ./...`，并另外启用真实 Agent 的生命周期、文件库和空闲回收测试。Ubuntu 24.04 使用 Node.js 24、Wails 3.1.0 和 CGO 编译桌面生产包，另跑全量 Go 测试。Windows 和 Linux amd64 桌面包均逐字节核对嵌入的工作台资源、两份 Linux Agent 和版本文件。独立 Agent 在 Windows、Linux、macOS 各通过 amd64 和 arm64 构建，依赖检查未引入桌面或 Wails 包。在 Windows amd64 与 Linux amd64 执行了版本检查。
 
 Linux 桌面交互测试使用无宿主挂载、无公网路由的临时容器和普通用户。容器内不能再创建 WebKit 需要的用户命名空间，仅对该隔离测试进程关闭 WebKit 内层沙箱。应用代码和发布设置未改变。该环境未覆盖普通 Linux 桌面的系统总线、休眠唤醒及默认 WebKit 沙箱启动，也未做 macOS 原生桌面交互测试。
 

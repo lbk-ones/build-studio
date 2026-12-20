@@ -2,7 +2,7 @@
 import { computed, markRaw, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  ArrowRight, Cable, ChevronRight, CircleAlert, Database, FolderOpen, GitBranch, Laptop, LoaderCircle,
+  ArrowRight, Cable, ChevronRight, CircleAlert, Database, FolderOpen, Laptop, LoaderCircle,
   LockKeyhole, Pencil, Plus, PlugZap, RefreshCw, Search, Server, ShieldCheck, Trash2, X,
 } from 'lucide-vue-next'
 import { api, errorText, useStudio, type AgentNode } from '../studio'
@@ -12,6 +12,7 @@ import type { Session } from '../database/workspace'
 import Modal from '../components/Modal.vue'
 import ConnectionDialog from '../database/ConnectionDialog.vue'
 import SessionPanel from '../database/SessionPanel.vue'
+import SessionTabs from '../database/SessionTabs.vue'
 import '../database/workbench.css'
 
 const store = useStudio()
@@ -30,7 +31,6 @@ const dialog = ref(false)
 const loading = ref(false)
 const removing = ref(false)
 const confirm = shallowRef<{ profile: Profile, session?: Session }>()
-const sessionStrip = ref<HTMLElement>()
 const getSession = (profile: Profile) => sessions.value.find(s => s.profile.id === profile.id)
 const agentName = (id: string) => agents.value.find(node => node.id === id)?.name || id
 const requested = computed(() => route.path === '/agent-database' && typeof route.query.agentId === 'string' ? route.query.agentId : '')
@@ -132,9 +132,6 @@ async function remove() {
   } catch (reason) { error.value = errorText(reason) }
   finally { removing.value = false; confirm.value = undefined }
 }
-watch(current, () => {
-  sessionStrip.value?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-}, { flush: 'post' })
 watch(requested, id => {
   if (!id) return
   if (!sessions.value.some(item => item.profile.id === current.value && item.profile.agentId === id)) current.value = ''
@@ -166,18 +163,7 @@ onBeforeUnmount(() => {
       <button class="db-home" :class="{ selected: !current }" @click="current = ''" title="连接管理">
         <Database :size="17" />Agent 数据库<span v-if="sessions.length">{{ sessions.length }}</span>
       </button>
-      <div ref="sessionStrip" role="tablist" aria-label="已打开的连接" class="session-strip">
-        <div v-for="item in sessions" :key="item.profile.id" :aria-selected="item.profile.id === current"
-          :title="[item.profile.name, agentName(item.profile.agentId), item.profile.driverId].join(' · ')"
-          class="session-chip" tabindex="0" role="tab" @click="current = item.profile.id" @keydown.enter.self="current = item.profile.id">
-          <LoaderCircle v-if="item.busy || item.closing" :size="13" class="db-spin" />
-          <CircleAlert v-else-if="item.expired" :size="14" class="expired" />
-          <i v-else class="session-dot" :style="{ backgroundColor: item.profile.color || '#159469' }" />
-          <span class="truncate">{{ item.profile.name }}</span>
-          <GitBranch v-if="item.transaction" class="transaction" :size="13" aria-label="事务中" />
-          <button class="db-btn" :disabled="!!item.busy || item.closing" :aria-label="'断开 ' + item.profile.name" title="断开连接" @click.stop="disconnect(item)"><X :size="13" /></button>
-        </div>
-      </div>
+      <SessionTabs v-model="current" :active="active" :sessions="sessions" :agent-name="agentName" @disconnect="disconnect" />
       <button class="db-btn new-profile" @click="edit()"><Plus :size="15" />新建连接</button>
     </header>
     <div v-if="error" class="database-error" role="alert">
