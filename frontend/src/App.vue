@@ -5,7 +5,7 @@ import { Events, Window } from '@wailsio/runtime'
 import { ElTooltip, type ElTooltipProps } from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { Activity, Box, Braces, CheckCircle2, ChevronRight, CircleAlert, Cpu, FolderGit2, GitFork, KeyRound,
-  LayoutDashboard, Minus, Package, PanelLeftClose, PanelLeftOpen, Server, Settings, Square, SquareTerminal,
+  LayoutDashboard, Minus, MonitorCheck, Package, PanelLeftClose, PanelLeftOpen, Server, Settings, Square, SquareTerminal,
   Terminal, Copy, X } from 'lucide-vue-next'
 import { api, errorText, useStudio } from './studio'
 import { useUpdate } from './update'
@@ -56,6 +56,7 @@ const groups = [
   ] },
   { id: 'remote', name: '远程运维', items: [
     { path: '/agents', name: '远程 Agent', icon: Server },
+    { path: '/agent-monitor', name: '主机监控', icon: MonitorCheck },
     { path: '/agent-shell', name: 'Agent Shell', icon: Terminal },
     { path: '/ssh-shell', name: 'SSH 终端', icon: SquareTerminal },
   ] },

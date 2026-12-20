@@ -90,6 +90,16 @@ export interface AgentOperationPage {
     "items": AgentOperation[] | null;
 }
 
+/**
+ * AgentSample 只保留趋势图需要的数值。时间取控制端收到心跳的 Unix 毫秒。
+ */
+export interface AgentSample {
+    "at": number;
+    "resources": agentprotocol$0.Resources;
+    "network"?: agentprotocol$0.Throughput | null;
+    "diskIO"?: agentprotocol$0.Throughput | null;
+}
+
 export interface AgentToolInstall {
     "update": boolean;
     "agentId": string;
@@ -883,6 +893,12 @@ export interface SSHConnection {
 export interface SSHDirectory {
     "path": string;
     "entries": SSHEntry[] | null;
+
+    /**
+     * Set only for Agent sessions that negotiated access to host paths.
+     */
+    "hostFiles"?: boolean;
+    "windows"?: boolean;
 }
 
 export interface SSHEntry {

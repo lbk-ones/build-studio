@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"build-studio/internal/agentwire"
@@ -15,17 +17,31 @@ import (
 // 同一终端的文件请求按顺序处理。目录游标、文件句柄和上传临时文件均不跨会话。
 type nativeFiles struct {
 	root     *os.Root
+	home     string
 	listing  *os.File
 	listID   string
 	transfer *nativeFileTransfer
 }
 
-func newNativeFiles(dir string) (*nativeFiles, error) {
+func newNativeFiles(dir string, host bool) (*nativeFiles, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &nativeFiles{root: root}, nil
+	f := &nativeFiles{root: root}
+	if host {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			f.close()
+			return nil, err
+		}
+		// Keep legacy semantics for unrepresentable initial paths (e.g. UNC).
+		home := path.Join("/", filepath.ToSlash(abs))
+		if _, _, err = nativeFilePath(home, true, true); err == nil {
+			f.home = home
+		}
+	}
+	return f, nil
 }
 
 func (f *nativeFiles) close() {
@@ -41,16 +57,33 @@ func (f *nativeFiles) closeListing() {
 	}
 }
 
-// 控制端可见的 / 是会话文件根。不能传入宿主机绝对路径、非规范路径或驱动器名。
-func nativeFileName(name string) (string, error) {
+// 未协商主机路径时仍以会话目录为根。新会话以 / 或对应盘符为根，
+// 仅能列出根目录，不能修改根目录或传入 UNC、设备路径和非规范路径。
+func nativeFilePath(name string, host, list bool) (volume, relative string, err error) {
+	invalid := errors.New("无效的远程路径")
 	if !strings.HasPrefix(name, "/") || len(name) > 4096 {
-		return "", errors.New("无效的远程路径")
+		return "", "", invalid
 	}
-	relative, ok := agentwire.LocalPath(name[1:])
+	name = name[1:]
+	if host {
+		volume = "/"
+		if runtime.GOOS == "windows" {
+			drive, rest, slash := strings.Cut(name, "/")
+			drive = strings.ToUpper(drive)
+			if len(drive) != 2 || drive[0] < 'A' || drive[0] > 'Z' || drive[1] != ':' || (slash && rest == "") {
+				return "", "", invalid
+			}
+			volume, name = drive+"\\", rest
+		}
+	}
+	if name == "" && list {
+		return volume, ".", nil
+	}
+	relative, ok := agentwire.LocalPath(name)
 	if !ok || relative == "." {
-		return "", errors.New("无效的远程路径")
+		return "", "", invalid
 	}
-	return relative, nil
+	return volume, relative, nil
 }
 
 func (f *nativeFiles) handle(ctx context.Context, req p.FileRequest) (p.FileReply, error) {
@@ -67,18 +100,27 @@ func (f *nativeFiles) handle(ctx context.Context, req p.FileRequest) (p.FileRepl
 		}
 		return f.page(ctx)
 	}
-	name := "."
-	if req.Path != "/" || req.Operation != p.FileList {
-		var err error
-		name, err = nativeFileName(req.Path)
+	if req.Operation == p.FileList {
+		f.closeListing()
+		if runtime.GOOS == "windows" && f.home != "" && req.Path == "/" {
+			return nativeDrives()
+		}
+	}
+	volume, name, err := nativeFilePath(req.Path, f.home != "", req.Operation == p.FileList)
+	if err != nil {
+		return reply, err
+	}
+	root := f.root
+	if volume != "" {
+		root, err = os.OpenRoot(volume)
 		if err != nil {
 			return reply, err
 		}
+		defer root.Close()
 	}
 	switch req.Operation {
 	case p.FileList:
-		f.closeListing()
-		dir, err := f.root.OpenRoot(name)
+		dir, err := root.OpenRoot(name)
 		if err != nil {
 			return reply, err
 		}
@@ -90,21 +132,24 @@ func (f *nativeFiles) handle(ctx context.Context, req p.FileRequest) (p.FileRepl
 		f.listID = req.TransferID
 		return f.page(ctx)
 	case p.FileMkdir:
-		return reply, f.root.Mkdir(name, 0700)
+		return reply, root.Mkdir(name, 0700)
 	case p.FileRename:
-		dest, err := nativeFileName(req.Destination)
+		destVolume, dest, err := nativeFilePath(req.Destination, f.home != "", false)
 		if err != nil {
 			return reply, err
 		}
-		if err = nativeAvailable(f.root, dest); err != nil {
+		if destVolume != volume {
+			return reply, errors.New("不支持跨磁盘移动文件")
+		}
+		if err = nativeAvailable(root, dest); err != nil {
 			return reply, err
 		}
-		return reply, f.root.Rename(name, dest)
+		return reply, root.Rename(name, dest)
 	case p.FileRemove:
 		// 只删除文件、链接或空目录。
-		return reply, f.root.Remove(name)
+		return reply, root.Remove(name)
 	case p.FileUpload, p.FileDownload:
-		return f.begin(req, name)
+		return f.begin(root, req, name)
 	default:
 		return reply, errors.New("未知的文件操作")
 	}
@@ -181,7 +226,7 @@ func removeNativeFile(dir *os.Root, name string, info os.FileInfo) {
 	}
 }
 
-func (f *nativeFiles) begin(req p.FileRequest, name string) (reply p.FileReply, err error) {
+func (f *nativeFiles) begin(root *os.Root, req p.FileRequest, name string) (reply p.FileReply, err error) {
 	if !p.ValidID(req.TransferID) || f.transfer != nil {
 		return reply, errors.New("无效的传输标识或已有文件正在传输")
 	}
@@ -197,7 +242,7 @@ func (f *nativeFiles) begin(req p.FileRequest, name string) (reply p.FileReply, 
 		if t.size < 0 || t.size > agentwire.FileLimit {
 			return reply, errors.New("上传文件超过大小限制")
 		}
-		t.dir, err = f.root.OpenRoot(filepath.Dir(name))
+		t.dir, err = root.OpenRoot(filepath.Dir(name))
 		if err != nil {
 			return reply, err
 		}
@@ -212,14 +257,14 @@ func (f *nativeFiles) begin(req p.FileRequest, name string) (reply p.FileReply, 
 		}
 		t.tmp = tmp
 	} else {
-		info, err := f.root.Lstat(name)
+		info, err := root.Lstat(name)
 		if err != nil {
 			return reply, err
 		}
 		if !info.Mode().IsRegular() {
 			return reply, errors.New("只能下载普通文件")
 		}
-		t.file, err = f.root.Open(name)
+		t.file, err = root.Open(name)
 		if err != nil {
 			return reply, err
 		}

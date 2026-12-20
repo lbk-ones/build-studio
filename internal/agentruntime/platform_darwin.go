@@ -8,8 +8,11 @@ import (
 	"strings"
 	"time"
 
+	p "build-studio/pkg/agentprotocol"
 	"golang.org/x/sys/unix"
 )
+
+func collectHost() (*p.HostMetrics, map[string]byteCounters) { return nil, nil }
 
 func memoryStats() (total, available uint64) {
 	total, _ = unix.SysctlUint64("hw.memsize")

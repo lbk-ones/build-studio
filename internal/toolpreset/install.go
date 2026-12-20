@@ -84,6 +84,13 @@ func tailOutput(value string) string {
 }
 
 func expectedChecksum(ctx context.Context, release Release, filename string, size int) ([]byte, error) {
+	if encoded, ok := strings.CutPrefix(release.Checksum, "sha256:"); ok {
+		want, err := hex.DecodeString(encoded)
+		if err != nil || len(want) != size {
+			return nil, fmt.Errorf("安装包校验值无效：%s", filename)
+		}
+		return want, nil
+	}
 	if encoded, ok := strings.CutPrefix(release.Checksum, "sha512-"); ok {
 		want, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil || len(want) != size {
@@ -143,7 +150,31 @@ func InstallArchive(ctx context.Context, dir string, release Release, report age
 			return "", err
 		}
 	}
+	if release.gitLauncher {
+		if err := installGitLauncher(dir); err != nil {
+			return "", err
+		}
+	}
 	return hex.EncodeToString(sha.Sum(nil)), nil
+}
+
+// Unix dugite binaries use /libexec/git-core by default. Resolve the bundled
+// helpers and templates at invocation time, after the install directory moves.
+func installGitLauncher(dir string) error {
+	binary := filepath.Join(dir, "bin", "git")
+	if err := os.Rename(binary, binary+".real"); err != nil {
+		return err
+	}
+	return writeLauncher(binary, `#!/bin/sh
+root=$(CDPATH= cd -- "${0%/*}/.." && pwd) || exit 1
+export GIT_EXEC_PATH="$root/libexec/git-core"
+export GIT_TEMPLATE_DIR="${GIT_TEMPLATE_DIR:-$root/share/git-core/templates}"
+if [ -f "$root/ssl/cacert.pem" ]; then
+    export PREFIX="$root"
+    export GIT_SSL_CAINFO="${GIT_SSL_CAINFO:-$root/ssl/cacert.pem}"
+fi
+exec "$root/bin/git.real" "$@"
+`)
 }
 
 // The Agent moves the whole directory after verification. Resolve the script
@@ -157,7 +188,11 @@ func installNodeLauncher(dir string, release Release) error {
 	if strings.HasSuffix(release.Executable, ".cmd") {
 		script = "@echo off\r\nsetlocal\r\nset \"NoDefaultCurrentDirectoryInExePath=1\"\r\nnode.exe \"%~dp0" + entry + "\" %*\r\n"
 	}
-	file, err := os.OpenFile(filepath.Join(dir, release.Executable), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
+	return writeLauncher(filepath.Join(dir, release.Executable), script)
+}
+
+func writeLauncher(filename, script string) error {
+	file, err := os.OpenFile(filename, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
 	if err != nil {
 		return err
 	}

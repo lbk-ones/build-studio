@@ -33,27 +33,24 @@ type memoryStatus struct {
 	total, available, totalPage, availablePage, totalVirtual, availableVirtual, availableExtended uint64
 }
 
-func (r *Runtime) resources() p.Resources {
-	resources := p.Resources{CPUCount: runtime.NumCPU()}
+func (r *Runtime) resourcesWithCPU(usage float64) p.Resources {
+	resources := p.Resources{CPUCount: runtime.NumCPU(), CPUUsage: usage}
 	dir, err := windows.UTF16PtrFromString(r.work)
 	if err == nil {
-		_ = windows.GetDiskFreeSpaceEx(dir, &resources.DiskAvailable, nil, nil)
+		_ = windows.GetDiskFreeSpaceEx(dir, &resources.DiskAvailable, &resources.DiskTotal, nil)
 	}
 	var memory memoryStatus
 	memory.length = uint32(unsafe.Sizeof(memory))
 	if ok, _, _ := agentMemoryStatus.Call(uintptr(unsafe.Pointer(&memory))); ok != 0 {
 		resources.MemoryTotal, resources.MemoryAvailable = memory.total, memory.available
 	}
-	var idle, kernel, user uint64
-	if ok, _, _ := agentCPUTime.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user))); ok != 0 {
-		total := kernel + user
-		r.mu.Lock()
-		if r.cpuTotal > 0 && total > r.cpuTotal && idle >= r.cpuIdle && idle-r.cpuIdle <= total-r.cpuTotal {
-			r.cpuUsage = 100 * float64(total-r.cpuTotal-(idle-r.cpuIdle)) / float64(total-r.cpuTotal)
-		}
-		r.cpuTotal, r.cpuIdle = total, idle
-		resources.CPUUsage = r.cpuUsage
-		r.mu.Unlock()
-	}
 	return resources
+}
+
+func cpuCounters() (total, idle uint64) {
+	var kernel, user uint64
+	if ok, _, _ := agentCPUTime.Call(uintptr(unsafe.Pointer(&idle)), uintptr(unsafe.Pointer(&kernel)), uintptr(unsafe.Pointer(&user))); ok != 0 {
+		return kernel + user, idle
+	}
+	return 0, 0
 }

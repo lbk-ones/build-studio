@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 
@@ -31,12 +30,12 @@ func (r *Runtime) checkout(ctx context.Context, task *taskJournal, workspace *p.
 	} else if !commitPattern.MatchString(target) {
 		return fmt.Errorf("invalid Git commit")
 	}
-	git, err := exec.LookPath("git")
+	git, env, err := r.resolveTool("git", "", dir, nil)
 	if err != nil {
 		return err
 	}
-	env := []string{"GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=https", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"GIT_CONFIG_COUNT=0", "GIT_ASKPASS=", "SSH_ASKPASS="}
+	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=https", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_COUNT=0", "GIT_ASKPASS=", "SSH_ASKPASS=")
 	stdout := taskOutput{r: r, task: task, stream: "stdout"}
 	stderr := taskOutput{r: r, task: task, stream: "stderr"}
 	initArgs := []string{"init", "--quiet"}

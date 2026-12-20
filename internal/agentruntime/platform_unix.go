@@ -23,23 +23,13 @@ func lockRoot(path string) (func(), error) {
 	return func() { _ = file.Close() }, nil
 }
 
-func (r *Runtime) resources() p.Resources {
-	resources := p.Resources{CPUCount: runtime.NumCPU()}
+func (r *Runtime) resourcesWithCPU(usage float64) p.Resources {
+	resources := p.Resources{CPUCount: runtime.NumCPU(), CPUUsage: usage}
 	var space unix.Statfs_t
 	if unix.Statfs(r.work, &space) == nil {
 		resources.DiskAvailable = uint64(space.Bavail) * uint64(space.Bsize)
+		resources.DiskTotal = uint64(space.Blocks) * uint64(space.Bsize)
 	}
 	resources.MemoryTotal, resources.MemoryAvailable = memoryStats()
-	total, idle := cpuCounters()
-	r.mu.Lock()
-	if total > r.cpuTotal && idle >= r.cpuIdle {
-		delta := total - r.cpuTotal
-		if r.cpuTotal > 0 && idle-r.cpuIdle <= delta {
-			r.cpuUsage = 100 * float64(delta-(idle-r.cpuIdle)) / float64(delta)
-		}
-	}
-	r.cpuTotal, r.cpuIdle = total, idle
-	resources.CPUUsage = r.cpuUsage
-	r.mu.Unlock()
 	return resources
 }

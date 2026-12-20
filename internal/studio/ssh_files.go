@@ -19,6 +19,9 @@ import (
 type SSHDirectory struct {
 	Path    string     `json:"path"`
 	Entries []SSHEntry `json:"entries"`
+	// Set only for Agent sessions that negotiated access to host paths.
+	HostFiles bool `json:"hostFiles,omitempty"`
+	Windows   bool `json:"windows,omitempty"`
 }
 
 type SSHEntry struct {

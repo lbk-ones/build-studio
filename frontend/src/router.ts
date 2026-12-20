@@ -10,6 +10,7 @@ const Library = () => import('./views/Library.vue')
 const Toolchain = () => import('./views/Toolchain.vue')
 const Credentials = () => import('./views/Credentials.vue')
 const Agents = () => import('./views/Agents.vue')
+const AgentMonitor = () => import('./views/AgentMonitor.vue')
 const AgentShell = () => import('./views/AgentShell.vue')
 const SshShell = () => import('./views/SshShell.vue')
 
@@ -32,6 +33,7 @@ export default createRouter({
     { path: '/components', component: Library, props: { section: 'components' }, meta: { title: '组件库' } },
     { path: '/tools', component: Toolchain, meta: { title: '工具链' } },
     { path: '/agents', component: Agents, meta: { title: '远程 Agent' } },
+    { path: '/agent-monitor', component: AgentMonitor, meta: { title: '主机监控' } },
     { path: '/agent-shell', component: AgentShell, meta: { title: 'Agent Shell' } },
     { path: '/ssh-shell', component: SshShell, meta: { title: 'SSH 终端' } },
     { path: '/credentials', component: Credentials, meta: { title: '凭证管理' } },

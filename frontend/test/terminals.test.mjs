@@ -5,7 +5,58 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { divider, minFiles, minTerminal, useSshSplit } from '../src/sshSplit.ts'
 import { registerTerminalTabs, useTerminalNavigation, useTerminalWorkspace } from '../src/terminalWorkspace.ts'
-import { shellUnavailable, showNativeSessions, usesNativeTerminal } from '../src/agentShell.ts'
+import { batchInput, canSendCommands, shellUnavailable, showNativeSessions, usesNativeTerminal } from '../src/agentShell.ts'
+
+test('批量发送只接受可写的原生终端，保留缩进和空行，每行回车且不重复补回车', () => {
+  const live = { id: 'terminal', agentID: 'linux', kind: 'agent', sendInput: async () => {} }
+  assert.deepEqual([
+    live, { ...live, kind: 'ssh' }, { ...live, kind: 'files' }, { ...live, kind: 'command' },
+    { ...live, status: '已断开', sendInput: undefined }, { ...live, agentID: undefined },
+  ].filter(canSendCommands), [live])
+  assert.deepEqual(batchInput('hostname'), { input: 'hostname\r', lines: 1 })
+  assert.deepEqual(batchInput('echo 前\r\n  echo 后\n\nhostname\r'), {
+    input: 'echo 前\r  echo 后\r\rhostname\r', lines: 4,
+  })
+  for (const input of ['', ' \n', 'echo \t', 'hello\x1b[A', 'a'.repeat(65536)]) {
+    assert.ok(batchInput(input).error)
+    assert.equal(batchInput(input).input, undefined)
+  }
+})
+
+test('普通模式重新进入 Agent Shell 选回原标签，保留显式指定的节点和主动返回的列表', async () => {
+  setActivePinia(createPinia())
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: ['/agents', '/agent-shell', '/ssh-shell'].map(path => ({ path, component: {} })),
+  })
+  const workspace = useTerminalWorkspace()
+  const { resumeAgent } = useTerminalNavigation(router)
+  const scope = effectScope()
+  const selections = []
+  scope.run(() => registerTerminalTabs(() => [
+    ...['first', 'second'].map(id => ({
+      id, agentID: 'builder', kind: 'agent', select: () => selections.push(id),
+    })),
+    { id: 'files', agentID: 'other', kind: 'files', select: () => selections.push('files') },
+    { id: 'ssh', kind: 'ssh', select: () => selections.push('ssh') },
+  ]))
+  assert.deepEqual(workspace.agentTabs.map(tab => tab.id), ['first', 'second', 'files'])
+  await router.push('/agents')
+  await resumeAgent('second')
+  assert.equal(router.currentRoute.value.path, '/agents')
+  await router.push('/agent-shell')
+  for (const id of [undefined, 'closed', 'ssh']) await resumeAgent(id)
+  assert.equal(router.currentRoute.value.fullPath, '/agent-shell')
+  await resumeAgent('second')
+  assert.equal(router.currentRoute.value.fullPath, '/agent-shell?agent=builder')
+  await resumeAgent('files')
+  assert.equal(router.currentRoute.value.fullPath, '/agent-shell?agent=builder')
+  await router.push('/agent-shell')
+  await resumeAgent('files')
+  assert.equal(router.currentRoute.value.fullPath, '/agent-shell?agent=other')
+  assert.deepEqual(selections, ['second', 'files'])
+  scope.stop()
+})
 
 test('HTTPS 在线节点上报原生终端能力后可交互，白名单或待升级节点不能打开交互会话', () => {
   const node = {

@@ -186,7 +186,9 @@ Agent Shell 复用已认证的 WSS 连接。未上报 `shell` 或 `enabled` 为 
 | `terminal.output` | Agent → Local | `correlationId` 等于 `sessionId`，`data` 为 Base64 编码的 PTY 输出 |
 | `terminal.exit` | Agent → Local | 会话终止和可选错误，关联方式同输出 |
 
-`open` 接受 `cols`、`rows` 和 `filesOnly`。交互终端另支持 `input`（Base64 字节）与 `resize`。每个终端有 16 帧的独立输出窗口，每帧最多 32 KiB。控制端读取后通过 `ack` 返还 `credits`。`close` 和 `ack` 单向发送。会话及请求限于当前连接，不写入 Journal。
+`open` 接受 `cols`、`rows`、`filesOnly` 和可选的 `hostFiles`。新控制端设置 `hostFiles: true`，若应答包含 `file.home`，则以该主机绝对路径作为初始目录。Windows 以 `/C:/dir` 表示盘符路径，`/` 用于列出磁盘。任一端未协商主机路径时仍以会话目录为虚拟根。
+
+交互终端另支持 `input`（Base64 字节）与 `resize`。批量发送向所选会话分别提交 `input`，按会话处理应答。每个终端有 16 帧的独立输出窗口，每帧最多 32 KiB。控制端读取后通过 `ack` 返还 `credits`。`close` 和 `ack` 单向发送。会话及请求限于当前连接，不写入 Journal。
 
 `file` 操作使用同一 WebSocket，在 `file` 字段中传递目录分页、创建、移动、删除、传输开始与传输分块请求。上传与下载使用独立的传输 ID 和顺序偏移，分块最大 256 KiB，结束时确认或取消。字段见 [文件协议](pkg/agentprotocol/files.go) 和 [终端协议](pkg/agentprotocol/terminal.go)。
 
@@ -245,17 +247,25 @@ Agent 按别名精确匹配本机配置。标准输出与标准错误合并，�
 ```
 {
   "resources": {
+    "cpuCount": 8,
     "cpuUsage": 35.5,
     "memoryTotal": 17179869184,
     "memoryAvailable": 8589934592,
-    "diskAvailable": 107374182400
+    "diskAvailable": 107374182400,
+    "diskTotal": 214748364800
+  },
+  "host": {
+    "uptimeSeconds": 86400,
+    "processes": 126,
+    "network": { "in": 2048, "out": 512 },
+    "diskIO": { "in": 4096, "out": 1024 }
   },
   "runningTasks": 1,
   "maxConcurrency": 2
 }
 ```
 
-心跳建议 15 秒一次，连续 45 秒未收到心跳判定离线。
+心跳间隔为 15 秒，连续 45 秒未收到心跳判定离线。`resources.diskTotal` 和 `diskAvailable` 对应工作区所在卷，单位为字节。可选的 [host 字段](pkg/agentprotocol/monitor.go) 上报运行时间、进程数、各卷和网卡计数，以及 Linux 的 1、5、15 分钟平均负载。`network` 的 `in/out` 表示接收与发送，`diskIO` 表示读取与写入，均为每秒字节数。计数不可用时省略相应字段。
 
 WebSocket 原生 Ping/Pong 也要启用，应用层心跳则用于上报资源和任务状态。
 

@@ -75,6 +75,36 @@ type agentSession struct {
 	stageCancel  context.CancelFunc
 	staged       string
 	results      map[string]bool
+	samples      []AgentSample
+}
+
+// AgentSample 只保留趋势图需要的数值。时间取控制端收到心跳的 Unix 毫秒。
+type AgentSample struct {
+	At        int64         `json:"at"`
+	Resources p.Resources   `json:"resources"`
+	Network   *p.Throughput `json:"network,omitempty"`
+	DiskIO    *p.Throughput `json:"diskIO,omitempty"`
+}
+
+// 调用方持有 agentConnections.mu。每个连接最多保存半小时的心跳。
+func (session *agentSession) recordSample(health p.Health, now time.Time) {
+	point := AgentSample{At: now.UnixMilli(), Resources: health.Resources}
+	if health.Host != nil {
+		point.Network, point.DiskIO = health.Host.Network, health.Host.DiskIO
+	}
+	for len(session.samples) > 0 && (len(session.samples) >= 121 || session.samples[0].At < now.Add(-30*time.Minute).UnixMilli()) {
+		session.samples = session.samples[1:]
+	}
+	session.samples = append(session.samples, point)
+}
+
+func (s *Studio) AgentMonitorHistory(id string) []AgentSample {
+	s.agents.mu.Lock()
+	defer s.agents.mu.Unlock()
+	if session := s.agents.sessions[id]; session != nil && session.ready {
+		return slices.Clone(session.samples)
+	}
+	return nil
 }
 
 type agentLink struct {

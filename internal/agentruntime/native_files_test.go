@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"build-studio/internal/agentwire"
@@ -31,7 +34,7 @@ func fileRejected(t *testing.T, f *nativeFiles, req p.FileRequest) {
 
 func TestNativeFiles(t *testing.T) {
 	base := t.TempDir()
-	f, err := newNativeFiles(base)
+	f, err := newNativeFiles(base, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +80,7 @@ func TestNativeFiles(t *testing.T) {
 
 func TestNativeFileBoundaries(t *testing.T) {
 	base := t.TempDir()
-	f, err := newNativeFiles(base)
+	f, err := newNativeFiles(base, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,13 +97,53 @@ func TestNativeFileBoundaries(t *testing.T) {
 	}
 }
 
+func TestNativeHostFileRoots(t *testing.T) {
+	dir := t.TempDir()
+	f, err := newNativeFiles(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+	if want := path.Join("/", filepath.ToSlash(dir)); f.home != want {
+		t.Fatalf("home %q, want %q", f.home, want)
+	}
+	list := fileCall(t, f, p.FileRequest{Operation: p.FileList, Path: "/"})
+	if len(list.Entries) == 0 {
+		t.Fatal("empty host root")
+	}
+	root := "/"
+	if runtime.GOOS == "windows" {
+		drive := strings.ToUpper(filepath.VolumeName(dir))
+		found := false
+		for _, entry := range list.Entries {
+			if !entry.Directory || len(entry.Name) != 2 || entry.Name[1] != ':' {
+				t.Fatalf("invalid drive %+v", entry)
+			}
+			found = found || entry.Name == drive
+		}
+		if !found {
+			t.Fatalf("drive %s missing from %+v", drive, list)
+		}
+		root = "/" + drive
+		fileCall(t, f, p.FileRequest{Operation: p.FileList, Path: root})
+		for _, invalid := range []string{"/?:", "/1:", "/D:relative", "/C:/CON", "/C:/stream:ads", "/C:\\test"} {
+			fileRejected(t, f, p.FileRequest{Operation: p.FileList, Path: invalid})
+		}
+	}
+	for _, name := range []string{"/", root, f.home + "/..", f.home + "/.", "//host/share", f.home + "/a\\b", f.home + "/a\x00b"} {
+		if _, _, err := nativeFilePath(name, true, false); err == nil {
+			t.Errorf("unsafe host target accepted: %q", name)
+		}
+	}
+}
+
 func TestNativeFileRootSymlink(t *testing.T) {
 	base := t.TempDir()
 	target := t.TempDir()
 	if err := os.Symlink(target, filepath.Join(base, "outside")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	f, err := newNativeFiles(base)
+	f, err := newNativeFiles(base, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +155,7 @@ func TestNativeFileRootSymlink(t *testing.T) {
 
 func TestNativeEmptyFile(t *testing.T) {
 	base := t.TempDir()
-	f, err := newNativeFiles(base)
+	f, err := newNativeFiles(base, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +172,7 @@ func TestNativeEmptyFile(t *testing.T) {
 
 func TestNativeAbortedUpload(t *testing.T) {
 	base := t.TempDir()
-	f, err := newNativeFiles(base)
+	f, err := newNativeFiles(base, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +210,7 @@ func TestNativeDirectoryPaging(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f, err := newNativeFiles(base)
+	f, err := newNativeFiles(base, false)
 	if err != nil {
 		t.Fatal(err)
 	}

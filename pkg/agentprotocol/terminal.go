@@ -21,9 +21,11 @@ const (
 )
 
 type TerminalRequest struct {
-	SessionID string       `json:"sessionId"`
-	Action    string       `json:"action"`
-	FilesOnly bool         `json:"filesOnly,omitempty"`
+	SessionID string `json:"sessionId"`
+	Action    string `json:"action"`
+	FilesOnly bool   `json:"filesOnly,omitempty"`
+	// TermOpen opts into host paths only when the Agent replies with file.home.
+	HostFiles bool         `json:"hostFiles,omitempty"`
 	Cols      int          `json:"cols,omitempty"`
 	Rows      int          `json:"rows,omitempty"`
 	Data      []byte       `json:"data,omitempty"`

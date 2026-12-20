@@ -10,6 +10,7 @@ export type {
     AgentNodeRequest,
     AgentOperation,
     AgentOperationPage,
+    AgentSample,
     AgentToolInstall,
     AgentToolPreset,
     AgentUpdateRequest,

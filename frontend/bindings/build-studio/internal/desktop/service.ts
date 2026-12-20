@@ -44,6 +44,10 @@ export function AgentExecutions(id: string, page: number): $CancellablePromise<s
     return $Call.ByID(547089610, id, page);
 }
 
+export function AgentMonitorHistory(id: string): $CancellablePromise<studio$0.AgentSample[] | null> {
+    return $Call.ByID(1418543539, id);
+}
+
 export function AgentOperations(id: string, page: number): $CancellablePromise<studio$0.AgentOperationPage> {
     return $Call.ByID(3159402983, id, page);
 }

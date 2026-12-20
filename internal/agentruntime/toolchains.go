@@ -218,9 +218,13 @@ func (r *Runtime) resolveTool(name, version, cwd string, requirements []p.ToolRe
 	var executable string
 	javaConfigured := false
 	nodeConfigured := false
+	gitConfigured := name == "git"
 	for _, ref := range requirements {
 		if ref.Version == "" || ref.Name == name && ref.Version != version && version != "" {
 			continue
+		}
+		if ref.Name == "git" {
+			gitConfigured = true
 		}
 		// Different pinned releases of another tool do not override one another.
 		ambiguous := false
@@ -284,6 +288,14 @@ func (r *Runtime) resolveTool(name, version, cwd string, requirements []p.ToolRe
 			}
 		}
 	}
+	// Build scripts and tools such as Go and Flutter also invoke Git by name.
+	if !gitConfigured {
+		if _, err := systemTool("git"); err != nil {
+			if git, err := r.defaultManagedTool("git"); err == nil {
+				bins = append(bins, filepath.Dir(git))
+			}
+		}
+	}
 	if len(bins) != 0 {
 		env = append(env, "PATH="+strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator)))
 	}
@@ -303,6 +315,9 @@ func (r *Runtime) installTool(parent context.Context, owner *controller, spec p.
 			return "", fmt.Errorf("当前 Agent 平台没有 %s %s 的安装预设", spec.Name, spec.Version)
 		}
 		spec.Executable = release.Executable
+		if spec.Name == "git" {
+			spec.VerifyCommand, spec.VerifyArguments = spec.Executable, []string{"--version"}
+		}
 	} else {
 		if spec.Package != nil {
 			digest = spec.Package.SHA256

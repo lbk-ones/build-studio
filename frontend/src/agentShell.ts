@@ -1,4 +1,5 @@
 import type { AgentNode } from './studio'
+import type { TerminalTab } from './terminalWorkspace'
 
 export function shellUnavailable(item: AgentNode) {
   if (item.management !== 'ENABLED') return '请先启用节点'
@@ -23,4 +24,22 @@ export function usesNativeTerminal(item: AgentNode) {
 export function showNativeSessions(item: AgentNode, hasTabs: boolean) {
   if (hasTabs && item.management === 'ENABLED' && item.connection !== 'ONLINE') return true
   return usesNativeTerminal(item)
+}
+
+export type BatchTarget = TerminalTab & { sendInput: (input: string) => Promise<void> }
+
+export function canSendCommands(tab: TerminalTab): tab is BatchTarget {
+  return tab.kind === 'agent' && !!tab.agentID && !!tab.sendInput
+}
+
+export function batchInput(text: string) {
+  // A terminal expects Enter (CR). Keep indentation and intentional blank
+  // lines, including those within a pasted multi-line shell statement.
+  let input = text.replace(/\r\n?|\n/g, '\r')
+  if (!input.endsWith('\r')) input += '\r'
+  if (!input.trim()) return { error: '请输入要发送的命令' }
+  if (/[\x00-\x0c\x0e-\x1f\x7f-\x9f]/.test(input)) return { error: '请移除制表符、转义符等终端控制字符' }
+  // Fit in one packet of SshTerminal.write, without truncating a command.
+  if (input.length > 64 * 1024) return { error: '命令和回车合计不能超过 65,536 个字符' }
+  return { input, lines: input.split('\r').length - 1 }
 }

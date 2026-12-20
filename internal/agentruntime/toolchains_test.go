@@ -39,6 +39,45 @@ func TestCapabilitiesDetectKubernetesToolsOnPath(t *testing.T) {
 	}
 }
 
+func TestGitFallbackForCommandsAndBuildScripts(t *testing.T) {
+	systemBin := t.TempDir()
+	t.Setenv("PATH", systemBin)
+	agent := &Runtime{root: t.TempDir()}
+	ref := p.ToolRef{Name: "git", Version: "2.56.1"}
+	managed := filepath.Join(agent.root, "toolchains", ref.Name, ref.Version)
+	if err := os.MkdirAll(managed, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git, builder := "git", "builder"
+	if runtime.GOOS == "windows" {
+		git, builder = "git.exe", "builder.exe"
+	}
+	for _, path := range []string{filepath.Join(managed, git), filepath.Join(systemBin, builder)} {
+		if err := os.WriteFile(path, nil, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := agentwire.WriteJSON(filepath.Join(managed, ".buildstudio-tool.json"), installedTool{ToolRef: ref, Executable: git}); err != nil {
+		t.Fatal(err)
+	}
+	wantEnv := "PATH=" + managed + string(os.PathListSeparator) + systemBin
+	for _, name := range []string{"git", "builder"} {
+		if _, env, err := agent.resolveTool(name, "", "", nil); err != nil || !slices.Contains(env, wantEnv) {
+			t.Fatalf("missing managed Git for %s: %v, %v", name, env, err)
+		}
+	}
+	systemGit := filepath.Join(systemBin, git)
+	if err := os.WriteFile(systemGit, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if path, env, err := agent.resolveTool("git", "", "", nil); err != nil || path != systemGit || len(env) != 0 {
+		t.Fatalf("did not prefer system Git: %s, %v, %v", path, env, err)
+	}
+	if _, env, err := agent.resolveTool("builder", "", "", []p.ToolRef{ref}); err != nil || !slices.Contains(env, wantEnv) {
+		t.Fatalf("missing pinned Git: %v, %v", env, err)
+	}
+}
+
 func TestResolveManagedToolAndBundledCommand(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	agent := &Runtime{root: t.TempDir()}

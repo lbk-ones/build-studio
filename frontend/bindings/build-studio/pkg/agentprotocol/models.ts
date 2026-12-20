@@ -21,8 +21,30 @@ export interface Capabilities {
  */
 export interface Health {
     "resources": Resources;
+    "host"?: HostMetrics | null;
     "runningTasks": number;
     "maxConcurrency": number;
+}
+
+/**
+ * HostMetrics 是可选心跳扩展。无法采集的容量、设备和速率省略，不以 0 代替。
+ */
+export interface HostMetrics {
+    "uptimeSeconds"?: number;
+    "processes"?: number;
+    "loadAverage"?: number[] | null;
+    "volumes"?: Volume[] | null;
+    "interfaces"?: NetworkInterface[] | null;
+    "network"?: Throughput | null;
+    "diskIO"?: Throughput | null;
+}
+
+export interface NetworkInterface {
+    "name": string;
+    "received": number;
+    "sent": number;
+    "errors": number;
+    "drops": number;
 }
 
 /**
@@ -53,6 +75,7 @@ export interface Resources {
     "memoryTotal": number;
     "memoryAvailable": number;
     "diskAvailable": number;
+    "diskTotal"?: number;
 }
 
 /**
@@ -80,6 +103,14 @@ export interface ShellPolicy {
 }
 
 /**
+ * Throughput 是相邻采样之间的字节速率，分别对应接收和发送，或读取和写入。
+ */
+export interface Throughput {
+    "in": number;
+    "out": number;
+}
+
+/**
  * ToolInstallProgress 按阶段上报工具链分发进度，字节总数未知时为零。
  */
 export interface ToolInstallProgress {
@@ -102,4 +133,10 @@ export interface ToolInstallProgress {
 export interface ToolRef {
     "name": string;
     "version"?: string;
+}
+
+export interface Volume {
+    "mount": string;
+    "total": number;
+    "available": number;
 }

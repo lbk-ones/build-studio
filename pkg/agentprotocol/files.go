@@ -29,6 +29,8 @@ type FileRequest struct {
 }
 
 type FileReply struct {
+	// Initial host directory on TermOpen. Windows paths use /C:/dir, with / listing drives.
+	Home    string      `json:"home,omitempty"`
 	Entries []FileEntry `json:"entries,omitempty"`
 	More    bool        `json:"more,omitempty"`
 	Size    int64       `json:"size,omitempty"`

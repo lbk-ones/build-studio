@@ -13,6 +13,10 @@ func (s *Service) Agents() ([]studio.AgentNode, error) {
 	return nodes, err
 }
 
+func (s *Service) AgentMonitorHistory(id string) []studio.AgentSample {
+	return s.core.AgentMonitorHistory(id)
+}
+
 func (s *Service) AddAgent(request studio.AgentNodeRequest) (studio.AgentNode, error) {
 	return s.core.AddAgent(request)
 }

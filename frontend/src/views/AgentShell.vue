@@ -1,19 +1,21 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onActivated, onDeactivated, ref, shallowRef, watch, watchEffect } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, ArrowRight, BookOpen, Copy, Server } from 'lucide-vue-next'
 import AgentCards from '../components/AgentCards.vue'
 import { showNativeSessions } from '../agentShell'
 import AgentConsole from '../components/AgentConsole.vue'
 import Modal from '../components/Modal.vue'
+import TerminalSessionBar from '../components/TerminalSessionBar.vue'
 import { returnToPath } from '../router'
 import { api, copyText, errorText, useStudio, type AgentNode } from '../studio'
-import { useTerminalWorkspace } from '../terminalWorkspace'
+import { useTerminalNavigation, useTerminalWorkspace } from '../terminalWorkspace'
 
 const workspace = useTerminalWorkspace()
 const SshShell = defineAsyncComponent(() => import('./SshShell.vue'))
 const route = useRoute()
 const router = useRouter()
+const { resumeAgent } = useTerminalNavigation(router)
 const requested = computed(() => route.path === '/agent-shell' && typeof route.query.agent === 'string' ? route.query.agent : '')
 const store = useStudio()
 const nodes = shallowRef<AgentNode[]>([])
@@ -95,8 +97,11 @@ function openGuide() {
   guide.value = true
 }
 
+let previousSession: string | undefined
+onBeforeRouteLeave(() => { previousSession = workspace.current?.id })
 onActivated(() => {
   active.value = true
+  void resumeAgent(previousSession)
   void refresh()
 })
 onDeactivated(() => { active.value = false })
@@ -113,7 +118,7 @@ async function copy(text: string) {
 <template>
   <section class="page shell-page" :class="{ 'session-open': inShell }">
     <header v-if="!workspace.expanded || !inShell" class="page-heading">
-      <div><h1>Agent Shell</h1><p v-if="!inShell">通过节点的加密连接打开原生终端、管理远程文件或运行白名单命令。</p></div>
+      <div><h1>Agent Shell</h1><p v-if="!inShell">打开原生终端后可批量发送命令，也可管理远程文件或运行白名单命令。</p></div>
       <div class="row-actions">
         <el-button @click="openGuide"><BookOpen :size="15" />配置指引</el-button>
         <RouterLink class="button" :to="inShell ? { path: '/agents', query: { agent: requested } } : '/agents'"><Server :size="15" />管理节点</RouterLink>
@@ -121,6 +126,7 @@ async function copy(text: string) {
         <el-button v-else-if="runningID" type="primary" @click="openShell(runningID)">查看运行中的命令</el-button>
       </div>
     </header>
+    <TerminalSessionBar v-if="!workspace.expanded && workspace.agentTabs.length" agent-only />
     <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
     <AgentCards :hidden="inShell" shell :nodes="nodes" :loading="loading" :failed="!!problem" :running-ids="running"
       @open="openShell" @files="id => openShell(id, true)" @refresh="refresh">
@@ -149,7 +155,7 @@ async function copy(text: string) {
         <template v-else>
           <p>启用后默认开放交互终端和远程文件管理。若原配置启用了白名单，请将 shell.allowlistEnabled 设为 false 切换到原生终端。要保留命令限制，请保持白名单开启。</p>
           <p>终端和文件传输共用 Agent 的加密 WebSocket 连接。已授权的控制端可以使用 Agent 运行账户的权限执行命令。建议使用专用低权限账户。</p>
-          <p>每个控制端默认使用独立的持久目录。可将 <code>shell.directory</code> 设为服务器上的绝对路径，作为终端初始目录和文件面板的根目录。终端命令仍可访问该账户有权限的其他目录。</p>
+          <p>终端和文件面板默认从每个控制端独立的持久目录打开，也可通过 <code>shell.directory</code> 指定初始绝对路径。文件面板可返回上级、查看主机根目录或 Windows 盘符，访问范围取决于 Agent 运行账户的权限。</p>
         </template>
         <p>可在「远程 Agent」中生成证书。将两个文件安全传到服务器并重启 Agent，使用 HTTPS 地址，在编辑节点时选择对应的 server.crt。已受系统信任的证书无需另选。</p>
       </div>

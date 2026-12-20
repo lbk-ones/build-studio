@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Events } from '@wailsio/runtime'
-import { ArrowLeft, Download, FileKey2, Plus, RefreshCw, RotateCw, Server, Terminal } from 'lucide-vue-next'
+import { ArrowLeft, Download, FileKey2, MonitorCheck, Plus, RefreshCw, RotateCw, Server, Terminal } from 'lucide-vue-next'
 import AgentCards from '../components/AgentCards.vue'
 import AgentCertificateDialog from '../components/AgentCertificateDialog.vue'
 import AgentConfigHelp from '../components/AgentConfigHelp.vue'
@@ -357,6 +357,7 @@ function clearOperations() {
             <el-tag>{{ selected.management === 'ENABLED' && !selected.address ? '待配置' : management[selected.management] }}</el-tag>
           </header>
           <div class="row-actions agent-actions">
+            <RouterLink class="button" :to="{ path: '/agent-monitor', query: { agent: selectedID } }"><MonitorCheck :size="15" />主机监控</RouterLink>
             <RouterLink class="button" :to="{ path: '/agent-shell', query: { agent: selectedID } }"><Terminal :size="15" />Agent Shell</RouterLink>
             <el-button :disabled="busy" @click="edit(selected)">编辑</el-button>
             <el-button :disabled="busy || selected.management !== 'ENABLED' || !selected.address" @click="perform(() => api.TestAgent(selectedID), '节点连接正常')">测试连接</el-button>
@@ -531,6 +532,9 @@ function clearOperations() {
             </el-select>
             <small v-if="!missingPresets.length">常用版本已安装。</small>
             <small v-else>在 {{ installNode?.capabilities.platform.os }}/{{ installNode?.capabilities.platform.arch }} 上下载并安装。</small>
+            <small v-if="presetName === 'git'" class="install-mode-hint">
+              从 GitHub 下载便携版 Git。系统未安装 Git 时，Agent 将自动使用托管版本拉取源码和执行构建。旧版 Agent 请先更新。
+            </small>
             <small v-if="presetName === 'pnpm' || presetName === 'yarn'" class="install-mode-hint">
               运行 {{ preset?.label }} 需要 Node.js。{{ presetName === 'pnpm' ? 'pnpm 11 需要 Node.js 22.13 或更高版本。' : '' }}旧版 Agent 请先更新。
             </small>
@@ -557,7 +561,10 @@ function clearOperations() {
         <el-form-item v-else label="下载地址"><el-input v-model="installing.downloadUrl" /></el-form-item>
         <el-form-item label="SHA-256"><el-input v-model="installing.sha256" /></el-form-item>
         <el-form-item label="归档格式"><el-select v-model="installing.installType"><el-option label="ZIP" value="zip" /><el-option label="TAR.GZ" value="tar.gz" /></el-select></el-form-item>
-        <el-form-item label="包内可执行文件"><el-input v-model="installing.executable" placeholder="bin/tool" /></el-form-item>
+        <el-form-item label="包内可执行文件">
+          <el-input v-model="installing.executable" placeholder="bin/tool" />
+          <small v-if="installing.name === 'git'">请使用可独立运行的 Git 压缩包，填写包内路径，例如 {{ installNode?.capabilities.platform.os === 'windows' ? 'cmd/git.exe' : 'bin/git' }}。</small>
+        </el-form-item>
         <el-form-item label="验证参数"><el-input v-model="installing.verify" type="textarea" placeholder="可选，每行一个参数" /></el-form-item>
         <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
         <div class="dialog-actions"><el-button @click="installing = undefined">取消</el-button><el-button native-type="submit" type="primary" :loading="busy">分发</el-button></div>

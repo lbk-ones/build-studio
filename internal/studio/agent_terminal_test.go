@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -77,8 +78,12 @@ func TestAgentNativeTerminalAndFiles(t *testing.T) {
 	}
 	defer listener.Close()
 	dir := t.TempDir()
+	home := filepath.Join(dir, "terminal")
+	if err := os.Mkdir(home, 0700); err != nil {
+		t.Fatal(err)
+	}
 	cfg := agentruntime.Config{AgentID: p.ID(), Password: "native-test-only", Listen: listener.Addr().String(), TLSCertFile: cert.CertificatePath, TLSKeyFile: cert.KeyPath,
-		Shell: agentruntime.ShellConfig{Enabled: true, Directory: dir}}
+		Shell: agentruntime.ShellConfig{Enabled: true, Directory: home}}
 	agent, err := agentruntime.Open(t.TempDir(), "test", cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +143,19 @@ func TestAgentNativeTerminalAndFiles(t *testing.T) {
 	if err := s.TestAgent(ctx, node.ID); err != nil {
 		t.Fatal("blocked heartbeat", err)
 	}
-	if err := s.SSHMkdir(term.ID, "/data"); err != nil {
+	remote := path.Join("/", filepath.ToSlash(dir))
+	for _, id := range []string{term.ID, files.ID} {
+		initial, err := s.SSHList(ctx, id, ".")
+		if err != nil || initial.Path != remote+"/terminal" || !initial.HostFiles || initial.Windows != (runtime.GOOS == "windows") {
+			t.Fatal("initial directory", initial, err)
+		}
+		parent, err := s.SSHList(ctx, id, "..")
+		if err != nil || parent.Path != remote || len(parent.Entries) != 1 || parent.Entries[0].Name != "terminal" {
+			t.Fatal("parent directory", parent, err)
+		}
+	}
+	dataDir := remote + "/data"
+	if err := s.SSHMkdir(term.ID, dataDir); err != nil {
 		t.Fatal(err)
 	}
 	source := filepath.Join(t.TempDir(), "hello.bin")
@@ -146,36 +163,36 @@ func TestAgentNativeTerminalAndFiles(t *testing.T) {
 	if err := os.WriteFile(source, payload, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := s.SSHUpload(ctx, files.ID, "/data", source, func(SSHProgress) { s.SSHCancelTransfer(files.ID) }); ok || err != nil {
+	if ok, err := s.SSHUpload(ctx, files.ID, dataDir, source, func(SSHProgress) { s.SSHCancelTransfer(files.ID) }); ok || err != nil {
 		t.Fatalf("cancel %v %v", ok, err)
 	}
 	if entries, err := os.ReadDir(filepath.Join(dir, "data")); err != nil || len(entries) != 0 {
 		t.Fatal("temp leak", entries, err)
 	}
-	if ok, err := s.SSHUpload(ctx, term.ID, "/data", source, nil); !ok || err != nil {
+	if ok, err := s.SSHUpload(ctx, term.ID, dataDir, source, nil); !ok || err != nil {
 		t.Fatal("upload", err)
 	}
-	if ok, err := s.SSHUpload(ctx, term.ID, "/data", source, nil); ok || err == nil {
+	if ok, err := s.SSHUpload(ctx, term.ID, dataDir, source, nil); ok || err == nil {
 		t.Fatal("overwrote existing file")
 	}
-	if err := s.SSHRename(files.ID, "/data/hello.bin", "/data/new.bin"); err != nil {
+	if err := s.SSHRename(files.ID, dataDir+"/hello.bin", dataDir+"/new.bin"); err != nil {
 		t.Fatal(err)
 	}
-	list, err := s.SSHList(ctx, term.ID, "/data")
+	list, err := s.SSHList(ctx, term.ID, dataDir)
 	if err != nil || len(list.Entries) != 1 || list.Entries[0].Name != "new.bin" {
 		t.Fatal("list", list, err)
 	}
 	target := filepath.Join(t.TempDir(), "download.bin")
-	if ok, err := s.SSHDownload(ctx, files.ID, "/data/new.bin", target, nil); !ok || err != nil {
+	if ok, err := s.SSHDownload(ctx, files.ID, dataDir+"/new.bin", target, nil); !ok || err != nil {
 		t.Fatal("download", err)
 	}
 	if data, err := os.ReadFile(target); err != nil || !bytes.Equal(data, payload) {
 		t.Fatal("file mismatch", err)
 	}
-	if err := s.SSHRemove(files.ID, "/data/new.bin"); err != nil {
+	if err := s.SSHRemove(files.ID, dataDir+"/new.bin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SSHRemove(files.ID, "/data"); err != nil {
+	if err := s.SSHRemove(files.ID, dataDir); err != nil {
 		t.Fatal(err)
 	}
 	var out strings.Builder

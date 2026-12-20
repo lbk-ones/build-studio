@@ -15,12 +15,19 @@ import (
 )
 
 func (n *nativeSession) listFiles(ctx context.Context, directory string) (SSHDirectory, error) {
-	// 地址栏初次读取和回到主目录都使用 "."。其他相对路径按文件根解析。
-	dir := path.Join("/", directory)
+	// 初次读取、主目录和 ~/... 均从终端初始目录解析。旧 Agent 不返回
+	// home，仍使用原来的虚拟根目录，不能将旧路径误解释为宿主机路径。
+	dir := path.Clean(directory)
+	if !path.IsAbs(directory) {
+		dir = path.Join("/", n.home, directory)
+	}
 	if !validRemotePath(dir) {
 		return SSHDirectory{}, errors.New("无效的远程路径")
 	}
-	result := SSHDirectory{Path: dir, Entries: []SSHEntry{}}
+	result := SSHDirectory{
+		Path: dir, Entries: []SSHEntry{}, HostFiles: n.home != "",
+		Windows: len(n.home) >= 3 && n.home[2] == ':',
+	}
 	req := p.FileRequest{Operation: p.FileList, Path: dir, TransferID: p.ID()}
 	for page := 0; page < 200; page++ {
 		reply, err := n.file(ctx, req)

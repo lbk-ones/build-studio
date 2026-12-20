@@ -4,11 +4,15 @@
 export type {
     Capabilities,
     Health,
+    HostMetrics,
+    NetworkInterface,
     Platform,
     Requirements,
     Resources,
     ShellEvent,
     ShellPolicy,
+    Throughput,
     ToolInstallProgress,
-    ToolRef
+    ToolRef,
+    Volume
 } from "./models.js";

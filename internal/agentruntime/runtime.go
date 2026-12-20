@@ -46,9 +46,8 @@ type Runtime struct {
 	running     int
 	inUse       map[p.ToolRef]int
 	release     func()
-	cpuTotal    uint64
-	cpuIdle     uint64
 	cpuUsage    float64
+	monitor     hostMonitor
 }
 
 func Open(root, version string, config Config) (*Runtime, error) {
@@ -125,6 +124,30 @@ func (r *Runtime) platform() p.Platform {
 	return p.Platform{OS: runtime.GOOS, Arch: runtime.GOARCH, Hostname: host}
 }
 
+// 任务检查和工具检测只读取最近一次心跳的 CPU 使用率，不重置采样周期。
+func (r *Runtime) resources() p.Resources {
+	r.mu.Lock()
+	usage := r.cpuUsage
+	r.mu.Unlock()
+	return r.resourcesWithCPU(usage)
+}
+
+// 每个控制连接独立维护计数基准，避免同时上报心跳时相互缩短采样窗口。
+type cpuSample struct{ total, idle uint64 }
+
+func (s *cpuSample) update(total, idle uint64) (float64, bool) {
+	if total == 0 || idle > total {
+		return 0, false
+	}
+	old := *s
+	*s = cpuSample{total, idle}
+	if old.total == 0 || total <= old.total || idle < old.idle || idle-old.idle > total-old.total {
+		return 0, false
+	}
+	elapsed := total - old.total
+	return 100 * float64(elapsed-(idle-old.idle)) / float64(elapsed), true
+}
+
 func (r *Runtime) session(parent context.Context, owner *controller, ws *websocket.Conn, secure bool) error {
 	connect, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
@@ -165,17 +188,21 @@ func (r *Runtime) session(parent context.Context, owner *controller, ws *websock
 		}
 	}
 	ctx, stop := context.WithCancel(parent)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	// 慢速系统性能计数器不应阻塞任务日志回传。
+	var reporters sync.WaitGroup
+	reporters.Go(func() {
 		defer stop()
-		r.report(ctx, owner, ws, time.Duration(welcome.HeartbeatInterval)*time.Second, capacity)
-	}()
+		r.heartbeat(ctx, owner, ws, time.Duration(welcome.HeartbeatInterval)*time.Second, capacity)
+	})
+	reporters.Go(func() {
+		defer stop()
+		r.report(ctx, owner, ws)
+	})
 	hub := newNativeHub(ctx, owner, ws, r.config.Shell, secure)
 	defer func() {
 		stop()
 		hub.jobs.Wait()
-		<-done
+		reporters.Wait()
 	}()
 	var prepared struct {
 		command string
@@ -241,9 +268,40 @@ func serverError(msg p.Envelope) error {
 	return fmt.Errorf("unexpected desktop message %q", msg.Type)
 }
 
-func (r *Runtime) report(ctx context.Context, owner *controller, ws *websocket.Conn, interval time.Duration, capacity int) {
+func (r *Runtime) heartbeat(ctx context.Context, owner *controller, ws *websocket.Conn, interval time.Duration, capacity int) {
+	previous := r.monitor.start()
+	var cpu cpuSample
+	cpu.update(cpuCounters())
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			current := r.monitor.start()
+			usage, valid := cpu.update(cpuCounters())
+			r.mu.Lock()
+			running := len(owner.running)
+			if valid {
+				r.cpuUsage = usage
+			} else {
+				usage = r.cpuUsage
+			}
+			r.mu.Unlock()
+			resources := r.resourcesWithCPU(usage)
+			host := current.metrics(ctx, previous)
+			previous = current
+			if err := agentwire.Send(ctx, ws, p.Heartbeat, "", p.Health{
+				Resources: resources, Host: host, RunningTasks: running, MaxConcurrency: capacity,
+			}); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (r *Runtime) report(ctx context.Context, owner *controller, ws *websocket.Conn) {
 	flush := time.NewTicker(100 * time.Millisecond)
 	defer flush.Stop()
 	nativePing := time.NewTicker(20 * time.Second)
@@ -253,15 +311,6 @@ func (r *Runtime) report(ctx context.Context, owner *controller, ws *websocket.C
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
-			r.mu.Lock()
-			running := len(owner.running)
-			r.mu.Unlock()
-			if err := agentwire.Send(ctx, ws, p.Heartbeat, "", p.Health{
-				Resources: r.resources(), RunningTasks: running, MaxConcurrency: capacity,
-			}); err != nil {
-				return
-			}
 		case <-nativePing.C:
 			ping, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := ws.Ping(ping)

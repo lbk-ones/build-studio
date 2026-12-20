@@ -19,6 +19,7 @@ var flutterStable = []struct{ version, revision string }{
 
 var commonToolVersions = map[string][]string{
 	"act":    {"0.2.99", "0.2.89"},
+	"git":    {"2.56.1"},
 	"go":     {"1.26.11", "1.25.13", "1.24.13"},
 	"node":   {"26.13.1", "24.22.3", "22.23.5"},
 	"python": {"3.14.10", "3.13.18", "3.12.16"},
@@ -29,6 +30,17 @@ var commonToolVersions = map[string][]string{
 	"task":   {"3.54.0", "3.52.0", "3.49.1"},
 	"wails3": {"3.1.0", "3.0.0"},
 	"wails":  {"2.17.1", "2.12.0"},
+}
+
+// SHA-256 values published by GitHub Desktop for dugite-native v2.56.1-1.
+// The portable bundles include Git's HTTPS helpers and require no system install.
+var gitArchives = map[string]string{
+	"windows-x64":   "1f5d4b9bea63233fdf76edd66b5b9555da12e5ca6769fc5bed2937a7d9bd4725",
+	"windows-arm64": "81ca7b488dd09fa1a6d034130ed567f9ab59f3bfbf3006a0f383f43d37641a09",
+	"ubuntu-x64":    "ec5d29407d0cf0a0cbd00bbd89b79a91a8213c03581893fcc5e3709387c9ca19",
+	"ubuntu-arm64":  "6b6ee4dd181bc513d4a5b63be9ddfd11c629c870a6bcd4fa5485ab9348f6e8be",
+	"macOS-x64":     "4522e2bdcc52c8f205f5fe561d337a24fa0a16d190ac47eb85fcc09a5fdb9da4",
+	"macOS-arm64":   "50d3cc0c2370304a137f52083912607b458fd05b2e1fed323379a8d264b5582a",
 }
 
 // Self-contained CLI archives. Pin the npm registry's dist.integrity value so
@@ -53,6 +65,7 @@ type Release struct {
 	NodeEntry       string
 	GoPackage       string
 	FlutterRevision string
+	gitLauncher     bool
 }
 
 func Versions(name, osName, arch string) []string {
@@ -112,6 +125,22 @@ func releaseFor(name, version, osName, arch string) Release {
 		}
 	}
 	switch name {
+	case "git":
+		if arch == "amd64" {
+			arch = "x64"
+		}
+		platform := map[string]string{"windows": "windows", "darwin": "macOS", "linux": "ubuntu"}[osName] + "-" + arch
+		executable := "bin/git"
+		if osName == "windows" {
+			executable = "cmd/git.exe"
+		}
+		base := "https://github.com/desktop/dugite-native/releases/download/v" + version + "-1/"
+		return Release{
+			URL:         base + "dugite-native-v" + version + "-43cd244-" + platform + ".tar.gz",
+			Checksum:    "sha256:" + gitArchives[platform],
+			Executable:  executable,
+			gitLauncher: osName != "windows",
+		}
 	case "act":
 		if arch == "amd64" {
 			arch = "x86_64"

@@ -150,6 +150,7 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 	case p.Heartbeat, p.CapabilitiesReport, p.ToolReport:
 		session.last.Store(time.Now().Unix())
 		var policy *p.ShellPolicy
+		var health p.Health
 		err := g.studio.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
 			node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", agentID), "record")
 			if err != nil || node.Management != agentEnabled {
@@ -158,9 +159,13 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 			node.LastSeen = stamp()
 			if msg.Type == p.Heartbeat {
 				node.Health, err = p.Decode[p.Health](msg)
+				health = node.Health
 			} else {
 				node.Capabilities, err = p.Decode[p.Capabilities](msg)
 				policy = node.Capabilities.Shell
+				if msg.Type == p.CapabilitiesReport {
+					node.Health.Host = nil
+				}
 				node.Health.Resources = node.Capabilities.Resources
 			}
 			if err != nil {
@@ -171,11 +176,13 @@ func (g *agentConnections) handle(ctx context.Context, agentID string, session *
 		if err != nil {
 			return err
 		}
-		if msg.Type != p.Heartbeat {
-			g.mu.Lock()
+		g.mu.Lock()
+		if msg.Type == p.Heartbeat {
+			session.recordSample(health, time.Now())
+		} else {
 			session.setShellPolicy(policy)
-			g.mu.Unlock()
 		}
+		g.mu.Unlock()
 		g.studio.changed()
 	case p.Pong:
 		g.mu.Lock()

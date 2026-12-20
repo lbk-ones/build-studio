@@ -2,15 +2,21 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Events } from '@wailsio/runtime'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Copy, Download, Eye, EyeOff, File, Folder, FolderPlus,
-  Home, Link2, Pencil, RefreshCw, Search, Trash2, Upload, X } from 'lucide-vue-next'
+  HardDrive, Home, Link2, Pencil, RefreshCw, Search, Trash2, Upload, X } from 'lucide-vue-next'
 import Modal from './Modal.vue'
 import { api, copyText, errorText, formatBytes, useStudio, type SSHEntry } from '../studio'
+import { remoteDirectory, remotePathText } from '../remotePath'
 
 const props = defineProps<{ id: string; standalone: boolean; fingerprint: string; host: string; native?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 const store = useStudio()
 const directory = ref('')
 const address = ref('')
+const hostFiles = ref(false)
+const windows = ref(false)
+const drives = computed(() => windows.value && directory.value === '/')
+const rootLabel = computed(() => windows.value ? '查看所有磁盘' : '主机根目录')
+const currentPath = computed(() => remotePathText(directory.value, windows.value))
 const entries = shallowRef<SSHEntry[]>([])
 const loading = ref(false)
 const error = ref('')
@@ -54,11 +60,10 @@ function pathOf(name: string) {
 }
 
 function navigate() {
-  const path = address.value
   if (busy.value) return
-  if (path === '~' || !path) return load('.')
-  if (path.startsWith('~/')) return load(path.slice(2))
-  return load(!directory.value || path.startsWith('/') ? path : pathOf(path))
+  try {
+    return load(remoteDirectory(address.value, directory.value, windows.value))
+  } catch (reason) { error.value = errorText(reason) }
 }
 
 function sort(column: keyof typeof columns) {
@@ -80,11 +85,14 @@ async function load(path: string) {
       filter.value = ''
       page.value = 1
     }
-    directory.value = address.value = data.path
+    hostFiles.value = !!data.hostFiles
+    windows.value = !!data.windows
+    directory.value = data.path
+    address.value = currentPath.value
     entries.value = data.entries ?? []
     page.value = Math.min(page.value, pages.value || 1)
   } catch (reason) {
-    address.value = directory.value
+    address.value = currentPath.value
     error.value = errorText(reason)
   } finally {
     loading.value = false
@@ -93,7 +101,7 @@ async function load(path: string) {
 
 async function copyPath(path: string) {
   try {
-    await copyText(path)
+    await copyText(remotePathText(path, windows.value))
     store.tell('已复制远程路径')
   } catch (reason) { error.value = errorText(reason) }
 }
@@ -172,19 +180,21 @@ onBeforeUnmount(() => {
   <section class="card sftp">
     <header>
       <strong class="truncate" :title="native ? host : host + ' · ' + fingerprint">{{ standalone ? host : '远程文件' }}</strong>
-      <small :title="native ? '根目录 / 对应 Agent 终端的初始工作目录' : undefined">{{ native ? 'WSS' : 'SFTP' }}</small>
-      <button title="新建目录" aria-label="新建目录" :disabled="busy || !directory" @click="startEdit('mkdir')"><FolderPlus :size="16" /></button>
-      <button class="upload" :disabled="busy || !directory" @click="send()"><Upload :size="15" />上传</button>
+      <small :title="native ? '通过 Agent 加密连接管理文件' : undefined">{{ native ? 'WSS' : 'SFTP' }}</small>
+      <button title="新建目录" aria-label="新建目录" :disabled="busy || !directory || drives" @click="startEdit('mkdir')"><FolderPlus :size="16" /></button>
+      <button class="upload" :disabled="busy || !directory || drives" @click="send()"><Upload :size="15" />上传</button>
       <button v-if="!standalone" title="收起文件面板" aria-label="收起文件面板" @click="emit('close')"><X :size="16" /></button>
     </header>
     <form class="navigation-row" @submit.prevent="navigate">
       <button type="button" :title="native ? 'Agent 工作目录' : '主目录'" :aria-label="native ? 'Agent 工作目录' : '主目录'" :disabled="busy" @click="load('.')"><Home :size="15" /></button>
+      <button v-if="hostFiles" type="button" :title="rootLabel" :aria-label="rootLabel" :disabled="busy || directory === '/'" @click="load('/')"><HardDrive :size="15" /></button>
       <button type="button" title="上级目录" aria-label="上级目录" :disabled="busy || !directory || directory === '/'" @click="load(parent)"><ArrowUp :size="16" /></button>
       <el-input v-model="address" size="small" aria-label="远程目录" :disabled="busy" placeholder="输入目录后回车"
-        @blur="address = directory" @keydown.esc="address = directory" />
-      <button type="button" title="复制当前目录" aria-label="复制当前目录" :disabled="!directory" @click="copyPath(directory)"><Copy :size="14" /></button>
+        :title="currentPath" @blur="address = currentPath" @keydown.esc="address = currentPath" />
+      <button type="button" title="复制当前目录" aria-label="复制当前目录" :disabled="!directory || drives" @click="copyPath(directory)"><Copy :size="14" /></button>
       <button type="button" title="刷新" aria-label="刷新" :disabled="busy" @click="load(directory)"><RefreshCw :size="14" /></button>
     </form>
+    <div v-if="native && directory && !hostFiles" class="legacy">当前会话仅支持工作目录。请确认 Agent 已升级并重新连接。</div>
     <div class="filter-row">
       <el-input v-model="filter" size="small" :prefix-icon="Search" clearable placeholder="筛选当前目录" />
       <button :aria-pressed="hidden" @click="hidden = !hidden"><component :is="hidden ? Eye : EyeOff" :size="14" />隐藏文件</button>
@@ -213,21 +223,21 @@ onBeforeUnmount(() => {
         <p>{{ loading ? '正在读取目录…' : !directory ? '目录不可用' : !entries.length ? '空目录' : '没有符合条件的项目' }}</p>
       </div>
       <div v-for="entry in visible" v-else :key="entry.name" class="file-row">
-        <div class="name" :title="[entry.name, entry.mode, dates.format(entry.modified)].join(' · ')">
-          <component :is="entry.link ? Link2 : entry.directory ? Folder : File" :size="15" :class="{ folder: entry.directory }" />
+        <div class="name" :title="drives ? entry.name : [entry.name, entry.mode, dates.format(entry.modified)].join(' · ')">
+          <component :is="drives ? HardDrive : entry.link ? Link2 : entry.directory ? Folder : File" :size="15" :class="{ folder: entry.directory && !drives }" />
           <button v-if="entry.directory || entry.link" :disabled="busy" @click="load(pathOf(entry.name))">
             <bdi class="truncate">{{ entry.name }}</bdi>
           </button>
           <bdi v-else class="truncate">{{ entry.name }}</bdi>
         </div>
         <span class="size">{{ entry.directory ? '—' : formatBytes(entry.size) }}</span>
-        <span class="modified">{{ dates.format(entry.modified) }}</span>
+        <span class="modified">{{ drives ? '—' : dates.format(entry.modified) }}</span>
         <code class="mode">{{ entry.mode }}</code>
         <div class="file-actions">
           <button v-if="!entry.directory" title="下载文件" aria-label="下载文件" :disabled="busy" @click="send(entry.name)"><Download :size="14" /></button>
           <button title="复制路径" aria-label="复制路径" @click="copyPath(pathOf(entry.name))"><Copy :size="13" /></button>
-          <button title="重命名" aria-label="重命名" :disabled="busy" @click="startEdit('rename', entry.name)"><Pencil :size="13" /></button>
-          <button class="remove" title="删除" aria-label="删除" :disabled="busy" @click="startEdit('remove', entry.name)"><Trash2 :size="13" /></button>
+          <button v-if="!drives" title="重命名" aria-label="重命名" :disabled="busy" @click="startEdit('rename', entry.name)"><Pencil :size="13" /></button>
+          <button v-if="!drives" class="remove" title="删除" aria-label="删除" :disabled="busy" @click="startEdit('remove', entry.name)"><Trash2 :size="13" /></button>
         </div>
       </div>
     </div>
@@ -242,7 +252,7 @@ onBeforeUnmount(() => {
     <Modal v-if="edit" :title="titles[edit.kind]" :busy="saving" @close="edit = undefined">
       <form class="edit-remote" @submit.prevent="save">
         <p v-if="edit.kind === 'remove'">永久删除以下文件、链接或空目录？此操作无法撤销。</p>
-        <code>{{ host }} · {{ edit.original ? pathOf(edit.original) : directory }}</code>
+        <code>{{ host }} · {{ edit.original ? remotePathText(pathOf(edit.original), windows) : currentPath }}</code>
         <el-input v-if="edit.kind !== 'remove'" v-model="edit.name" autofocus :disabled="saving" placeholder="输入名称" />
         <div v-if="editError" role="alert" class="inline-error">{{ editError }}</div>
       </form>
@@ -269,6 +279,7 @@ header small { background: #e4f6ee; color: #177454; padding: 3px 6px; border-rad
   &.remove:hover { background: #fcecef; color: #a8223b; }
 }
 .navigation-row, .filter-row { padding: 9px 9px 0; }
+.legacy { color: var(--muted); padding: 6px 12px 0; }
 .filter-row { gap: 8px; padding: 6px 11px 9px; }
 .navigation-row :deep(input) { font-family: "Cascadia Mono", Consolas, monospace; }
 .issue { justify-content: space-between; padding: 6px 12px; background: #fcecef; color: #a8223b; }

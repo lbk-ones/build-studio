@@ -21,6 +21,12 @@ import (
 
 func TestResolveForTargetPlatform(t *testing.T) {
 	cases := []struct{ name, os, arch, urlSuffix, executable string }{
+		{"git", "windows", "amd64", "-windows-x64.tar.gz", "cmd/git.exe"},
+		{"git", "windows", "arm64", "-windows-arm64.tar.gz", "cmd/git.exe"},
+		{"git", "linux", "amd64", "-ubuntu-x64.tar.gz", "bin/git"},
+		{"git", "linux", "arm64", "-ubuntu-arm64.tar.gz", "bin/git"},
+		{"git", "darwin", "amd64", "-macOS-x64.tar.gz", "bin/git"},
+		{"git", "darwin", "arm64", "-macOS-arm64.tar.gz", "bin/git"},
 		{"go", "linux", "arm64", "linux-arm64.tar.gz", "go/bin/go"},
 		{"node", "windows", "amd64", "win-x64.zip", "node.exe"},
 		{"node", "darwin", "arm64", "darwin-arm64.tar.gz", "/bin/node"},
@@ -38,6 +44,14 @@ func TestResolveForTargetPlatform(t *testing.T) {
 			release, ok := Resolve(item.name, versions[0], item.os, item.arch)
 			if !ok || !strings.HasSuffix(release.URL, item.urlSuffix) || !strings.HasSuffix(release.Executable, item.executable) {
 				t.Fatalf("unexpected release: %+v", release)
+			}
+			if item.name == "git" {
+				if !strings.HasPrefix(release.Checksum, "sha256:") || release.gitLauncher != (item.os != "windows") {
+					t.Fatalf("invalid Git preset: %+v", release)
+				}
+				if _, err := expectedChecksum(t.Context(), release, "", sha256.Size); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
@@ -91,6 +105,14 @@ func TestInstallArchiveChecksPublisherDigest(t *testing.T) {
 	release.Checksum = server.URL + "/invalid.sha512"
 	if _, err := InstallArchive(t.Context(), t.TempDir(), release, nil); err == nil {
 		t.Fatal("installed an archive with the wrong checksum")
+	}
+	release.Checksum = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+	if _, err := InstallArchive(t.Context(), t.TempDir(), release, nil); err != nil {
+		t.Fatal(err)
+	}
+	release.Checksum = "sha256:" + strings.Repeat("0", 64)
+	if _, err := InstallArchive(t.Context(), t.TempDir(), release, nil); err == nil {
+		t.Fatal("accepted an archive with a mismatched pinned checksum")
 	}
 	sum := sha512.Sum512(data)
 	release.Checksum = "sha512-" + base64.StdEncoding.EncodeToString(sum[:])

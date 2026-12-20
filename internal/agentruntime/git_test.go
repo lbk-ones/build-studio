@@ -13,8 +13,50 @@ import (
 	"testing"
 	"time"
 
+	"build-studio/internal/toolpreset"
 	p "build-studio/pkg/agentprotocol"
 )
+
+func TestGitPresetCheckout(t *testing.T) {
+	if os.Getenv("BUILDSTUDIO_TEST_GIT_PRESET") != "1" {
+		t.Skip("requires GitHub release and repository access")
+	}
+	id := p.ID()
+	agent, err := Open(filepath.Join(t.TempDir(), "git test"), "git-test", Config{Listen: "127.0.0.1:0", AgentID: id, Password: "git-test-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agent.Close()
+	versions := toolpreset.Versions("git", runtime.GOOS, runtime.GOARCH)
+	if len(versions) == 0 {
+		t.Skip("unsupported platform")
+	}
+	t.Setenv("PATH", t.TempDir())
+	spec := p.ToolSpec{ToolRef: p.ToolRef{Name: "git", Version: versions[0]}, Platform: runtime.GOOS + "-" + runtime.GOARCH, Preset: true}
+	git, err := agent.installTool(t.Context(), agent.controllers[id], spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path, err := agent.defaultTool("git"); err != nil || path != git {
+		t.Fatalf("default Git: %s, %v", path, err)
+	}
+	task, err := createTaskJournal(agent.controllers[id].taskDir(), storedTask{TaskRef: p.TaskRef{TaskID: p.ID(), Attempt: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := p.Workspace{Mode: p.GitBranch, Repository: "https://github.com/desktop/dugite-native.git", Branch: "main"}
+	if err := agent.checkout(t.Context(), task, &workspace, t.TempDir()); err != nil {
+		for seq := uint64(1); seq <= task.seq; seq++ {
+			if event, readErr := task.read(seq); readErr == nil {
+				t.Log(event.Event.Data)
+			}
+		}
+		t.Fatal(err)
+	}
+	if !commitPattern.MatchString(workspace.Commit) {
+		t.Fatalf("invalid Git commit %q", workspace.Commit)
+	}
+}
 
 func TestCheckoutUsesApprovedCommit(t *testing.T) {
 	git, err := exec.LookPath("git")

@@ -15,6 +15,7 @@ import (
 // outstanding requests are local to a tab. Reconnection never replays input.
 type nativeSession struct {
 	id      string
+	home    string // Empty for Agents that still root files at the initial directory.
 	link    *agentSession
 	h       *sshSession
 	exited  chan struct{}
@@ -46,7 +47,13 @@ func (s *Studio) AgentTerminalOpen(ctx context.Context, agentID string, cols, ro
 	if err != nil {
 		return SSHConnection{}, err
 	}
-	_, err = n.call(ctx, p.TerminalRequest{Action: p.TermOpen, Cols: cols, Rows: rows, FilesOnly: filesOnly})
+	opened, err := n.call(ctx, p.TerminalRequest{Action: p.TermOpen, Cols: cols, Rows: rows, FilesOnly: filesOnly, HostFiles: true})
+	if err == nil && opened.File != nil {
+		n.home = opened.File.Home
+		if !validRemotePath(n.home) || len(n.home) > 4096 {
+			err = errors.New("Agent 返回了无效的初始目录")
+		}
+	}
 	if err != nil || ctx.Err() != nil || n.h.ctx.Err() != nil {
 		n.h.cancel()
 		s.releaseTerminal(n)

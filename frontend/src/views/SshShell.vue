@@ -26,6 +26,7 @@ type Session = {
   filesLoaded: boolean
   fingerprint: string
   ended: string
+  sendInput?: (input: string) => Promise<void>
 }
 
 const store = useStudio()
@@ -76,8 +77,10 @@ registerTerminalTabs(() => sessions.value.map(session => ({
   agentID: props.agent?.id,
   name: (props.agent ? props.agent.name + ' · ' : '') + tabName(session),
   target: target(session),
+  platform: props.agent?.capabilities.platform.os,
   active: current.value === session.id && props.shown && (props.agent ? route.path === '/agent-shell' : route.path === '/ssh-shell'),
   status: session.ended ? '已断开' : '',
+  sendInput: props.agent && !session.ended && !shellUnavailable(props.agent) ? session.sendInput : undefined,
   select: () => selectSession(session),
   close: () => requestClose(session),
   newSession: props.agent ? () => void connect(undefined, false) : openList,
@@ -311,7 +314,7 @@ onBeforeUnmount(() => {
         <el-button v-if="current" @click="showChooser"><ArrowLeft :size="15" />返回列表</el-button>
       </div>
     </header>
-    <div v-if="sessions.length && !workspace.expanded" ref="tabs" class="sessions" :aria-label="agent ? 'Agent 会话' : 'SSH 会话'">
+    <div v-if="!agent && sessions.length && !workspace.expanded" ref="tabs" class="sessions" aria-label="SSH 会话">
       <div v-for="session in sessions" :key="session.id" class="session" :class="{ 'is-current': current === session.id }">
         <button :title="target(session)" :aria-pressed="current === session.id"
           @click="selectSession(session)">
@@ -375,7 +378,7 @@ onBeforeUnmount(() => {
       <SshTerminal v-if="!session.filesOnly" :id="session.id" :visible="shown && current === session.id"
         :target="target(session)" :fingerprint="session.fingerprint" :native="!!agent"
         :files-open="session.filesOpen" @files="session.filesLoaded = true; session.filesOpen = !session.filesOpen" @ended="ended(session)"
-        @reconnect="reconnect(session)" />
+        @ready="session.sendInput = $event" @reconnect="reconnect(session)" />
       <section v-if="session.filesOnly && session.ended" class="card empty-state">
         <span class="empty-icon"><FolderOpen :size="24" /></span>
         <strong>文件连接已断开</strong>

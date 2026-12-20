@@ -19,7 +19,7 @@
     <dt><code>shell.enabled</code></dt>
     <dd>一键部署默认开启，手动部署默认关闭。配置 HTTPS 并启用后，可通过加密 WebSocket 打开原生终端和文件管理。终端使用 Agent 运行账户的权限。</dd>
     <dt><code>shell.directory</code></dt>
-    <dd>可选的服务器绝对路径，作为文件面板根目录和终端初始目录。留空时为每个控制端分配独立的持久目录。终端命令仍可访问账户有权限的其他目录。</dd>
+    <dd>可选的服务器绝对路径，指定终端和文件面板的初始目录。留空时为每个控制端分配独立的持久目录。终端与文件面板均可访问 Agent 运行账户有权限的其他目录。</dd>
     <dt><code>shell.allowlistEnabled</code></dt>
     <dd>设为 <code>true</code> 时仅允许执行 <code>shell.allowlist</code> 中的命令，空名单禁止执行，同时关闭交互终端和文件管理。升级时若要保留限制，请明确设为 <code>true</code>。</dd>
   </dl>

@@ -151,6 +151,11 @@ func connectShell(t *testing.T, enabled bool) shellPeer {
 
 func connectShellPolicy(t *testing.T, enabled, restricted bool, aliases []string) shellPeer {
 	t.Helper()
+	return connectPeer(t, enabled, restricted, aliases, 30)
+}
+
+func connectPeer(t *testing.T, enabled, restricted bool, aliases []string, heartbeatSeconds int) shellPeer {
+	t.Helper()
 	root := t.TempDir()
 	t.Setenv("PATH", root) // Keep the capabilities scan independent of the host's installed tools.
 	// Borrow httptest's certificate and its client trust pool for the real ServeTLS listener.
@@ -219,7 +224,7 @@ func connectShellPolicy(t *testing.T, enabled, restricted bool, aliases []string
 	}
 	s := shellPeer{ctx, ws, r}
 	hello := s.read(t, p.Hello)
-	s.send(t, p.Welcome, hello.CorrelationID, p.SessionInfo{ProtocolVersion: p.Version, HeartbeatInterval: 30, MaxConcurrency: 1})
+	s.send(t, p.Welcome, hello.CorrelationID, p.SessionInfo{ProtocolVersion: p.Version, HeartbeatInterval: heartbeatSeconds, MaxConcurrency: 1})
 	report := s.read(t, p.CapabilitiesReport)
 	caps, err := p.Decode[p.Capabilities](report)
 	var want []string
@@ -240,6 +245,26 @@ func TestAgentShellDisabledByDefault(t *testing.T) {
 	s := connectShell(t, false)
 	if result := s.event(t, s.start(t, "fail")); result.State != p.Failed || result.Error == "" || result.ExitCode != nil {
 		t.Fatalf("expected refusal even for an allowlisted name, got %+v", result)
+	}
+}
+
+func TestAgentShellHostPathNegotiation(t *testing.T) {
+	s := connectShellPolicy(t, true, false, nil)
+	for _, host := range []bool{false, true} {
+		session := p.ID()
+		s.send(t, p.TerminalCall, p.ID(), p.TerminalRequest{SessionID: session, Action: p.TermOpen, FilesOnly: true, HostFiles: host})
+		opened, err := p.Decode[p.TerminalResponse](s.read(t, p.TerminalReply))
+		if err != nil || opened.Error != "" || opened.SessionID != session {
+			t.Fatal("open failed", opened, err)
+		}
+		if !host {
+			if opened.File != nil {
+				t.Fatalf("legacy connection got host path: %+v", opened.File)
+			}
+		} else if opened.File == nil || !strings.HasSuffix(opened.File.Home, "/"+s.r.config.AgentID+"/terminal") {
+			t.Fatalf("missing initial directory: %+v", opened.File)
+		}
+		s.send(t, p.TerminalCall, p.ID(), p.TerminalRequest{SessionID: session, Action: p.TermClose})
 	}
 }
 
@@ -265,7 +290,7 @@ func TestAgentShellPolicySwitch(t *testing.T) {
 					continue
 				}
 				id := p.ID()
-				s.send(t, p.TerminalCall, id, p.TerminalRequest{SessionID: p.ID(), Action: p.TermOpen, FilesOnly: filesOnly, Cols: 80, Rows: 24})
+				s.send(t, p.TerminalCall, id, p.TerminalRequest{SessionID: p.ID(), Action: p.TermOpen, FilesOnly: filesOnly, HostFiles: true, Cols: 80, Rows: 24})
 				msg := s.read(t, p.TerminalReply)
 				resp, err := p.Decode[p.TerminalResponse](msg)
 				allowed := tc.enabled && !tc.restricted

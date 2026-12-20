@@ -13,7 +13,7 @@ import TerminalExpandButton from './TerminalExpandButton.vue'
 import { api, copyText, errorText, useStudio } from '../studio'
 
 const props = defineProps<{ id: string; target: string; fingerprint: string; visible: boolean; filesOpen: boolean; native?: boolean }>()
-const emit = defineEmits<{ ended: []; files: []; reconnect: [] }>()
+const emit = defineEmits<{ ended: []; files: []; reconnect: []; ready: [sendInput: (input: string) => Promise<void>] }>()
 const store = useStudio()
 const screen = ref<HTMLElement>()
 const finder = ref<HTMLInputElement>()
@@ -88,6 +88,13 @@ async function write(data: string) {
   finally { sending = false }
 }
 
+async function sendInput(data: string) {
+  if (disposed || disconnected.value) throw new Error('终端已断开')
+  if (sending || pendingPaste.value) throw new Error('终端仍有待处理的输入，请稍后再试')
+  await write(data)
+  if (disconnected.value) throw new Error(disconnected.value)
+}
+
 function resize() {
   if (disposed || !screen.value?.clientWidth || !screen.value.clientHeight) return
   fit.fit()
@@ -156,6 +163,7 @@ onMounted(() => {
   terminal.loadAddon(search)
   terminal.open(screen.value!)
   terminal.onData(write)
+  if (props.native) emit('ready', sendInput)
   terminal.attachCustomKeyEventHandler(event => {
     const key = event.key.toLowerCase()
     if (!(event.ctrlKey && event.shiftKey || event.metaKey) || !['c', 'v', 'f'].includes(key)) return true

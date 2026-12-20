@@ -165,7 +165,7 @@ func (h *nativeHandle) run(open nativeCall) {
 			return
 		}
 	}
-	files, err := newNativeFiles(dir)
+	files, err := newNativeFiles(dir, open.HostFiles)
 	if err != nil {
 		h.reply(open, nil, err)
 		return
@@ -181,7 +181,11 @@ func (h *nativeHandle) run(open nativeCall) {
 	}
 	log.Printf("Agent terminal controller=%s session=%s filesOnly=%t opened", hub.owner.id, h.id, open.FilesOnly)
 	defer log.Printf("Agent terminal controller=%s session=%s closed", hub.owner.id, h.id)
-	h.reply(open, nil, nil)
+	var initial *p.FileReply
+	if files.home != "" {
+		initial = &p.FileReply{Home: files.home}
+	}
+	h.reply(open, initial, nil)
 	var workers sync.WaitGroup
 	if term != nil {
 		workers.Go(func() { h.stream(term) })

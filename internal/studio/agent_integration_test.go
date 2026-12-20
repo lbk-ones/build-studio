@@ -668,7 +668,7 @@ func TestAgentPresetQueueSelectsReportedPlatform(t *testing.T) {
 	if queued, err := s.InstallAgentToolPresets(ctx, node.ID, "go", versions); err != nil || queued != 0 {
 		t.Fatalf("duplicate install queued %d versions, error %v", queued, err)
 	}
-	for _, name := range []string{"pnpm", "yarn"} {
+	for _, name := range []string{"git", "pnpm", "yarn"} {
 		versions := toolpreset.Versions(name, "linux", "arm64")
 		if len(versions) == 0 || !slices.ContainsFunc(presets, func(item AgentToolPreset) bool {
 			return item.Name == name && slices.Equal(item.Versions, versions)

@@ -191,13 +191,15 @@ type Resources struct {
 	MemoryTotal     uint64  `json:"memoryTotal"`
 	MemoryAvailable uint64  `json:"memoryAvailable"`
 	DiskAvailable   uint64  `json:"diskAvailable"`
+	DiskTotal       uint64  `json:"diskTotal,omitempty"`
 }
 
 // Health 随心跳上报资源和当前控制端的执行情况。
 type Health struct {
-	Resources      Resources `json:"resources"`
-	RunningTasks   int       `json:"runningTasks"`
-	MaxConcurrency int       `json:"maxConcurrency"`
+	Resources      Resources    `json:"resources"`
+	Host           *HostMetrics `json:"host,omitempty"`
+	RunningTasks   int          `json:"runningTasks"`
+	MaxConcurrency int          `json:"maxConcurrency"`
 }
 
 // ToolRef 标识一个工具及其可选的托管版本。

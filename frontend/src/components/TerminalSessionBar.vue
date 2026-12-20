@@ -1,15 +1,20 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
-import { ChevronDown, FolderOpen, Plus, Server, SquareTerminal, Terminal, X } from 'lucide-vue-next'
+import { ChevronDown, FolderOpen, Plus, Send, Server, SquareTerminal, Terminal, X } from 'lucide-vue-next'
 import { useTerminalNavigation, useTerminalWorkspace } from '../terminalWorkspace'
+import { canSendCommands } from '../agentShell'
+import AgentBatchDialog from './AgentBatchDialog.vue'
 import TerminalExpandButton from './TerminalExpandButton.vue'
 
+const props = defineProps<{ agentOnly?: boolean }>()
 const workspace = useTerminalWorkspace()
 const router = useRouter()
 const { select, newSSH, newTerminal } = useTerminalNavigation(router)
 const list = ref<HTMLElement>()
+const tabs = computed(() => props.agentOnly ? workspace.agentTabs : workspace.tabs)
+const batch = ref(false)
 
 watch(() => workspace.current?.id, async () => {
   await nextTick()
@@ -19,9 +24,10 @@ watch(() => workspace.current?.id, async () => {
 
 <template>
   <div class="terminal-bar">
-    <div ref="list" class="tabs" role="group" aria-label="已打开的会话" aria-keyshortcuts="Control+Shift+PageUp Control+Shift+PageDown">
-      <div v-for="tab in workspace.tabs" :key="tab.id" class="tab" :class="{ active: tab.active }">
-        <button class="select" :aria-pressed="tab.active" :title="tab.target + ' · Ctrl+Shift+PageUp / PageDown 切换会话'"
+    <div ref="list" class="tabs" role="group" aria-label="已打开的会话"
+      :aria-keyshortcuts="agentOnly ? undefined : 'Control+Shift+PageUp Control+Shift+PageDown'">
+      <div v-for="tab in tabs" :key="tab.id" class="tab" :class="{ active: tab.active }">
+        <button class="select" :aria-pressed="tab.active" :title="tab.target + (agentOnly ? '' : ' · Ctrl+Shift+PageUp / PageDown 切换会话')"
           @mousedown.prevent @click="select(tab)">
           <component :is="tab.kind === 'files' ? FolderOpen : tab.kind === 'command' ? Terminal : SquareTerminal" :size="15" />
           <span class="truncate">{{ tab.name }}</span>
@@ -30,7 +36,10 @@ watch(() => workspace.current?.id, async () => {
         <button v-if="tab.active && tab.close" class="close" title="关闭会话" aria-label="关闭会话" @click="tab.close"><X :size="14" /></button>
       </div>
     </div>
-    <div class="new-session">
+    <button v-if="(agentOnly || workspace.current?.agentID) && workspace.agentTabs.some(canSendCommands)" class="batch" @click="batch = true">
+      <Send :size="15" />批量发送
+    </button>
+    <div v-if="!agentOnly" class="new-session">
       <button v-if="workspace.current" class="open" @click="newTerminal"><Plus :size="16" />新建终端</button>
       <el-dropdown trigger="click" placement="bottom-end">
         <button class="more" aria-label="选择终端类型" title="选择终端类型">
@@ -44,7 +53,8 @@ watch(() => workspace.current?.id, async () => {
         </template>
       </el-dropdown>
     </div>
-    <TerminalExpandButton expanded @toggle="workspace.expanded = false" />
+    <TerminalExpandButton v-if="!agentOnly" expanded @toggle="workspace.expanded = false" />
+    <AgentBatchDialog v-if="batch" @close="batch = false" />
   </div>
 </template>
 
@@ -63,7 +73,7 @@ button {
 }
 .select span { max-width: 175px; }
 .close { padding: 0 6px; margin-right: 3px; height: 24px; }
-.new-session { color: var(--accent-dark); background: #eeebff; font-weight: 600; }
+.new-session, .batch { color: var(--accent-dark); background: #eeebff; font-weight: 600; }
 .more { padding: 0 7px; color: var(--accent-dark); }
 .open + .ep-dropdown .more { border-left: 1px solid #dad6f7; border-radius: 0 7px 7px 0; }
 </style>
