@@ -4,7 +4,7 @@ import { Browser } from '@wailsio/runtime'
 import { Check, CircleAlert, CircleCheck, Database, Download, FileKey2, LockKeyhole, RefreshCw, Search, Server, ShieldCheck, X } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { api, errorText, formatBytes, type AgentNode } from '../studio'
-import { db, type Driver, type DriverProgress, type Profile, type Settings } from './api'
+import { db, localDatabaseID, type Driver, type DriverProgress, type Profile, type Settings } from './api'
 import { certificatePem, connectionDefaults, driverOptions, engineMatches, engineNames as names, requiredJava } from './connection'
 
 const props = defineProps<{ profile?: Profile; agentId?: string }>()
@@ -28,14 +28,16 @@ const certificateName = ref(model.trustedCertificate ? '已绑定证书' : '')
 const certPicker = ref<HTMLInputElement>()
 const progress = shallowRef<DriverProgress>()
 const selected = computed(() => agents.value.find(a => a.id === model.agentId))
+const local = computed(() => model.agentId === localDatabaseID)
+const location = computed(() => local.value ? '本机' : 'Agent')
 const policy = computed(() => selected.value?.capabilities.database)
 const isFile = computed(() => ['h2', 'sqlite'].includes(model.engine))
-const databasePlaceholder = computed(() => isFile.value ? '文件名或 :memory:'
+const databasePlaceholder = computed(() => isFile.value ? (local.value ? '绝对路径、文件名或 :memory:' : '文件名或 :memory:')
   : model.engine === 'iris' ? '例如 USER 或 %SYS'
   : model.engine === 'postgresql' ? '留空时使用与用户名同名的数据库'
     : model.engine === 'starrocks' ? 'database 或 catalog.database' : '默认连接的数据库名')
 const canUseTLS = computed(() => !isFile.value && !['dm', 'gbase', 'shenzhou'].includes(model.engine))
-const online = computed(() => selected.value?.connection === 'ONLINE' && !!policy.value?.enabled && selected.value.address.startsWith('https://'))
+const online = computed(() => local.value || selected.value?.connection === 'ONLINE' && !!policy.value?.enabled && selected.value.address.startsWith('https://'))
 const products = computed(() => {
   const q = search.value.trim().toLowerCase()
   return [...new Set([...catalog.value.map(d => d.engine), ...Object.keys(names)])]
@@ -46,7 +48,7 @@ if (model.driverId) choices.set(model.engine, model.driverId)
 const versions = computed(() => driverOptions(catalog.value, model.engine, model.driverId))
 const driver = computed(() => versions.value.driver)
 const isReady = computed(() => online.value && driver.value?.installed && !versions.value.incompatible &&
-  (!isFile.value || policy.value?.fileAccess))
+  (local.value || !isFile.value || policy.value?.fileAccess))
 const fallbackName = computed(() => title(model.engine) + ' · ' + (model.database.trim() || model.host.trim() || selected.value?.name || '连接'))
 const changed = computed(() => {
   const old = props.profile
@@ -82,7 +84,7 @@ async function refresh() {
   loading.value = true
   warning.value = ''
   try {
-    const items = (await api.Agents()) ?? []
+    const items = local.value ? [] : (await api.Agents()) ?? []
     if (rev !== revision) return
     agents.value = items
     if (!model.agentId) model.agentId = (items.find(a => a.connection === 'ONLINE' && a.capabilities.database?.enabled) ?? items[0])?.id || ''
@@ -100,7 +102,9 @@ async function refresh() {
       model.driverId = driver.value.id
       if (!model.port) model.port = driver.value.port
     }
-    if (!selected.value) warning.value = '请先在远程 Agent 页面添加或选择一个节点'
+    if (local.value) {
+      if (!warning.value && !versions.value.java) warning.value = '未检测到可用的 JDK。请在本机「工具链」配置 JDK 17 或更高版本后刷新。'
+    } else if (!selected.value) warning.value = '请先在远程 Agent 页面添加或选择一个节点'
     else if (selected.value.connection !== 'ONLINE') warning.value = 'Agent 当前离线。可先保存配置，上线后下载驱动并连接。'
     else if (!selected.value.address.startsWith('https://')) warning.value = '数据库中转要求 Agent 使用 HTTPS'
     else if (!policy.value) warning.value = '请先升级 Agent 至具备数据库中转能力的版本'
@@ -150,7 +154,7 @@ async function install() {
     abort = () => operation.cancel()
     await operation
     await refresh()
-    if (driver.value?.installed) success.value = '驱动已下载到 Agent 并通过校验'
+    if (driver.value?.installed) success.value = '驱动已下载到' + location.value + '并通过校验'
   } catch (e) { problem.value = errorText(e) }
   finally { busy.value = ''; abort = undefined }
 }
@@ -161,7 +165,7 @@ async function irisTerms() {
 async function act(action: 'save' | 'test' | 'connect') {
   if (busy.value) return
   problem.value = success.value = ''
-  if (!selected.value || !driver.value) { problem.value = '请选择 Agent 和驱动版本'; return }
+  if ((!local.value && !selected.value) || !driver.value) { problem.value = local.value ? '请选择驱动版本' : '请选择 Agent 和驱动版本'; return }
   if (changed.value && !password.value && !clearPassword.value) { problem.value = '连接目标发生变化，请重新输入密码或选择清除原密码'; return }
   const settings: Settings = { profile: { ...model, name: model.name.trim() || fallbackName.value },
     password: password.value, clearPassword: clearPassword.value }
@@ -178,9 +182,15 @@ async function act(action: 'save' | 'test' | 'connect') {
   } catch (e) { problem.value = errorText(e) }
   finally { busy.value = ''; abort = undefined }
 }
+async function pickFile() {
+  try {
+    const path = await api.DatabasePickFile()
+    if (path) model.database = path
+  } catch (error) { problem.value = errorText(error) }
+}
 </script>
 <template>
-  <Modal :title="profile ? '编辑数据库连接' : '新建数据库连接'" width="min(850px, calc(100vw - 42px))" :busy="!!busy" @close="emit('close')">
+  <Modal :title="(profile ? '编辑' : '新建') + (local ? '本地直连' : ' Agent 数据库连接')" width="min(850px, calc(100vw - 42px))" :busy="!!busy" @close="emit('close')">
     <div class="connection-body">
       <aside>
         <el-input v-model="search" placeholder="搜索数据库" :prefix-icon="Search" clearable aria-label="搜索数据库" />
@@ -200,7 +210,11 @@ async function act(action: 'save' | 'test' | 'connect') {
             <el-input v-model="model.group" placeholder="例如 测试环境" maxlength="64" clearable />
           </el-form-item>
         </div>
-        <el-form-item label="中转 Agent">
+        <div v-if="local" class="agent-line">
+          <p class="plain"><Server :size="14" />本机直连 · 无需 Agent <template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template> · 空闲 30 分钟断开</p>
+          <el-button :loading="loading && !busy" aria-label="刷新本机驱动" title="刷新本机驱动" @click="refresh"><RefreshCw :size="15" /></el-button>
+        </div>
+        <el-form-item v-else label="中转 Agent">
           <div class="agent-line">
             <el-select v-model="model.agentId" filterable placeholder="选择节点" :prefix-icon="Server" @change="refresh">
               <el-option v-for="a in agents" :key="a.id" :value="a.id"
@@ -210,7 +224,7 @@ async function act(action: 'save' | 'test' | 'connect') {
           </div>
         </el-form-item>
         <p v-if="warning" class="warning"><CircleAlert :size="14" />{{ warning }}</p>
-        <p v-else-if="online" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · {{ policy?.maxSessions }} 个连接上限 · 空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template></p>
+        <p v-else-if="online && !local" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · {{ policy?.maxSessions }} 个连接上限 · 空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template></p>
         <section class="driver">
           <div class="agent-line">
             <el-select :model-value="model.driverId" :loading="loading" aria-label="JDBC 驱动版本" placeholder="请选择驱动" @change="selectDriver">
@@ -220,16 +234,16 @@ async function act(action: 'save' | 'test' | 'connect') {
             </el-select>
             <div v-if="driver?.installed" class="installed"><CircleCheck :size="14" />已安装</div>
             <el-button v-else type="primary" plain :disabled="!driver || loading || !online" :loading="busy === 'install'" @click="install">
-              <Download v-if="busy !== 'install'" :size="14" />{{ busy === 'install' ? '下载中' : '下载到 Agent' }}
+              <Download v-if="busy !== 'install'" :size="14" />{{ busy === 'install' ? '下载中' : '下载到' + location }}
             </el-button>
           </div>
           <template v-if="driver">
             <div v-if="!loading && versions.incompatible" class="java-mismatch" role="status">
               <CircleAlert :size="14" />
-              <div>Agent 使用 JDK {{ versions.java }}，当前驱动需要 JDK {{ requiredJava(driver) }} 或更高版本。可先下载驱动并保存配置。
+              <div>{{ location }}使用 JDK {{ versions.java }}，当前驱动需要 JDK {{ requiredJava(driver) }} 或更高版本。可先下载驱动并保存配置。
                 <button v-if="versions.alternative" type="button" class="terms" :disabled="!!busy"
                   @click="selectDriver(versions.alternative.id)">改用 {{ versions.alternative.name }} {{ versions.alternative.version }}（JDK {{ requiredJava(versions.alternative) }}+）</button>
-                <template v-else>请升级 Agent 使用的 JDK 或调整 database.java。</template>
+                <template v-else>请升级{{ location }}使用的 JDK。</template>
               </div>
             </div>
             <p>{{ driver.detail }} · {{ formatBytes(driver.size) }}</p>
@@ -239,23 +253,25 @@ async function act(action: 'save' | 'test' | 'connect') {
             <p v-if="model.engine === 'hive'">通过 HiveServer2 二进制协议连接。暂不支持 HTTP、ZooKeeper 和 Kerberos。</p>
             <code :title="driver.class">{{ driver.class }}</code>
           </template>
-          <p v-else-if="!loading">当前 Agent 未提供该版本，请改选可用驱动。</p>
+          <p v-else-if="!loading">当前环境未提供该版本，请改选可用驱动。</p>
           <el-progress v-if="busy === 'install'" :percentage="progress?.total ? Math.min(100, Math.floor(progress.done * 100 / progress.total)) : 0" :stroke-width="5" />
         </section>
         <div v-if="!isFile" class="pair port">
           <el-form-item label="数据库主机">
-            <el-input v-model="model.host" placeholder="从 Agent 访问的 IP 或域名" autocomplete="off" />
+            <el-input v-model="model.host" :placeholder="'从' + location + '访问的 IP 或域名'" autocomplete="off" />
           </el-form-item>
           <el-form-item label="端口">
             <el-input-number v-model="model.port" :min="1" :max="65535" :precision="0" :controls="false" />
           </el-form-item>
         </div>
-        <el-form-item :label="isFile ? 'Agent 文件名' : model.engine === 'oracle' ? '服务名' : model.engine === 'iris' ? '命名空间' : '数据库'">
-          <el-input v-model="model.database" :placeholder="databasePlaceholder" clearable />
+        <el-form-item :label="isFile ? (local ? '本机数据库文件' : 'Agent 文件名') : model.engine === 'oracle' ? '服务名' : model.engine === 'iris' ? '命名空间' : '数据库'">
+          <el-input v-model="model.database" :placeholder="databasePlaceholder" clearable>
+            <template v-if="local && isFile" #append><el-button @click="pickFile">选择文件</el-button></template>
+          </el-input>
         </el-form-item>
-        <p v-if="isFile && !policy?.fileAccess" class="warning">需在 Agent 配置中开启 database.fileAccess，仅限可信环境。</p>
+        <p v-if="isFile && !local && !policy?.fileAccess" class="warning">需在 Agent 配置中开启 database.fileAccess，仅限可信环境。</p>
         <p v-else-if="isFile && model.database.trim() === ':memory:'" class="plain">每次连接使用独立的内存库，断开后自动清空。</p>
-        <p v-else-if="isFile" class="plain">文件位于 Agent 的专属目录。{{ model.readOnly || policy?.readOnly ? '只读模式仅能打开已有文件。' : '测试连接或打开连接时会自动创建缺失的文件。' }}</p>
+        <p v-else-if="isFile" class="plain">{{ local ? '只填文件名时，使用本机应用数据目录下的 database/files/local。' : '文件位于 Agent 的专属目录。' }}{{ model.readOnly || policy?.readOnly ? '只读模式仅能打开已有文件。' : '测试连接或打开连接时会自动创建缺失的文件。' }}</p>
         <div v-if="model.engine !== 'sqlite'" class="pair">
           <el-form-item label="用户名">
             <el-input v-model="model.user" autocomplete="off" placeholder="数据库账号" />
@@ -270,11 +286,11 @@ async function act(action: 'save' | 'test' | 'connect') {
           <el-checkbox v-if="model.hasPassword" v-model="clearPassword" @change="password = ''">清除原密码</el-checkbox>
         </div>
         <p v-if="changed && !clearPassword && !password" class="warning"><LockKeyhole :size="13" />目标已变更，请重新输入密码或清除原密码。</p>
-        <p v-if="!isFile && !canUseTLS" class="plain">该驱动尚未配置可验证的数据库 TLS。桌面与 Agent 始终使用 HTTPS。</p>
+        <p v-if="!isFile && !canUseTLS" class="plain">该驱动尚未配置可验证的数据库 TLS。<template v-if="!local">桌面与 Agent 始终使用 HTTPS。</template></p>
         <div v-if="model.ssl" class="cert-line">
           <input ref="certPicker" type="file" hidden accept=".pem,.cer,.crt" @change="certificate">
           <el-button size="small" @click="certPicker?.click()"><FileKey2 :size="14" />信任证书</el-button>
-          <span>{{ certificateName || '默认使用 Agent JDK 信任库，可选择一张 PEM 证书' }}</span>
+          <span>{{ certificateName || '默认使用' + location + ' JDK 信任库，可选择一张 PEM 证书' }}</span>
           <button v-if="model.trustedCertificate" :disabled="!!busy" aria-label="移除证书" @click="model.trustedCertificate = ''; certificateName = ''"><X :size="14" /></button>
         </div>
         <div class="colors" aria-label="连接标记颜色">
@@ -292,7 +308,7 @@ async function act(action: 'save' | 'test' | 'connect') {
         <span />
         <el-button v-if="busy === 'install' || busy === 'test'" @click="abort?.()">停止</el-button>
         <el-button v-else :disabled="!!busy" @click="emit('close')">取消</el-button>
-        <el-button :disabled="!!busy || !driver || !selected || loading" :loading="busy === 'save'" @click="act('save')">保存</el-button>
+        <el-button :disabled="!!busy || !driver || (!local && !selected) || loading" :loading="busy === 'save'" @click="act('save')">保存</el-button>
         <el-button type="primary" :disabled="!isReady || loading || !!busy" :loading="busy === 'connect'" @click="act('connect')">保存并连接</el-button>
       </div>
     </template>

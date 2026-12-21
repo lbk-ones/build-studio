@@ -22,12 +22,22 @@ CREATE TABLE IF NOT EXISTS agent_controller_renewal (
 );
 CREATE TABLE IF NOT EXISTS agent_database_profile (
 	id TEXT PRIMARY KEY,
-	agent_id TEXT NOT NULL REFERENCES agent_node(id),
+	agent_id TEXT REFERENCES agent_node(id),
 	record TEXT NOT NULL,
 	secret TEXT NOT NULL,
 	notes TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS database_profiles_by_node ON agent_database_profile(agent_id);
+CREATE TABLE IF NOT EXISTS database_script (
+	id TEXT PRIMARY KEY,
+	profile_id TEXT NOT NULL REFERENCES agent_database_profile(id) ON DELETE CASCADE,
+	name TEXT NOT NULL COLLATE NOCASE,
+	scope TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	revision TEXT NOT NULL,
+	secret TEXT NOT NULL,
+	UNIQUE(profile_id,name)
+);
 CREATE TABLE IF NOT EXISTS agent_remote_task (
 	task_id TEXT PRIMARY KEY REFERENCES execution(id),
 	agent_id TEXT NOT NULL REFERENCES agent_node(id),
@@ -65,5 +75,5 @@ CREATE TABLE IF NOT EXISTS agent_transfer (
 	status TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS agent_artifact_transfer ON agent_transfer(task_id, step_id, relative_path) WHERE direction = 'upload';
-PRAGMA user_version = 13;
+PRAGMA user_version = 14;
 `

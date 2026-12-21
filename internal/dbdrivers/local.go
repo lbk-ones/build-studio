@@ -38,7 +38,7 @@ var (
 func (m *Manager) readLocal() error {
 	dir, err := os.OpenRoot(m.root)
 	if err != nil {
-		return errors.New("无法读取 Agent 驱动目录")
+		return errors.New("无法读取驱动目录")
 	}
 	defer dir.Close()
 	const manifest = "local.json"
@@ -100,7 +100,7 @@ func (m *Manager) readLocal() error {
 			}
 			e.RequiredJava = c.RequiredJava
 		}
-		e.Detail = "Agent 管理员提供的本地驱动，沿用 " + c.Extends + " 的连接协议"
+		e.Detail = "本地配置的驱动，沿用 " + c.Extends + " 的连接协议"
 		e.Size = 0
 		e.files = nil
 		for _, jar := range c.Jars {

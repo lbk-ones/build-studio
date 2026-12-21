@@ -174,6 +174,10 @@ export function DatabaseClose(id: string): $CancellablePromise<void> {
     return $Call.ByID(3539309911, id);
 }
 
+export function DatabaseDeleteScript(profileID: string, id: string, revision: string): $CancellablePromise<void> {
+    return $Call.ByID(1476152461, profileID, id, revision);
+}
+
 export function DatabaseDrivers(agentID: string): $CancellablePromise<dbdrivers$0.Driver[] | null> {
     return $Call.ByID(213023608, agentID);
 }
@@ -209,6 +213,10 @@ export function DatabaseOpenScript(): $CancellablePromise<$models.DatabaseScript
     return $Call.ByID(2842691178);
 }
 
+export function DatabasePickFile(): $CancellablePromise<string> {
+    return $Call.ByID(2079790954);
+}
+
 /**
  * Native file dialogs authorize a single file. The webview can identify that
  * file later by token, but cannot supply an arbitrary local filesystem path.
@@ -219,6 +227,10 @@ export function DatabasePreview(options: dbfile$0.Options): $CancellablePromise<
 
 export function DatabaseProfiles(): $CancellablePromise<studio$0.DatabaseProfile[] | null> {
     return $Call.ByID(3956154491);
+}
+
+export function DatabaseReadScript(profileID: string, id: string): $CancellablePromise<studio$0.SQLScript> {
+    return $Call.ByID(2546498230, profileID, id);
 }
 
 export function DatabaseRemove(id: string): $CancellablePromise<void> {
@@ -241,8 +253,16 @@ export function DatabaseSaveScript(script: $models.DatabaseScript): $Cancellable
     return $Call.ByID(3075759735, script);
 }
 
+export function DatabaseScripts(profileID: string): $CancellablePromise<studio$0.SQLScript[] | null> {
+    return $Call.ByID(3054835743, profileID);
+}
+
 export function DatabaseStopTransfer(sessionID: string): $CancellablePromise<void> {
     return $Call.ByID(102024106, sessionID);
+}
+
+export function DatabaseStoreScript(script: studio$0.SQLScript): $CancellablePromise<studio$0.SQLScript> {
+    return $Call.ByID(3155659673, script);
 }
 
 export function DatabaseTest(settings: studio$0.DatabaseSettings): $CancellablePromise<agentprotocol$0.DBResponse> {

@@ -10,6 +10,8 @@ export interface ResultPage {
 export interface Result {
   id: number
   sql: string
+  references?: string[][]
+  scope?: { catalog: string, schema: string }
   title: string
   pages: ResultPage[]
   page: number

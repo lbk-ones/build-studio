@@ -1,5 +1,9 @@
 import { Events } from '@wailsio/runtime'
 import { api } from '../studio'
+import type { SQLScript } from '../../bindings/build-studio/internal/studio/models'
+
+export const localDatabaseID = 'local'
+export type Script = SQLScript & { sql: string }
 
 export type Profile = {
   id: string; agentId: string; name: string; engine: string; driverId: string
@@ -68,6 +72,16 @@ export const db = {
   install: (agentId: string, driverId: string) => api.DatabaseInstall(agentId, driverId),
   notes: (profileId: string) => api.DatabaseNotes(profileId),
   saveNotes: (profileId: string, notes: string) => api.DatabaseSaveNotes(profileId, notes),
+  scripts: async (profileId: string) => (await api.DatabaseScripts(profileId)) ?? [],
+  readScript: async (profileId: string, id: string): Promise<Script> => {
+    const item = await api.DatabaseReadScript(profileId, id)
+    return { ...item, sql: item.sql ?? '' }
+  },
+  storeScript: async (script: Script): Promise<Script> => {
+    const saved = await api.DatabaseStoreScript(script)
+    return { ...saved, sql: saved.sql ?? script.sql }
+  },
+  deleteScript: (item: SQLScript) => api.DatabaseDeleteScript(item.profileId, item.id, item.revision),
   onExpired: (callback: (sessionId: string) => void) =>
     Events.On('database:expired', ({ data }) => callback(String(data))),
   onProgress: (callback: (progress: DriverProgress) => void) =>

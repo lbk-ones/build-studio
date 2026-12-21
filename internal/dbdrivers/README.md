@@ -1,6 +1,6 @@
-# Agent JDBC 驱动
+# 数据库工作台 JDBC 驱动
 
-驱动和数据库连接都在 Agent 主机上运行。控制端选择驱动 ID，例如 `starrocks@1.1.2`。Agent 使用本地目录确定类名、协议、依赖与下载地址。驱动安装和数据库查询分别使用 Agent 的网络环境。每个连接使用独立的 Java 工作进程，允许不同版本的驱动同时运行。运行环境需要 JDK 17 或更高版本。
+本地直连时，桌面端负责下载驱动和连接数据库。Agent 中转时，这两步由选定的 Agent 完成。控制端选择驱动 ID，例如 `starrocks@1.1.2`。运行 JDBC 的主机根据自己的驱动目录确定类名、协议、依赖与下载地址。每个连接使用独立的 Java 工作进程，允许不同版本的驱动同时运行。运行环境需要 JDK 17 或更高版本。
 
 ## 驱动清单
 
@@ -11,7 +11,7 @@
 | MySQL | [MySQL Connector/J](https://central.sonatype.com/artifact/com.mysql/mysql-connector-j) | 9.7.0、8.4.0、26.10.0 | 3306 |
 | MariaDB | [MariaDB Connector/J](https://central.sonatype.com/artifact/org.mariadb.jdbc/mariadb-java-client) | 3.5.11、4.0.0 | 3306 |
 | PostgreSQL | [pgJDBC](https://central.sonatype.com/artifact/org.postgresql/postgresql) | 42.7.15、42.5.7 | 5432，原生 `org.postgresql.Driver` |
-| H2 | [H2 JDBC](https://central.sonatype.com/artifact/com.h2database/h2) | 2.5.252、2.4.240、2.3.232 | Agent 本地文件或 `:memory:` |
+| H2 | [H2 JDBC](https://central.sonatype.com/artifact/com.h2database/h2) | 2.5.252、2.4.240、2.3.232 | 本地文件或 `:memory:` |
 | SQLite | [Xerial SQLite JDBC](https://central.sonatype.com/artifact/org.xerial/sqlite-jdbc) | 3.55.0.0、3.53.4.0 | 社区驱动，含平台原生库 |
 | Oracle | [Oracle JDBC Thin](https://central.sonatype.com/artifact/com.oracle.database.jdbc/ojdbc11) | 23.26.4.0.0、21.24.0.0 | 1521，填写服务名 |
 | Db2 | [IBM JCC](https://central.sonatype.com/artifact/com.ibm.db2/jcc) | 12.1.5.0、11.5.9.0 | 50000，Db2 LUW |
@@ -35,21 +35,21 @@
 ### 连接差异
 
 - [PostgreSQL](https://jdbc.postgresql.org/documentation/use/) 使用 `jdbc:postgresql://主机:端口/数据库名`。数据库名为空时，pgJDBC 默认连接与用户名同名的数据库。模式在连接后选择。启用 [TLS](https://jdbc.postgresql.org/documentation/ssl/) 时固定为 `sslmode=verify-full`，同时验证证书链和主机名。可在连接配置中提供受信任的 PEM 证书，工作进程将其用作该连接的 `sslrootcert`。未启用 TLS 时显式使用 `sslmode=disable`。
-- [Doris FE](https://doris.apache.org/docs/dev/connection-integration/data-integration/dbeaver/) 的 JDBC 方案使用 MySQL Connector/J。[Flight SQL](https://doris.apache.org/zh-CN/docs/dev/connection-integration/arrow-flight-sql/) 选项则由 Apache Arrow 提供驱动，直接使用 Doris 实现的 Flight SQL 协议。需要分别启用 FE 与 BE 的 `arrow_flight_sql_port`。Agent 必须能访问两者向客户端公告的地址和端口，包括容器映射后的地址。连接后由工作进程选择数据库。
+- [Doris FE](https://doris.apache.org/docs/dev/connection-integration/data-integration/dbeaver/) 的 JDBC 方案使用 MySQL Connector/J。[Flight SQL](https://doris.apache.org/zh-CN/docs/dev/connection-integration/arrow-flight-sql/) 选项则由 Apache Arrow 提供驱动，直接使用 Doris 实现的 Flight SQL 协议。需要分别启用 FE 与 BE 的 `arrow_flight_sql_port`。运行 JDBC 的主机必须能访问两者向客户端公告的地址和端口，包括容器映射后的地址。连接后由工作进程选择数据库。
 - [StarRocks](https://docs.starrocks.io/docs/integrations/JDBC_driver/) 的数据库字段支持 `catalog.database`。仅填库名时自动补全 `default_catalog`。openGauss 选用 `-og` 构建来保留原生驱动类和协议。
-- [HiveServer2](https://hive.apache.org/docs/latest/user/hiveserver2-clients/) 使用 `org.apache.hive.jdbc.HiveDriver` 和 `jdbc:hive2://主机:端口/库名`。[Apache 发行版](https://hive.apache.org/general/downloads/) 的 [4.2.1](https://repo.maven.apache.org/maven2/org/apache/hive/hive-jdbc/4.2.1/) 要求 JDK 21+，[4.1.0](https://repo.maven.apache.org/maven2/org/apache/hive/hive-jdbc/4.1.0/) 支持 JDK 17+。两版均用 `standalone` 构件。支持标准二进制连接和账号密码，启用 TLS 时设置 `ssl=true`，证书必须匹配 Agent 连接的主机名或 IP。库名只接受字母、数字、下划线。暂不支持 HTTP、Kerberos、ZooKeeper 服务发现和自定义会话参数。
+- [HiveServer2](https://hive.apache.org/docs/latest/user/hiveserver2-clients/) 使用 `org.apache.hive.jdbc.HiveDriver` 和 `jdbc:hive2://主机:端口/库名`。[Apache 发行版](https://hive.apache.org/general/downloads/) 的 [4.2.1](https://repo.maven.apache.org/maven2/org/apache/hive/hive-jdbc/4.2.1/) 要求 JDK 21+，[4.1.0](https://repo.maven.apache.org/maven2/org/apache/hive/hive-jdbc/4.1.0/) 支持 JDK 17+。两版均用 `standalone` 构件。支持标准二进制连接和账号密码，启用 TLS 时设置 `ssl=true`，证书必须匹配连接使用的主机名或 IP。库名只接受字母、数字、下划线。暂不支持 HTTP、Kerberos、ZooKeeper 服务发现和自定义会话参数。
 - [IRIS 连接地址](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=BJAVA_connecting) 为 `jdbc:IRIS://主机:端口/命名空间`，类名 `com.intersystems.jdbc.IRISDriver`。命名空间可填 `USER` 或有权限访问的 `%SYS`，在连接后按 schema 访问表。启用 TLS 时附加 `/:::true`。每个工作进程独立生成 [IRIS TLS 配置](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROARS_tls_javacli)，显式开启 `serverHostNameVerification`，使用该连接的信任证书。自定义 IRIS 驱动也按实际加载的类和版本检查，TLS 仅支持已验证的官方 3.11.x 驱动。
 - [GBase 8s 元数据](https://www.gbase.cn/community/post/143)中的 catalog 对应数据库，schema 对应表属主。SQLI 连接固定设置 [`DELIMIDENT=Y`](https://cdn.gbase.cn/products/27/KMJnSlrJXzIhjom3Dfc7l-GBase%208s%20V8.8%20JDBC%20Driver%20%E7%A8%8B%E5%BA%8F%E5%91%98%E6%8C%87%E5%8D%97.pdf#page=35)，使双引号表示标识符。SQL 字符串请使用单引号。依赖显式服务器别名或特定字符集参数的特殊部署尚未验证。
 - [达梦](https://eco.dameng.com/document/dm/zh-cn/faq/faq-java-new.html)的数据库字段通过 `schema` 选择当前模式，注意模式名大小写，省略时使用实例指定的默认模式。[神通](https://www.o2oa.net/cms/issue/349.html)的该字段填写数据库名，例如 `OSRDB`，模式由 JDBC 元数据提供。[GaussDB](https://support.huaweicloud.com/intl/zh-cn/centralized-devg-v8-gaussdb/gaussdb-40-0359.html)按当前连接的搜索路径解析模式。
-- H2 和 SQLite 仅接受经 Agent 授权并解析的本地绝对路径，或为本次连接创建的 `:memory:`。H2 自动去掉 `.mv.db` 后缀。浏览器和控制端的文件路径不会直接传给 JDBC。
-- `ssl=true` 用于 Agent 到数据库之间的连接。MySQL 系使用主机身份校验，SQL Server 和 OceanBase 关闭无条件信任，[openGauss](https://docs.opengauss.org/en/docs/latest/developer_guide/connecting_to_a_database_using_ssl_jdbc.html) 等使用 `verify-full`，Oracle 使用 TCPS，Db2 启用 [BASIC 主机名校验](https://www.ibm.com/docs/en/db2/11.5.x?topic=validation-configuring-db2-clients)。应在 Agent 主机按驱动要求安装受信任的 CA 并选用证书中的主机名。达梦、GBase 8s、神通未在本目录实现可验证的 TLS 参数，勾选时明确报错。文件库没有网络 TLS 选项。
+- H2 和 SQLite 支持本地文件和 `:memory:`。直连时可以选择本机文件或填写独立文件名。Agent 中转时须开启 `database.fileAccess`，文件名仅在控制端的专属目录中解析，不接受控制端指定的绝对路径。H2 自动去掉 `.mv.db` 后缀。
+- `ssl=true` 用于 JDBC 到数据库之间的连接。MySQL 系使用主机身份校验，SQL Server 和 OceanBase 关闭无条件信任，[openGauss](https://docs.opengauss.org/en/docs/latest/developer_guide/connecting_to_a_database_using_ssl_jdbc.html) 等使用 `verify-full`，Oracle 使用 TCPS，Db2 启用 [BASIC 主机名校验](https://www.ibm.com/docs/en/db2/11.5.x?topic=validation-configuring-db2-clients)。应在运行 JDBC 的主机按驱动要求安装受信任的 CA 并选用证书中的主机名。达梦、GBase 8s、神通未在本目录实现可验证的 TLS 参数，勾选时明确报错。文件库没有网络 TLS 选项。
 
 ## 安装、校验与离线扩展
 
-- [catalog.go](catalog.go) 列出驱动类和版本，依赖列表明确锁定 MySQL 与 StarRocks 的 Protobuf、ClickHouse 的 `all` 构建及 SLF4J。每个 JAR 的实际字节数与 SHA-256 在 [artifacts.json](artifacts.json) 中固定，随 Agent 编译。构建清单时从 Maven Central 经 HTTPS 获取构件、比对仓库提供的校验文件并计算 SHA-256。Agent 不解析远程 POM，不执行安装脚本。
+- [catalog.go](catalog.go) 列出驱动类和版本，依赖列表明确锁定 MySQL 与 StarRocks 的 Protobuf、ClickHouse 的 `all` 构建及 SLF4J。每个 JAR 的实际字节数与 SHA-256 在 [artifacts.json](artifacts.json) 中固定，随桌面端和 Agent 编译。构建清单时从 Maven Central 经 HTTPS 获取构件、比对仓库提供的校验文件并计算 SHA-256。Agent 不解析远程 POM，不执行安装脚本。
 - PostgreSQL 首选 [42.7.15](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.7.15)，备用 [42.5.7](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.5.7) 同步了相同安全修复。两版 Maven Central JAR 均与 [pgJDBC 官网分发包](https://jdbc.postgresql.org/download/) 的 SHA-256 一致。按 [42.7.15 POM](https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.7.15/postgresql-42.7.15.pom) 和 [42.5.7 POM](https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.5.7/postgresql-42.5.7.pom)，分别锁定 `checker-qual` 3.55.1 和 3.5.0。内置方案使用数据库账号认证，未包含 Windows 集成认证可选依赖 `waffle-jna`。
-- Hive 遵循 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。IRIS 的[官方下载说明](https://github.com/intersystems-community/iris-driver-distribution/blob/main/java.md)指向 Maven Central。两版 IRIS 驱动的 [3.11.1 POM](https://repo.maven.apache.org/maven2/com/intersystems/intersystems-jdbc/3.11.1/intersystems-jdbc-3.11.1.pom) 与 [3.11.0 POM](https://repo.maven.apache.org/maven2/com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.pom) 均无额外运行依赖。下载或使用前请确认有权接受 [InterSystems 外部仓库条款](https://www.intersystems.com/IERTU/)，运行社区版服务器另受[社区版许可](https://www.intersystems.com/IRIS_Community_EULSA)约束。安装包只含驱动目录和校验信息，JAR 由 Agent 按需下载。
-- Agent 先请求 [Maven Central](https://repo.maven.apache.org/maven2/)，失败时尝试[阿里云 Central 镜像](https://maven.aliyun.com/repository/central/)。两者采用相同的大小和 SHA-256 校验，不跟随重定向。支持 Agent 进程的 `HTTPS_PROXY` 和 `NO_PROXY`。单个 JAR 上限 128 MiB，每个来源单次请求最长 3 分钟，调用方取消可提前中止。
+- Hive 遵循 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。IRIS 的[官方下载说明](https://github.com/intersystems-community/iris-driver-distribution/blob/main/java.md)指向 Maven Central。两版 IRIS 驱动的 [3.11.1 POM](https://repo.maven.apache.org/maven2/com/intersystems/intersystems-jdbc/3.11.1/intersystems-jdbc-3.11.1.pom) 与 [3.11.0 POM](https://repo.maven.apache.org/maven2/com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.pom) 均无额外运行依赖。下载或使用前请确认有权接受 [InterSystems 外部仓库条款](https://www.intersystems.com/IERTU/)，运行社区版服务器另受[社区版许可](https://www.intersystems.com/IRIS_Community_EULSA)约束。安装包只含驱动目录和校验信息，JAR 由运行 JDBC 的主机按需下载。
+- 运行 JDBC 的主机先请求 [Maven Central](https://repo.maven.apache.org/maven2/)，失败时尝试[阿里云 Central 镜像](https://maven.aliyun.com/repository/central/)。两者采用相同的大小和 SHA-256 校验，不跟随重定向。支持 Agent 进程的 `HTTPS_PROXY` 和 `NO_PROXY`。单个 JAR 上限 128 MiB，每个来源单次请求最长 3 分钟，调用方取消可提前中止。
 - 建连超时 10 秒，发送请求后等待响应头最多 25 秒。两个仓库均未成功时，Agent 等待 500 毫秒，仅对首个出现网络超时、传输中断、HTTP 408 或 5xx 的仓库再试一次。每个 JAR 最多尝试 3 次。返回 `Retry-After`、HTTP 429、404 或校验失败的来源不会被重复请求。本地缓存写入失败会直接停止。等待期间可立即取消，下载进度不会因重试倒退。
 - 缓存目录为 `<Agent 数据目录>/database/drivers/`，按 `<sha256>.jar` 命名，同一文件在引擎和版本之间复用。在同一 Agent 中并发安装相同依赖会合并下载。校验成功后才替换缓存，连接前重新读取所有依赖并校验。离线部署可提前将锁定版本及其依赖按哈希名放入该目录。
 - 若厂商仅私下提供某版本，由 **Agent 管理员** 核验来源、许可和哈希，在驱动目录内放置 JAR 与 `local.json`，再重启 Agent。此目录属于可执行代码的信任边界，需限制写入权限。配置仅允许继承内置协议，禁止任意下载地址、自定义 JDBC 参数、绝对路径和子目录。

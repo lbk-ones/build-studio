@@ -1,7 +1,7 @@
 import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { errorText } from '../studio'
-import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response } from './api'
-import { dialect, objectKey, sqlEngine, tableSQL } from './dialect'
+import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response, type Script } from './api'
+import { dialect, objectKey, quote, sqlEngine, tableSQL } from './dialect'
 import { appendPage, dropCursor, makeResult, touch, trimResults, type Result } from './paging'
 import { splitSQL, type RunMode, type Statement } from './sqlScript'
 
@@ -30,6 +30,7 @@ export type Tab = {
   origin: string
   kind: 'query' | 'table' | 'object'
   sql: string
+  script?: Script
   table?: DBObject
   detail: Detail
   description?: Response
@@ -39,6 +40,23 @@ export type Tab = {
   filter: string
   order: string
   error: string
+}
+
+export function hasDraft(item: Tab) {
+  return item.kind === 'query' && (item.script ? item.sql !== item.script.sql : !!item.sql.trim())
+}
+
+export type CloseMode = 'current' | 'left' | 'right' | 'others' | 'all'
+export function closeTargets(tabs: Tab[], item: Tab, mode: CloseMode) {
+  const index = tabs.indexOf(item)
+  if (index < 0) return []
+  switch (mode) {
+    case 'current': return [item]
+    case 'left': return tabs.slice(0, index)
+    case 'right': return tabs.slice(index + 1)
+    case 'others': return tabs.filter(t => t !== item)
+    case 'all': return tabs.slice()
+  }
 }
 
 export function objectRequest(table: DBObject) {
@@ -58,7 +76,7 @@ export function useWorkspace(session: Session) {
   const result = computed(() => tab.value.results[tab.value.selected])
   const page = computed(() => result.value?.pages[result.value.page])
   const history = ref<QueryLog[]>([])
-  const pageSize = ref(200)
+  const pageSize = ref(50)
   const timeout = ref(60)
   const gridBusy = ref(false)
   const cancelled = ref(false)
@@ -67,6 +85,8 @@ export function useWorkspace(session: Session) {
   const objectsRevision = ref(0)
   const columns = shallowRef(new Map<string, Column[]>())
   const busy = computed(() => !!session.busy || session.closing || session.expired)
+  const navigationBlocked = computed(() => gridBusy.value || session.closing || session.expired)
+  const waiting = shallowRef<Tab>()
   const readOnly = computed(() => session.profile.readOnly || session.connection.readOnly)
   const allResults = () => tabs.value.flatMap(item => item.results)
   let nextID = 0, nextQuery = 0
@@ -91,7 +111,7 @@ export function useWorkspace(session: Session) {
     else if (!tabs.value.includes(editor.value)) editor.value = tabs.value.find(t => t.kind === 'query') ?? item
     if (result.value) touch(result.value)
   }, { flush: 'sync' })
-  watch(() => tabs.value.some(t => t.kind === 'query' && t.sql.trim().length > 0),
+  watch(() => tabs.value.some(hasDraft),
     value => { session.drafts = value }, { flush: 'sync' })
 
   // Each connection owns a single JDBC session. Serialize metadata, cursor
@@ -258,8 +278,9 @@ export function useWorkspace(session: Session) {
           item.description = await request({ action: 'describe', ...objectRequest(item.table) })
           cache(item.table, item.description)
         } catch (error) {
-          issue.value = '读取表结构失败，暂时只能浏览数据。' + errorText(error)
+          if (tab.value === item) issue.value = '读取表结构失败，暂时只能浏览数据。' + errorText(error)
         }
+        if (waiting.value && waiting.value !== item) return
       }
       discard(item.results)
       item.results = []
@@ -272,13 +293,24 @@ export function useWorkspace(session: Session) {
         const title = mode === 'explain' ? '执行计划' : total > 1 ? `${i + 1} · ${verb}` : '结果'
         const started = performance.now()
         const entry = makeResult(title, sql)
+        if (item.kind === 'query') {
+          const { catalog, schema } = session.connection
+          entry.scope = { catalog, schema }
+          entry.references = statements[i].references
+        }
         try {
-          // pgJDBC buffers auto-commit queries. Let the Agent bound generated
-          // table reads while retaining the original SQL for editing and export.
-          const operation = mode === 'statement' && item.kind === 'table' && item.table &&
-            engine.value === 'postgresql' && !inTransaction
-            ? { action: 'browse', ...objectRequest(item.table) } : { action }
-          const response = await request({ ...operation, sql, limit: pageSize.value, timeout: timeout.value })
+          // Keep the editable/exportable statement separate from server paging.
+          // pgJDBC streams a single snapshot inside an explicit transaction.
+          const operation: Request = { action, sql, limit: pageSize.value, timeout: timeout.value }
+          if (mode === 'statement' && item.kind === 'table' && item.table &&
+              !(engine.value === 'postgresql' && inTransaction)) {
+            Object.assign(operation, objectRequest(item.table), { action: 'browse' })
+            if (!item.order.trim() && engine.value !== 'postgresql') {
+              const keys = item.description?.columns.filter(c => c.primaryKey).map(c => quote(engine.value, c.name))
+              if (keys?.length) operation.sql += '\nORDER BY ' + keys.join(', ')
+            }
+          }
+          const response = await request(operation)
           appendPage(entry, response)
           if (write && mode !== 'explain' && !/^(INSERT|DELETE|UPDATE|MERGE|UPSERT|REPLACE)$/.test(verb)) changed = true
           if (syncContext(response)) changed = true
@@ -315,13 +347,31 @@ export function useWorkspace(session: Session) {
     item.sql = statements[0].sql
     await execute(item, statements, 'statement')
   }
+  // One physical connection can execute one statement at a time. Switch
+  // immediately and coalesce rapid clicks without cancelling SQL or a transaction.
+  async function activateTab(item: Tab) {
+    if (gridBusy.value) return
+    current.value = item.id
+    waiting.value = undefined
+    if (navigationBlocked.value || item.kind === 'query') return
+    if (item.kind === 'table' && result.value?.pages.length) return
+    if (busy.value) { waiting.value = item; return }
+    if (item.kind === 'object') await inspect(item)
+    else await browse(item)
+  }
+  watch([busy, current, navigationBlocked], () => {
+    const next = waiting.value
+    if (!next) return
+    if (navigationBlocked.value || current.value !== next.id) waiting.value = undefined
+    else if (!busy.value) void activateTab(next)
+  })
   async function openObject(table: DBObject, target: Detail | 'data') {
+    if (navigationBlocked.value) return
     const kind = target === 'data' ? 'table' : 'object'
     const existing = tabs.value.find(t => t.kind === kind && t.table && objectKey(t.table) === objectKey(table))
     const item = existing ?? newTab(kind, '', table)
-    current.value = item.id
-    if (target !== 'data') await inspect(item, target)
-    else if (!item.results.length || !result.value?.pages.length) await browse(item)
+    if (target !== 'data') item.detail = target
+    await activateTab(item)
   }
   async function flip(direction: 1 | -1) {
     const selected = result.value
@@ -369,6 +419,7 @@ export function useWorkspace(session: Session) {
     }
   })
   watch(() => session.connection.sessionId, () => {
+    waiting.value = undefined
     cancelled.value = false
     issue.value = ''
     resetMetadata()
@@ -376,6 +427,7 @@ export function useWorkspace(session: Session) {
   onScopeDispose(() => { disposed = true; cancelled.value = true })
 
   return { engine, tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
+    activateTab, navigationBlocked, waiting,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse,
     metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata }
 }

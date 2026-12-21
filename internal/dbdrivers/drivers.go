@@ -1,4 +1,4 @@
-// Package dbdrivers manages the allowlisted JDBC drivers used by the Agent.
+// Package dbdrivers manages the allowlisted JDBC drivers for desktop and Agent connections.
 package dbdrivers
 
 import (
@@ -54,19 +54,19 @@ var repositoryTransport = func() *http.Transport {
 	return tr
 }()
 
-// New takes the Agent's data directory. Metadata is immutable for the lifetime
-// of this manager. Restart the Agent after changing the local manifest.
+// New takes the host's data directory. Metadata is immutable for the lifetime
+// of this manager. Restart the application after changing the local manifest.
 func New(root string) (*Manager, error) {
 	if strings.TrimSpace(root) == "" {
-		return nil, errors.New("Agent 数据目录不能为空")
+		return nil, errors.New("数据目录不能为空")
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil || strings.ContainsAny(abs, "*\r\n"+string(filepath.ListSeparator)) {
-		return nil, errors.New("Agent 数据目录不能包含 Java classpath 分隔符")
+		return nil, errors.New("数据目录不能包含 Java classpath 分隔符")
 	}
 	dir := filepath.Join(abs, "database", "drivers")
 	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, errors.New("无法创建 Agent 数据库驱动目录")
+		return nil, errors.New("无法创建数据库驱动目录")
 	}
 	m := &Manager{root: dir, entries: builtin[:len(builtin):len(builtin)], client: &http.Client{
 		Transport:     repositoryTransport,
@@ -139,7 +139,7 @@ func (m *Manager) prepare(ctx context.Context, id string, install bool, progress
 	}
 	dir, err := os.OpenRoot(m.root)
 	if err != nil {
-		return Resolved{}, errors.New("无法读取 Agent 数据库驱动目录")
+		return Resolved{}, errors.New("无法读取数据库驱动目录")
 	}
 	defer dir.Close()
 	resolved := Resolved{Driver: e.Driver}

@@ -10,10 +10,10 @@ import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutt
 import { tags } from '@lezer/highlight'
 import type { Column, DBObject } from './api'
 import { dialect } from './dialect'
-import { codeOnly, irisCompletion, metadataSource, parserFor } from './sqlCompletion'
+import { codeOnly, expandStar, irisCompletion, metadataSource, parserFor, type Hints } from './sqlCompletion'
 import { formatSQL } from './sqlFormat'
 import { templatesFor } from './sqlTemplates'
-import { selectSQL, type RunMode, type Statement } from './sqlScript'
+import { selectSQL, sqlContext, type RunMode, type Statement } from './sqlScript'
 
 type Document = { sql: string }
 const props = defineProps<{
@@ -23,12 +23,13 @@ const props = defineProps<{
   readonly?: boolean
   tables?: DBObject[]
   describe?: (tables: DBObject[]) => Promise<Map<string, Column[]>>
-  lookup?: (path: string[]) => Promise<DBObject[]>
+  lookup?: Hints['lookup']
 }>()
 const emit = defineEmits<{
   change: [sql: string]
   run: [mode: RunMode, statements: Statement[]]
   save: []
+  structure: [path: string[]]
   position: [line: number, column: number, selection: number]
   error: [message: string]
 }>()
@@ -56,11 +57,44 @@ function snippetSource(context: CompletionContext) {
   return { from: match.from, options: snippets, validFor: /^[A-Za-z]*$/ }
 }
 
-const metadata = metadataSource(props.engine, {
+const hints: Hints = {
   tables: () => props.tables,
   connection: () => props.connection,
-  lookup: path => props.lookup?.(path) ?? Promise.resolve([]),
+  lookup: (path, exact) => props.lookup?.(path, exact) ?? Promise.resolve([]),
   describe: tables => props.describe?.(tables) ?? Promise.resolve(new Map()),
+}
+const metadata = metadataSource(props.engine, hints)
+
+async function expand(target: EditorView) {
+  const { state } = target
+  const doc = props.doc
+  const { head } = state.selection.main
+  if (!props.describe) return emit('error', '请在已连接的查询窗口展开字段')
+  try {
+    const change = await expandStar(props.engine, hints, state.doc.toString(), head)
+    if (view !== target || doc !== props.doc || state.doc !== target.state.doc || target.state.selection.main.head !== head) return
+    target.dispatch({ changes: change, selection: EditorSelection.cursor(change.from + change.insert.length),
+      scrollIntoView: true, userEvent: 'input.complete' })
+  } catch (error) { if (doc === props.doc && view === target) emit('error', (error as Error).message) }
+}
+
+const sqlMouse = EditorView.domEventHandlers({
+  mousedown(event, target) {
+    if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.cm-content')) return false
+    const jump = (event.ctrlKey || event.metaKey) && !!props.lookup
+    if (!jump && event.detail !== 2) return false
+    const pos = target.posAtCoords({ x: event.clientX, y: event.clientY })
+    if (pos == null) return false
+    const { statement, clicked } = sqlContext(target.state.doc.toString(), language, pos)
+    if (!statement || (jump && !clicked)) return false
+    event.preventDefault()
+    if (jump && clicked) emit('structure', clicked)
+    else {
+      target.dispatch({ selection: EditorSelection.range(statement.from, statement.to), userEvent: 'select.pointer' })
+      target.focus()
+    }
+    return true
+  },
 })
 
 function run(mode: RunMode = 'statement') {
@@ -128,7 +162,7 @@ const phrases = EditorState.phrases.of({
 })
 function createState(doc: string) {
   const extensions: Extension[] = [
-    phrases, lineNumbers(), foldGutter(), drawSelection(), bracketMatching(), rectangularSelection(),
+    phrases, sqlMouse, lineNumbers(), foldGutter(), drawSelection(), bracketMatching(), rectangularSelection(),
     parser.extension, syntaxHighlighting(theme), search({ top: true }),
     EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': props.readonly ? '对象 DDL' : 'SQL 编辑器' }),
     EditorView.updateListener.of(update => {
@@ -146,6 +180,7 @@ function createState(doc: string) {
       maxRenderedOptions: 40, activateOnTypingDelay: 180, defaultKeymap: false,
     }),
     keymap.of([
+      { key: 'Alt-Enter', run: target => { void expand(target); return true } },
       { key: 'Mod-Enter', run: () => { run(); return true } },
       { key: 'Mod-Shift-Enter', run: () => { run('script'); return true } },
       { key: 'Mod-Shift-f', run: () => { void format(); return true } },
@@ -192,15 +227,46 @@ defineExpose({ run, insert, insertTemplate, selected, format, find, focus: () =>
 .sql-editor :deep(.cm-content) { padding-block: 10px; }
 .sql-editor :deep(.cm-line) { padding-inline: 12px; }
 .sql-editor :deep(.cm-gutters) { background: #fafbfe; color: #8790a7; border-right: 1px solid #eceef5; }
-.sql-editor :deep(.cm-activeLine), .sql-editor :deep(.cm-activeLineGutter) { background: #f1f1fc; }
-.sql-editor :deep(.cm-activeLineGutter) { color: var(--accent); }
-.sql-editor :deep(.cm-selectionBackground) { background: #e2ddfc !important; }
+.sql-editor :deep(.cm-activeLine) { background: #7161da0e; }
+.sql-editor :deep(.cm-activeLineGutter) { background: #f1f1fc; color: var(--accent); }
+.sql-editor :deep(.cm-selectionBackground) { background: #dcd8f6 !important; }
+.sql-editor :deep(.cm-focused .cm-selectionBackground) { background: #c3bcfa !important; }
+.sql-editor :deep(.cm-searchMatch) { background: #ffe7a7; border-radius: 2px; }
+.sql-editor :deep(.cm-searchMatch-selected) { background: #ffca73; }
 .sql-editor :deep(.cm-tooltip) { border: 1px solid #d9dcec; background: white; box-shadow: 0 5px 18px #20233a18; }
-.sql-editor :deep(.cm-tooltip-autocomplete > ul) { max-height: 12rem; line-height: 1.8; }
+.sql-editor :deep(.cm-tooltip.cm-tooltip-autocomplete) { border-radius: 7px; padding: 3px; }
+.sql-editor :deep(.cm-tooltip.cm-tooltip-autocomplete > ul) { max-height: 13rem; font: 13px/1.8 "Cascadia Mono", Consolas, monospace; }
+.sql-editor :deep(.cm-tooltip.cm-tooltip-autocomplete > ul > li) { padding: 1px 8px 1px 4px; border-radius: 4px; }
+.sql-editor :deep(.cm-completionDetail) { font: 11px Inter, "Segoe UI", sans-serif; color: #68718c; margin-left: 12px; }
 .sql-editor :deep(.cm-tooltip-autocomplete ul li[aria-selected]) { background: #ece9ff; color: #4434bf; }
 .sql-editor :deep(.cm-placeholder) { color: #8790a7; }
-.sql-editor :deep(.cm-panel.cm-search) { padding: 6px 24px 6px 10px; background: #f9f9fe; font-size: 12px; }
-.sql-editor :deep(.cm-panel.cm-search input), .sql-editor :deep(.cm-panel.cm-search button) {
-  border-radius: 4px; border: 1px solid #d9dcec; background: white; color: var(--text); padding: 3px 6px;
+.sql-editor :deep(.cm-panels) { background: #f8f9fd; border-color: #e5e7f2; max-height: 75%; }
+.sql-editor :deep(.cm-panel.cm-search) {
+  display: grid; grid-template-columns: minmax(116px, 300px) repeat(3, max-content) 1fr;
+  gap: 6px; align-items: center; padding: 9px 40px 9px 12px; overflow-x: auto;
+  color: #4c5470; background: #f8f9fd; font: 12px/1.4 Inter, "Segoe UI", "Microsoft YaHei", sans-serif;
 }
+.sql-editor :deep(.cm-panel.cm-search br) { display: none; }
+.sql-editor :deep(.cm-panel.cm-search :is(input,button,label)) { margin: 0; font: inherit; }
+.sql-editor :deep(.cm-panel.cm-search :is(.cm-textfield,button)) {
+  box-sizing: border-box; height: 27px; border: 1px solid #dcdfee; background: white;
+  border-radius: 6px; color: #4c5470; padding: 0 9px; white-space: nowrap; cursor: pointer;
+}
+.sql-editor :deep(.cm-panel.cm-search input.cm-textfield) { width: 100%; min-width: 0; cursor: text; color: var(--text); }
+.sql-editor :deep(.cm-panel.cm-search input.cm-textfield:focus) {
+  outline: none; border-color: #8173dc; box-shadow: 0 0 0 2px #6f5fdb1a;
+}
+.sql-editor :deep(.cm-panel.cm-search [name=replace].cm-textfield) { grid-area: 2 / 1; }
+.sql-editor :deep(.cm-panel.cm-search button[name=replace]) { grid-area: 2 / 2; }
+.sql-editor :deep(.cm-panel.cm-search button[name=replaceAll]) { grid-area: 2 / 3 / 3 / 5; }
+.sql-editor :deep(.cm-panel.cm-search button[name=close]) {
+  position: absolute; top: 9px; right: 9px; padding: 0; width: 25px;
+  font-size: 18px; border-color: transparent; background: transparent;
+}
+.sql-editor :deep(.cm-panel.cm-search button:hover) { color: var(--accent-dark); background: #eeebff; border-color: #d6d1fa; }
+.sql-editor :deep(.cm-panel.cm-search label) { display: inline-flex; width: max-content; align-items: center; gap: 4px; cursor: pointer; }
+.sql-editor :deep(.cm-panel.cm-search label:nth-of-type(1)) { grid-area: 3 / 1; }
+.sql-editor :deep(.cm-panel.cm-search label:nth-of-type(2)) { grid-area: 3 / 1; margin-left: 92px; }
+.sql-editor :deep(.cm-panel.cm-search label:nth-of-type(3)) { grid-area: 3 / 1 / 4 / 4; margin-left: 155px; }
+.sql-editor :deep(.cm-panel.cm-search input[type=checkbox]) { margin: 0; accent-color: var(--accent); }
 </style>

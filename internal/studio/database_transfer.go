@@ -218,7 +218,7 @@ func (s *Studio) DatabaseExport(ctx context.Context, path string, req DatabaseEx
 			break
 		}
 		if len(page.Rows) == 0 || page.Cursor == "" {
-			return empty, errors.New("Agent 返回无效分页信息")
+			return empty, errors.New("数据库返回无效分页信息")
 		}
 		next, err := s.DatabaseRun(ctx, req.SessionID, p.DBRequest{Action: "fetch", Cursor: page.Cursor, Limit: 1000, Timeout: 600})
 		if err != nil {

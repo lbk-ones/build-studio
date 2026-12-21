@@ -284,6 +284,6 @@ export function editRequest(edit: RowEdit, fields: GridField[]): Request {
   if (params.length > 4096) throw new Error('单次编辑参数超过 4096 个')
   const request: Request = inserting && (engine === 'doris' || engine === 'hive') ? { action: 'batch', sql, batch: [params], paramTypes }
     : { action: 'query', sql, params, paramTypes }
-  if (new TextEncoder().encode(JSON.stringify(request)).length > 2800 * 1024) throw new Error('数据超过 Agent 单次请求上限')
+  if (new TextEncoder().encode(JSON.stringify(request)).length > 2800 * 1024) throw new Error('数据超过单次请求上限')
   return request
 }

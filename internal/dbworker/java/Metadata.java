@@ -30,6 +30,7 @@ final class Metadata {
             case "catalogs": catalogs(); break;
             case "schemas": schemas(); break;
             case "tables": tables(); break;
+            case "objects": ObjectCatalog.list(this); break;
             case "describe": describe(); break;
             case "ddl": return new Definition(this).load();
             default: throw new SQLException("未知元数据操作");
@@ -70,6 +71,13 @@ final class Metadata {
 
     boolean add(String cat, String owner, String name, String type, String comment) throws SQLException {
         if (name == null || name.isEmpty()) return true;
+        if (req.action.equals("tables") && !req.table.isEmpty() && !name.equalsIgnoreCase(req.table)) return true;
+        if (req.action.equals("tables") && !req.objectType.isEmpty()) {
+            String kind = Objects.toString(type,"").toUpperCase(Locale.ROOT);
+            String folder = kind.contains("MATERIALIZED") ? "MATERIALIZED VIEW" :
+                kind.contains("VIEW") ? "VIEW" : "TABLE";
+            if (!folder.equals(req.objectType)) return true;
+        }
         if (!req.search.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(req.search)) return true;
         if (skipped < req.offset) { skipped++; return true; }
         return addPageItem(cat,owner,name,type,comment);
@@ -126,7 +134,7 @@ final class Metadata {
             ? catalog : null;
     }
 
-    private String pattern(String value) {
+    String pattern(String value) {
         if (value.isEmpty()) return null;
         String escape = DbSession.optional(() -> db.conn.getMetaData().getSearchStringEscape(),"");
         if (escape.isEmpty()) return value;
@@ -148,9 +156,13 @@ final class Metadata {
                 rs -> add(catalog,"",rs.getString(1),rs.getString(2),""));
         } else if (db.mysql) {
             String source = catalog.isEmpty() ? "" : " FROM " + db.quote(catalog);
+            boolean analytical = db.engine.equals("doris") || db.engine.equals("starrocks");
+            Set<String> materialized = analytical && !req.objectType.isEmpty() ? materializedViews("") : Set.of();
             try {
                 select("SHOW FULL TABLES" + source, rs -> {
                     String kind = rs.getMetaData().getColumnCount() >= 2 ? rs.getString(2) : "TABLE";
+                    if (materialized.contains(rs.getString(1))) kind = "MATERIALIZED VIEW";
+                    if ("SEQUENCE".equalsIgnoreCase(kind) && !req.objectType.isEmpty()) return true;
                     return add(catalog,"",rs.getString(1),"BASE TABLE".equalsIgnoreCase(kind) ? "TABLE" : kind,"");
                 });
             } catch (SQLException failed) {
@@ -158,10 +170,11 @@ final class Metadata {
                 op.check();
                 select("SHOW TABLES" + source, rs -> add(catalog,"",rs.getString(1),"TABLE",""));
             }
-            if (db.engine.equals("doris") || db.engine.equals("starrocks")) analyticMaterializedViews();
+            if (analytical && req.objectType.isEmpty()) analyticMaterializedViews();
         } else if (db.engine.equals("clickhouse")) {
             select("SELECT name, engine, comment FROM system.tables WHERE database = ? ORDER BY name",
-                rs -> add(catalog,"",rs.getString(1),rs.getString(2).endsWith("View") ? "VIEW" : "TABLE",
+                rs -> add(catalog,"",rs.getString(1),"MaterializedView".equals(rs.getString(2)) ? "MATERIALIZED VIEW"
+                    : rs.getString(2).endsWith("View") ? "VIEW" : "TABLE",
                     rs.getString(3)),catalog);
         } else {
             DatabaseMetaData md = db.conn.getMetaData();
@@ -171,6 +184,7 @@ final class Metadata {
                     if (!schema.isEmpty() && owner != null && !sameIdentifier(schema,owner)) return true;
                     String type = row.getString("TABLE_TYPE");
                     if (type == null) type = "TABLE";
+                    if (!req.objectType.isEmpty() && type.equalsIgnoreCase("SEQUENCE")) return true;
                     if (type.equals("BASE TABLE")) type = "TABLE";
                     return add(catalog,owner,row.getString("TABLE_NAME"),type,row.getString("REMARKS"));
                 });
@@ -183,9 +197,6 @@ final class Metadata {
     // Flight SQL has no JDBC bind slots. Only use a plain literal for the
     // required TVF argument, and encode arbitrary object names as hex.
     private void analyticMaterializedViews() throws SQLException {
-        if (catalog == null || catalog.isBlank() || catalog.length() > 1024
-                || catalog.indexOf('\'') >= 0 || catalog.indexOf('\\') >= 0
-                || catalog.chars().anyMatch(Character::isISOControl)) return;
         StringJoiner names = new StringJoiner(",");
         boolean doris = db.engine.equals("doris");
         for (DbObject obj : out.objects) {
@@ -193,20 +204,28 @@ final class Metadata {
                 names.add("UNHEX('" + HexFormat.of().formatHex(obj.name().getBytes(StandardCharsets.UTF_8)) + "')");
         }
         if (names.length() == 0) return;
+        Set<String> views = materializedViews(" IN (" + names + ")");
+        if (!views.isEmpty()) out.objects.replaceAll(o -> views.contains(o.name())
+            ? new DbObject(o.catalog(),o.schema(),o.name(),"MATERIALIZED VIEW",o.comment()) : o);
+    }
+
+    private Set<String> materializedViews(String filter) throws SQLException {
+        if (catalog == null || catalog.isBlank() || catalog.length() > 1024
+                || catalog.indexOf('\'') >= 0 || catalog.indexOf('\\') >= 0
+                || catalog.chars().anyMatch(Character::isISOControl)) return Set.of();
+        boolean doris = db.engine.equals("doris");
         Set<String> views = new HashSet<>();
         try {
-            String query = doris ? "SELECT Name FROM mv_infos('database'='" + catalog + "') WHERE Name"
-                : "SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA='" + catalog + "' AND TABLE_NAME";
-            select(query + " IN (" + names + ")",
-                rs -> { views.add(rs.getString(1)); return views.size() < out.objects.size(); });
+            String query = doris ? "SELECT Name FROM mv_infos('database'='" + catalog + "')" + (filter.isEmpty() ? "" : " WHERE Name")
+                : "SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA='" + catalog + "'" + (filter.isEmpty() ? "" : " AND TABLE_NAME");
+            select(query + filter, rs -> { views.add(rs.getString(1)); return true; });
         } catch (SQLException unavailable) {
             // Older servers, external catalogs and restricted accounts may
             // lack these metadata sources. Retain the SHOW FULL TABLES result.
             op.check();
-            return;
+            return Set.of();
         }
-        if (!views.isEmpty()) out.objects.replaceAll(o -> views.contains(o.name())
-            ? new DbObject(o.catalog(),o.schema(),o.name(),"MATERIALIZED VIEW",o.comment()) : o);
+        return views;
     }
 
     void addColumn(Column col) throws SQLException {

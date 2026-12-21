@@ -16,18 +16,28 @@ import (
 	"github.com/coder/websocket"
 )
 
-// A hub belongs to a single authenticated WebSocket. Its SQL requests, results,
-// passwords and transaction handles have no durable representation.
+// Only the remote transport depends on an authenticated Agent connection.
 type databaseHub struct {
-	runtime  *Runtime
-	ctx      context.Context
-	owner    string
-	ws       *websocket.Conn
-	secure   bool
-	jobs     sync.WaitGroup
-	mu       sync.Mutex
-	pending  map[string]context.CancelFunc
-	sessions map[string]*databaseSession
+	*DatabaseExecutor
+	ws      *websocket.Conn
+	secure  bool
+	pending map[string]context.CancelFunc
+}
+
+// DatabaseExecutor runs JDBC workers on the current machine. A desktop
+// executor needs neither an Agent runtime nor a network listener.
+type DatabaseExecutor struct {
+	ctx                  context.Context
+	owner, root          string
+	drivers              *dbdrivers.Manager
+	dbSlots, dbDownloads chan struct{}
+	java                 func() (string, func(), error)
+	target               func(agentwire.DatabaseEndpoint) (string, error)
+	policy               DatabaseConfig
+	expired              func(string)
+	jobs                 sync.WaitGroup
+	mu                   sync.Mutex
+	sessions             map[string]*databaseSession
 }
 
 type databaseSession struct {
@@ -40,9 +50,15 @@ type databaseSession struct {
 }
 
 func (r *Runtime) newDatabaseHub(ctx context.Context, owner string, ws *websocket.Conn, secure bool) *databaseHub {
-	return &databaseHub{runtime: r, ctx: ctx, owner: owner, ws: ws, secure: secure,
-		pending: make(map[string]context.CancelFunc), sessions: make(map[string]*databaseSession)}
+	exec := &DatabaseExecutor{ctx: ctx, owner: owner, root: r.root, drivers: r.drivers, dbSlots: r.dbSlots, dbDownloads: r.dbDownloads,
+		java: r.databaseJava, policy: r.config.Database, sessions: make(map[string]*databaseSession),
+		target:  func(e agentwire.DatabaseEndpoint) (string, error) { return r.databaseTarget(owner, e) },
+		expired: func(id string) { _ = agentwire.Send(ctx, ws, p.DatabaseExpired, id, struct{}{}) },
+	}
+	return &databaseHub{DatabaseExecutor: exec, ws: ws, secure: secure, pending: make(map[string]context.CancelFunc)}
 }
+
+func (h *DatabaseExecutor) Wait() { h.jobs.Wait() }
 
 func (h *databaseHub) dispatch(msg p.Envelope) error {
 	id := msg.CorrelationID
@@ -58,7 +74,7 @@ func (h *databaseHub) dispatch(msg p.Envelope) error {
 		}
 		return nil
 	}
-	if !h.secure || h.runtime.drivers == nil {
+	if !h.secure || h.drivers == nil {
 		return h.reply(id, agentwire.DatabaseResult{}, errors.New("数据库中转未启用或连接未使用 TLS"))
 	}
 	if len(msg.Payload) > p.DatabasePayloadLimit {
@@ -70,7 +86,7 @@ func (h *databaseHub) dispatch(msg p.Envelope) error {
 	}
 	ctx, cancel := context.WithCancel(h.ctx)
 	h.mu.Lock()
-	if h.pending[id] != nil || len(h.pending) >= 2*cap(h.runtime.dbSlots)+6 {
+	if h.pending[id] != nil || len(h.pending) >= 2*cap(h.dbSlots)+6 {
 		h.mu.Unlock()
 		cancel()
 		return h.reply(id, agentwire.DatabaseResult{}, errors.New("数据库操作过多，请稍后重试"))
@@ -84,7 +100,11 @@ func (h *databaseHub) dispatch(msg p.Envelope) error {
 			delete(h.pending, id)
 			h.mu.Unlock()
 		}()
-		result, err := h.execute(ctx, id, req)
+		result, err := h.Execute(ctx, req, func(progress agentwire.DatabaseDownload) {
+			if agentwire.Send(h.ctx, h.ws, p.DatabaseProgress, id, progress) != nil {
+				cancel()
+			}
+		})
 		// A cancelled request must not cancel a write on the shared socket.
 		_ = h.reply(id, result, err)
 	})
@@ -107,15 +127,15 @@ func (h *databaseHub) reply(id string, result agentwire.DatabaseResult, err erro
 	return agentwire.Write(h.ctx, h.ws, msg)
 }
 
-func (h *databaseHub) execute(ctx context.Context, id string, req agentwire.DatabaseRequest) (agentwire.DatabaseResult, error) {
+func (h *DatabaseExecutor) Execute(ctx context.Context, req agentwire.DatabaseRequest, progress func(agentwire.DatabaseDownload)) (agentwire.DatabaseResult, error) {
 	var result agentwire.DatabaseResult
 	var err error
 	switch req.Operation {
 	case "drivers":
-		result.Drivers = h.runtime.drivers.List()
+		result.Drivers = h.drivers.List()
 		// Report the same runtime that would be reserved by open. Keep the
 		// catalog available for installation even before Java is installed.
-		if java, release, err := h.runtime.databaseJava(); err == nil {
+		if java, release, err := h.java(); err == nil {
 			major := databaseJavaMajor(java, "")
 			release()
 			for i := range result.Drivers {
@@ -123,7 +143,7 @@ func (h *databaseHub) execute(ctx context.Context, id string, req agentwire.Data
 			}
 		}
 	case "install":
-		err = h.install(ctx, id, req.DriverID)
+		err = h.install(ctx, req.DriverID, progress)
 	case "open", "test":
 		if !p.ValidID(req.SessionID) || req.Endpoint == nil {
 			return result, errors.New("无效的连接参数")
@@ -180,53 +200,50 @@ func (h *databaseHub) execute(ctx context.Context, id string, req agentwire.Data
 	return result, err
 }
 
-func (h *databaseHub) install(ctx context.Context, id, driverID string) error {
+func (h *DatabaseExecutor) install(ctx context.Context, driverID string, progress func(agentwire.DatabaseDownload)) error {
 	select {
-	case h.runtime.dbDownloads <- struct{}{}:
-		defer func() { <-h.runtime.dbDownloads }()
+	case h.dbDownloads <- struct{}{}:
+		defer func() { <-h.dbDownloads }()
 	default:
-		return errors.New("Agent 有其他驱动正在下载，请稍后重试")
+		return errors.New("有其他驱动正在下载，请稍后重试")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	var mu sync.Mutex
 	var previous time.Time
-	_, err := h.runtime.drivers.Install(ctx, driverID, func(done, total int64) {
+	_, err := h.drivers.Install(ctx, driverID, func(done, total int64) {
 		mu.Lock()
 		defer mu.Unlock()
 		if done != total && time.Since(previous) < 250*time.Millisecond {
 			return
 		}
 		previous = time.Now()
-		if agentwire.Send(h.ctx, h.ws, p.DatabaseProgress, id, agentwire.DatabaseDownload{
-			AgentID: h.owner, DriverID: driverID, Done: done, Total: total,
-		}) != nil {
-			cancel()
+		if progress != nil {
+			progress(agentwire.DatabaseDownload{AgentID: h.owner, DriverID: driverID, Done: done, Total: total})
 		}
 	})
 	return err
 }
 
-func (h *databaseHub) open(ctx context.Context, id string, e agentwire.DatabaseEndpoint, test bool) (p.DBResponse, error) {
+func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.DatabaseEndpoint, test bool) (p.DBResponse, error) {
 	var empty p.DBResponse
-	r := h.runtime
 	if len(e.User) > 512 || len(e.Password) > 8192 || strings.ContainsRune(e.User, 0) || len(e.Database) > 1024 {
 		return empty, errors.New("数据库、账号或密码格式无效")
 	}
 	select {
-	case r.dbSlots <- struct{}{}:
+	case h.dbSlots <- struct{}{}:
 	default:
-		return empty, fmt.Errorf("Agent 数据库连接达到 %d 个上限，请关闭空闲会话", cap(r.dbSlots))
+		return empty, fmt.Errorf("数据库连接达到 %d 个上限，请关闭空闲会话", cap(h.dbSlots))
 	}
 	retained := false
 	defer func() {
 		if !retained {
-			<-r.dbSlots
+			<-h.dbSlots
 		}
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-	driver, err := r.drivers.Resolve(ctx, e.DriverID)
+	driver, err := h.drivers.Resolve(ctx, e.DriverID)
 	if err != nil {
 		return empty, err
 	}
@@ -237,7 +254,7 @@ func (h *databaseHub) open(ctx context.Context, id string, e agentwire.DatabaseE
 	if err != nil {
 		return empty, err
 	}
-	database, err := r.databaseTarget(h.owner, e)
+	database, err := h.target(e)
 	if err != nil {
 		return empty, err
 	}
@@ -245,7 +262,7 @@ func (h *databaseHub) open(ctx context.Context, id string, e agentwire.DatabaseE
 	if err != nil {
 		return empty, err
 	}
-	java, releaseJava, err := r.databaseJava()
+	java, releaseJava, err := h.java()
 	if err != nil {
 		return empty, err
 	}
@@ -254,9 +271,9 @@ func (h *databaseHub) open(ctx context.Context, id string, e agentwire.DatabaseE
 			releaseJava()
 		}
 	}()
-	readOnly := r.config.Database.ReadOnly || e.ReadOnly
+	readOnly := h.policy.ReadOnly || e.ReadOnly
 	worker, res, err := dbworker.Open(ctx, dbworker.Config{
-		Java: java, CacheDir: filepath.Join(r.root, "database", "worker"), Jars: driver.Jars,
+		Java: java, CacheDir: filepath.Join(h.root, "database", "worker"), Jars: driver.Jars,
 		Engine: e.Engine, URL: url, Database: e.Database, Class: driver.Class, User: e.User, Password: e.Password, ReadOnly: readOnly,
 		TrustedCertificate: cert, Properties: databaseFileOptions(e.Engine, database, readOnly),
 	})
@@ -294,15 +311,15 @@ func (h *databaseHub) open(ctx context.Context, id string, e agentwire.DatabaseE
 	retained = true
 	h.jobs.Go(func() {
 		defer close(s.released)
-		defer func() { <-r.dbSlots }()
+		defer func() { <-h.dbSlots }()
 		defer releaseJava()
 		h.watch(id, s)
 	})
 	return res, nil
 }
 
-func (h *databaseHub) watch(id string, s *databaseSession) {
-	idle := time.Duration(h.runtime.config.Database.IdleMinutes) * time.Minute
+func (h *DatabaseExecutor) watch(id string, s *databaseSession) {
+	idle := time.Duration(h.policy.IdleMinutes) * time.Minute
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for {
@@ -324,8 +341,8 @@ func (h *databaseHub) watch(id string, s *databaseSession) {
 		}
 		h.mu.Unlock()
 		s.worker.Close()
-		if notify && h.ctx.Err() == nil {
-			_ = agentwire.Send(h.ctx, h.ws, p.DatabaseExpired, id, struct{}{})
+		if notify && h.ctx.Err() == nil && h.expired != nil {
+			h.expired(id)
 		}
 		return
 	}

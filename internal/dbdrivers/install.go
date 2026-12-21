@@ -135,7 +135,7 @@ func (m *Manager) download(ctx context.Context, dir *os.Root, file artifact, sou
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := m.client.Do(req)
 	if err != nil {
-		return transferError(err, "连接 Maven 仓库失败，请检查 Agent 网络和 HTTPS_PROXY 设置")
+		return transferError(err, "连接 Maven 仓库失败，请检查网络和 HTTPS_PROXY 设置")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -153,7 +153,7 @@ func (m *Manager) download(ctx context.Context, dir *os.Root, file artifact, sou
 	tmp := ".download-" + rand.Text() + ".part"
 	out, err := dir.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return errors.New("无法写入 Agent 驱动缓存")
+		return errors.New("无法写入驱动缓存")
 	}
 	defer func() {
 		_ = out.Close()
@@ -163,7 +163,7 @@ func (m *Manager) download(ctx context.Context, dir *os.Root, file artifact, sou
 		return err
 	}
 	if err := out.Sync(); err != nil {
-		return errors.New("保存 JAR 失败，请检查 Agent 磁盘空间")
+		return errors.New("保存 JAR 失败，请检查磁盘空间")
 	}
 	if err := out.Close(); err != nil {
 		return errors.New("关闭 JAR 文件失败")
@@ -232,7 +232,7 @@ func verifyStream(ctx context.Context, file artifact, src io.Reader, dst io.Writ
 				return &sourceError{message: "JAR 超过预期大小"}
 			}
 			if m, werr := dst.Write(buf[:n]); werr != nil || m != n {
-				return errors.New("保存 JAR 失败，请检查 Agent 磁盘空间")
+				return errors.New("保存 JAR 失败，请检查磁盘空间")
 			}
 			_, _ = digest.Write(buf[:n])
 			if progress != nil {

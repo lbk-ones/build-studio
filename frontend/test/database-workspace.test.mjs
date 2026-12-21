@@ -11,7 +11,8 @@ import { EditorState } from '@codemirror/state'
 import { dialect, objectKey, sqlEngine } from '../src/database/dialect.ts'
 import { engineNames } from '../src/database/connection.ts'
 import { appendPage, makeResult, trimResults } from '../src/database/paging.ts'
-import { splitSQL } from '../src/database/sqlScript.ts'
+import { splitSQL, sqlContext } from '../src/database/sqlScript.ts'
+import { objectFolders } from '../src/database/objectFolders.ts'
 
 // Load the real composable without starting Wails or opening any network port.
 const server = await createServer({
@@ -26,7 +27,7 @@ const server = await createServer({
       if (id === '@wailsio/runtime') return '\0mock:runtime'
     },
     load(id) {
-      if (id === '\0mock:api') return 'export const db = {}; export class DatabaseError extends Error {}'
+      if (id === '\0mock:api') return 'export const db = {}, localDatabaseID = "local"; export class DatabaseError extends Error {}'
       if (id === '\0mock:runtime') return 'export const Events = {}'
       if (id === '\0mock:studio') return 'export const api = {}, useStudio = () => ({}), copyText = () => {}, formatBytes = String;' +
         'export function errorText(error) { return error.message }'
@@ -34,8 +35,8 @@ const server = await createServer({
   }, vue({ template: { compilerOptions: { isCustomElement: tag => tag === 'el-button' } } })],
 })
 after(() => server.close())
-const { useWorkspace } = await server.ssrLoadModule('/src/database/workspace.ts')
-const { metadataSource, parserFor, irisCompletion } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
+const { useWorkspace, closeTargets } = await server.ssrLoadModule('/src/database/workspace.ts')
+const { metadataSource, parserFor, irisCompletion, expandStar } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
 const { templatesFor } = await server.ssrLoadModule('/src/database/sqlTemplates.ts')
 const { formatSQL, compatibleFormat } = await server.ssrLoadModule('/src/database/sqlFormat.ts')
 const { exportRequest, importPolicy, inspectMapping, replaySQL } = await server.ssrLoadModule('/src/database/transfer.ts')
@@ -56,17 +57,35 @@ function open(t, run, cancel) {
   return { session, ...scope.run(() => useWorkspace(session)) }
 }
 
+test('saved scripts open without executing and only unsaved edits require a close warning', t => {
+  const { session, newTab, tab } = open(t, () => assert.fail('script executed'))
+  const original = tab.value
+  const item = newTab('query', 'SELECT 1;\nSELECT 2;', undefined, 'report', 'shop')
+  assert.notEqual(original, item)
+  assert.equal(session.drafts, true)
+  item.script = { id: 'script1', sql: item.sql }
+  assert.equal(session.drafts, false)
+  item.sql = ''
+  assert.equal(session.drafts, true)
+  item.sql = item.script.sql
+  assert.equal(session.drafts, false)
+  original.sql = 'SELECT 3;'
+  assert.equal(session.drafts, true)
+})
+
 test('forward cursors allow previous/next without re-querying and release on close', async t => {
   const requests = []
   const ws = open(t, async (id, req) => {
     assert.equal(id, 'a')
     requests.push(req)
-    if (req.action === 'query') return response({ cursor: 'c', more: true })
+    if (req.action === 'browse') return response({ cursor: 'c', more: true })
     if (req.action === 'fetch') return response({ cursor: 'c', more: true, rows: [['2']] })
     return response()
   })
   await ws.openObject(table, 'data')
   assert.equal(requests[0].action, 'describe')
+  assert.equal(requests[1].action, 'browse')
+  assert.equal(requests[1].limit, 50)
   assert.equal(requests[1].sql, 'SELECT * FROM `shop`.`books`')
   assert.equal(ws.tab.value.description.columns[0].name, 'id')
   assert.equal(ws.page.value.number, 1)
@@ -164,7 +183,7 @@ test('PostgreSQL keyless tables and views show the Agent preview warning without
   }
 })
 
-test('PostgreSQL transaction and expiry invalidate browse cursors without changing manual SQL or other engines', async t => {
+test('transaction and expiry invalidate browse cursors while other engines also bound generated reads', async t => {
   let transaction = false
   const sent = []
   const ws = open(t, async (_, req) => {
@@ -176,7 +195,7 @@ test('PostgreSQL transaction and expiry invalidate browse cursors without changi
   ws.session.profile.engine = 'postgresql'
   const manual = 'SELECT * FROM "books"'
   await ws.execute(ws.tab.value, splitSQL(manual, 'postgresql'), 'statement')
-  assert.deepEqual(sent[0], { action: 'query', sql: manual, limit: 200, timeout: 60 })
+  assert.deepEqual(sent[0], { action: 'query', sql: manual, limit: 50, timeout: 60 })
   await ws.openObject(table, 'data')
   assert.equal(sent.at(-1).action, 'browse')
   await ws.transaction('begin')
@@ -203,7 +222,7 @@ test('PostgreSQL transaction and expiry invalidate browse cursors without changi
     const ordinary = open(t, async (_, req) => { sent.push(req); return response() })
     ordinary.session.profile.engine = engine
     await ordinary.openObject(table, 'data')
-    assert.equal(sent.at(-1).action, 'query', engine)
+    assert.equal(sent.at(-1).action, 'browse', engine)
   }
 })
 
@@ -484,6 +503,103 @@ function atMark(marked, engine = 'mysql') {
   const state = EditorState.create({ doc: marked.replace('|', ''), extensions: [parserFor(engine).extension] })
   return new CompletionContext(state, marked.indexOf('|'), true)
 }
+test('object folders vary by engine and keep non-tabular objects out of SELECT targets', () => {
+  const kinds = engine => objectFolders(engine).map(f => f.kind)
+  assert.deepEqual(kinds('sqlite'), ['TABLE', 'VIEW', 'INDEX', 'TRIGGER'])
+  assert.ok(kinds('mysql').includes('EVENT'))
+  assert.ok(kinds('oracle').includes('PACKAGE'))
+  assert.ok(kinds('postgresql').includes('FOREIGN TABLE'))
+  assert.deepEqual(kinds('gaussdb-b'), kinds('gaussdb'))
+  for (const engine of Object.keys(engineNames)) {
+    const groups = objectFolders(engine)
+    assert.deepEqual(groups.slice(0, 2).map(g => g.kind), ['TABLE', 'VIEW'])
+    assert.ok(groups.filter(g => g.relation).every(g => /TABLE|VIEW/.test(g.kind)))
+  }
+})
+
+test('rapid navigation keeps only the last pending object and preserves the running result', async t => {
+  const sent = []
+  let release
+  const ws = open(t, async (_, req) => {
+    sent.push(req.action + ' ' + req.table)
+    if (req.action === 'browse' && req.table === 'books') await new Promise(resolve => { release = resolve })
+    return response({ rows: [[req.table]] })
+  })
+  const pending = ws.openObject(table, 'data')
+  await new Promise(resolve => setImmediate(resolve))
+  const original = ws.tab.value
+  await ws.openObject({ ...table, name: 'ignored' }, 'data')
+  await ws.openObject({ ...table, name: 'authors' }, 'data')
+  assert.equal(ws.tab.value.title, 'authors')
+  assert.equal(ws.waiting.value, ws.tab.value)
+  assert.deepEqual(sent, ['describe books', 'browse books'])
+  release()
+  await pending
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(sent, ['describe books', 'browse books', 'describe authors', 'browse authors'])
+  assert.equal(ws.page.value.response.rows[0][0], 'authors')
+  assert.equal(original.results[0].pages[0].response.rows[0][0], 'books')
+  await ws.activateTab(ws.tabs.value.find(t => t.title === 'ignored'))
+  assert.equal(ws.page.value.response.rows[0][0], 'ignored')
+})
+
+test('tab close ranges use the context target and closing all leaves one empty query', t => {
+  const ws = open(t, async () => response())
+  const first = ws.tab.value, second = ws.newTab('query', 'select 1'), third = ws.newTab('object', '', table)
+  const targets = mode => closeTargets(ws.tabs.value, second, mode)
+  assert.deepEqual(targets('left'), [first])
+  assert.deepEqual(targets('right'), [third])
+  assert.deepEqual(targets('others'), [first, third])
+  assert.deepEqual(targets('current'), [second])
+  targets('all').forEach(ws.closeTab)
+  assert.equal(ws.tabs.value.length, 1)
+  assert.equal(ws.tab.value.kind, 'query')
+  assert.equal(ws.session.drafts, false)
+})
+
+test('WHERE autocompletion looks beyond the visible page, ranks fields and inserts names unchanged', async () => {
+  const tables = []
+  const completion = metadataSource('mysql', {
+    tables: () => tables, connection: () => ({ catalog: 'shop', schema: '' }),
+    lookup: async path => { assert.deepEqual(path, ['shop', 'books']); return [table] },
+    describe: async () => new Map([[objectKey(table), [{ name: 'title', type: 'VARCHAR' }]]]),
+  })
+  for (const sql of ['SELECT * FROM books WHERE ', 'SELECT * FROM books b WHERE ti', 'SELECT * FROM books WHERE id=1 AND t']) {
+    const state = atMark(sql + '|').state
+    const hints = await completion(new CompletionContext(state, sql.length, false))
+    assert.equal(hints.options[0].apply, 'title')
+    assert.equal(hints.options[0].boost, 99)
+  }
+  const list = [table]
+  const plain = await metadataSource('mysql', { tables: () => list })(atMark('SELECT * FROM bo|'))
+  assert.equal(plain.options.find(o => o.label === 'books').apply, 'books')
+})
+
+test('table links and wildcard expansion follow lexical SQL, aliases, statement boundaries and nested scopes', async () => {
+  const tables = [table, { ...table, name: 'authors' }]
+  const hints = { tables: () => tables, describe: async refs =>
+    new Map(refs.map(t => [objectKey(t), [{ name: 'id' }, { name: t.name === 'books' ? 'title' : 'name' }]])) }
+  const sql = "SELECT 'FROM fake;';SELECT b.* FROM `shop`.`books` AS b JOIN authors a ON a.id=b.id -- FROM fake"
+  const ctx = pos => sqlContext(sql, 'mysql', pos)
+  assert.deepEqual(ctx(sql.indexOf('books')).clicked, ['shop', 'books'])
+  assert.deepEqual(ctx(sql.indexOf('authors')).clicked, ['authors'])
+  assert.equal(ctx(sql.indexOf('fake')).clicked, undefined)
+  assert.equal(ctx(sql.lastIndexOf('fake')).clicked, undefined)
+  assert.equal(ctx(sql.indexOf('SELECT b')).statement.from, sql.indexOf('SELECT b'))
+  const expanded = async text => {
+    const at = text.indexOf('|')
+    const source = text.replace('|', '')
+    const { from, to, insert } = await expandStar('mysql', hints, source, at)
+    return source.slice(0, from) + insert + source.slice(to)
+  }
+  assert.equal(await expanded(sql.replace('*', '*|')), sql.replace('b.*', 'b.id, b.title'))
+  assert.equal(await expanded('select |* from books'), 'select id, title from books')
+  assert.equal(await expanded('select *| from books b join authors a'), 'select b.id, b.title, a.id, a.name from books b join authors a')
+  assert.equal(await expanded('select * from (select *| from authors) t'), 'select * from (select id, name from authors) t')
+  for (const text of ["select '*|' from books", "select '123' *| b from books", 'select count(*|) from books', 'select a *| b from books', 'select /* *| */ a from books'])
+    await assert.rejects(expanded(text))
+})
+
 test('SQL completion supplies joined columns, keeps ambiguous names scoped, and ignores comments and literals', async () => {
   const tables = [table, { ...table, name: 'authors' }]
   const described = []
@@ -505,7 +621,11 @@ test('SQL completion supplies joined columns, keeps ambiguous names scoped, and 
   assert.ok(!all.options.some(o => o.label === 'id'))
   const named = await hints(atMark('SELECT a.|' + from))
   assert.deepEqual(named.options.map(o => o.label), ['id', 'pen_name'])
-  assert.equal(named.options[1].apply, '`pen_name`')
+  assert.equal(named.options[1].apply, 'pen_name')
+  const joined = await hints(atMark('SELECT *' + from + ' WHERE |'))
+  assert.deepEqual(joined.options.map(o => o.apply), ['b.id', 'title', 'a.id', 'pen_name'])
+  const selfJoin = await hints(atMark('SELECT * FROM books l JOIN books r ON l.id=r.id WHERE |'))
+  assert.deepEqual(selfJoin.options.map(o => o.apply), ['l.id', 'l.title', 'r.id', 'r.title'])
 })
 
 test('reactive openGauss sessions route browsing, completion, row edits and export through the active database mode', async t => {
@@ -523,7 +643,7 @@ test('reactive openGauss sessions route browsing, completion, row edits and expo
     ws.session.connection = response({ schema: 'biz', compatibility: 'B' })
     await ws.openObject(books, 'data')
     assert.equal(ws.session.profile.engine, engine)
-    assert.equal(sent.at(-1).sql, 'SELECT * FROM `biz`.`books`')
+    assert.equal(sent.at(-1).sql, 'SELECT * FROM `biz`.`books`\nORDER BY `id`')
     const page = ws.page.value.response
     const render = () => renderToString(h(ResultPane, {
       session: ws.session, tab: ws.tab.value, busy: false, gridBusy: false, fullscreen: false, collapsed: false,
@@ -534,7 +654,7 @@ test('reactive openGauss sessions route browsing, completion, row edits and expo
     const tables = [books]
     const hints = metadataSource(ws.engine.value, { tables: () => tables, describe: ws.describe })
     const completions = await hints(atMark('SELECT x.| FROM `biz`.`books` x', b))
-    assert.deepEqual(completions.options.map(o => o.apply), ['`id`', '`name`'])
+    assert.deepEqual(completions.options.map(o => o.apply), ['id', 'name'])
     for (const text of ['SELECT "x.|"', "SELECT 'x.|'", 'SELECT 1 # x.|', 'SELECT 1--x.|'])
       assert.equal(await hints(atMark(text, b)), null, text)
     const edit = { mode: 'update', engine: b, table: books, columns, row: 0, result: page }
@@ -558,7 +678,7 @@ test('reactive openGauss sessions route browsing, completion, row edits and expo
     assert.doesNotMatch(stale, /aria-label="编辑行"|>导入</)
     ws.tab.value.filter = ws.tab.value.order = ''
     await ws.browse(ws.tab.value)
-    assert.equal(sent.at(-1).sql, 'SELECT * FROM "biz"."books"')
+    assert.equal(sent.at(-1).sql, 'SELECT * FROM "biz"."books"\nORDER BY "id"')
     assert.match(await render(), /aria-label="编辑行"/)
   }
 })
@@ -575,7 +695,7 @@ test('completion distinguishes case-sensitive DM and PostgreSQL family names and
     for (const [name, expected] of [[q + 'Orders' + q, 'Orders'], [q + 'orders' + q, 'orders'],
       [q + 'ORDERS' + q, 'ORDERS'], ['OrDeRs', engine === 'dm' ? 'ORDERS' : 'orders']]) {
       const context = atMark('SELECT x.| FROM ' + (schema === 'public' ? 'PUBLIC' : 'bstest2') + '.' + name + ' AS X', engine)
-      assert.equal((await source(context)).options[0].apply, q + expected + '_id' + q, engine + ' ' + name)
+      assert.equal((await source(context)).options[0].apply, expected + '_id', engine + ' ' + name)
     }
   }
 })
@@ -927,7 +1047,7 @@ test('qualified completion queries the typed namespace and replaces a partial qu
   })
   const empty = await hints(atMark('SELECT * FROM `logs.db`.|'))
   assert.deepEqual(calls[0], ['logs.db', ''])
-  assert.equal(empty.options[0].apply, '`events`')
+  assert.equal(empty.options[0].apply, 'events')
   const context = atMark('SELECT * FROM `logs.db`.`ev|` LIMIT 2')
   const partial = await hints(context)
   assert.deepEqual(calls[1], ['logs.db', 'ev'])
@@ -963,12 +1083,12 @@ test('query history records the database and transaction active before each stat
   assert.equal(ws.session.transaction, true)
 })
 
-test('completion resolves quoted table aliases and column insertion across supported dialect families', async () => {
-  for (const [engine, schema, name, quoted] of [
-    ['postgresql', 'biz', 'sales', '"客群"'], ['opengauss', 'biz', 'sales', '"客群"'], ['kingbase', 'biz', 'sales', '"客群"'],
-    ['oracle', 'OPS', 'SALES', '"客群"'], ['h2', 'PUBLIC', 'SALES', '"客群"'],
-    ['sqlserver', 'dbo', 'sales', '[客群]'], ['doris', '', 'sales', '`客群`'],
-    ['starrocks', '', 'sales', '`客群`'], ['sqlite', '', 'sales', '`客群`'],
+test('alias completion inserts column names unchanged across supported dialect families', async () => {
+  for (const [engine, schema, name] of [
+    ['postgresql', 'biz', 'sales'], ['opengauss', 'biz', 'sales'], ['kingbase', 'biz', 'sales'],
+    ['oracle', 'OPS', 'SALES'], ['h2', 'PUBLIC', 'SALES'],
+    ['sqlserver', 'dbo', 'sales'], ['doris', '', 'sales'],
+    ['starrocks', '', 'sales'], ['sqlite', '', 'sales'],
   ]) {
     const t = { ...table, name, schema }
     const tables = [t]
@@ -978,7 +1098,7 @@ test('completion resolves quoted table aliases and column insertion across suppo
     })
     const context = atMark('SELECT x.| FROM ' + name + ' x', engine)
     const columns = await completions(context)
-    assert.equal(columns?.options[0]?.apply, quoted, engine)
+    assert.equal(columns?.options[0]?.apply, '客群', engine)
   }
 })
 test('a slow statement stays on its original tab and rollback invalidates cursors across tabs', async t => {

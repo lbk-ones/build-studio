@@ -964,6 +964,20 @@ export interface RunRequest {
     "approval": string;
 }
 
+/**
+ * SQLScript contains the complete editor document. List requests only return
+ * metadata. The SQL is encrypted separately for each profile and script.
+ */
+export interface SQLScript {
+    "id": string;
+    "profileId": string;
+    "name": string;
+    "scope": string;
+    "updatedAt": number;
+    "revision": string;
+    "sql"?: string;
+}
+
 export interface SSHConnection {
     "id": string;
     "fingerprint": string;

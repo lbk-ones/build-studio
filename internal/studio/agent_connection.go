@@ -128,6 +128,8 @@ type agentConnections struct {
 	updating          string // 正在更新或重启的节点，暂停派发，仍接收心跳和连接测试。
 	links             map[string]*agentLink
 	sessions          map[string]*agentSession
+	localDB           *agentSession // 本机的数据库会话单独管理，不注册为远端节点。
+	localExecutor     *agentruntime.DatabaseExecutor
 	onDatabaseExpired func(string)
 }
 
@@ -155,6 +157,9 @@ func (g *agentConnections) close() {
 	g.cancel()
 	g.mu.Unlock()
 	g.wg.Wait()
+	if g.localExecutor != nil {
+		g.localExecutor.Wait()
+	}
 }
 
 func (s *Studio) Agents() ([]AgentNode, error) {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, LoaderCircle, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
+import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, ListTree, LoaderCircle, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { Session, Tab } from './workspace'
 import { sqlEngine } from './dialect'
 import { touch } from './paging'
@@ -13,6 +14,7 @@ const props = defineProps<{
   gridBusy: boolean
   fullscreen: boolean
   collapsed: boolean
+  waiting?: boolean
 }>()
 const emit = defineEmits<{
   close: [index: number]
@@ -25,11 +27,14 @@ const emit = defineEmits<{
   transaction: [active: boolean]
   collapse: []
   fullscreen: []
+  structure: [path?: string[]]
 }>()
 const strip = ref<HTMLElement>()
 const result = computed(() => props.tab.results[props.tab.selected])
 const page = computed(() => result.value?.pages[result.value.page])
 const data = computed(() => page.value?.response)
+const references = computed(() => [...new Map((result.value?.references ?? []).map(path => [JSON.stringify(path), path])).values()])
+const blocked = computed(() => props.gridBusy || props.session.expired || props.session.closing || changedDialect.value)
 // After reconnecting in another compatibility mode a quoted identifier may
 // have become a string. Keep the cached rows, but do not rerun the old SQL.
 const changedDialect = computed(() => {
@@ -67,6 +72,16 @@ watch(() => result.value?.id, () => {
         <span v-if="data?.columns.length">{{ data.columns.length }} 列</span>
         <Clock3 :size="12" />{{ result.duration.toLocaleString() }} ms
       </div>
+      <el-dropdown v-if="references.length > 1" trigger="click" :disabled="blocked">
+        <button class="db-btn" :disabled="blocked"><ListTree :size="14" />查看结构<ChevronDown :size="12" /></button>
+        <template #dropdown>
+          <el-dropdown-menu>
+            <el-dropdown-item v-for="path in references" :key="JSON.stringify(path)" @click="emit('structure', path)">{{ path.join('.') }}</el-dropdown-item>
+          </el-dropdown-menu>
+        </template>
+      </el-dropdown>
+      <button v-else-if="tab.table || references.length" class="db-btn" :disabled="blocked" title="查看结构"
+        @click="emit('structure', references[0])"><ListTree :size="14" />查看结构</button>
       <template v-if="tab.kind === 'query'">
         <button class="db-btn" :title="fullscreen ? '还原布局' : '最大化结果'" aria-label="切换最大化结果" @click="emit('fullscreen')">
           <Minimize2 v-if="fullscreen" :size="13" /><Maximize2 v-else :size="13" />
@@ -80,7 +95,10 @@ watch(() => result.value?.id, () => {
     <div v-if="changedDialect" class="result-warning" role="status">兼容模式已切换。当前为缓存数据，请核对查询条件并重新执行后再编辑或全量导出。</div>
     <div v-else-if="result?.warning" class="result-warning" role="status">{{ result.warning }}</div>
     <div v-else-if="data?.columns.length && data.message" class="result-warning" role="status">{{ data.message }}</div>
-    <div v-if="result?.error" class="result-error" role="alert">
+    <div v-if="waiting" class="result-info" role="status">
+      <LoaderCircle :size="20" class="db-spin" /><span>等待当前操作完成后读取「{{ tab.title }}」</span>
+    </div>
+    <div v-else-if="result?.error" class="result-error" role="alert">
       <div><CircleAlert :size="16" /><b>语句执行失败</b></div>
       <pre>{{ result.error }}</pre>
       <details><summary>查看提交的 SQL</summary><pre>{{ result.sql }}</pre></details>
@@ -118,7 +136,7 @@ watch(() => result.value?.id, () => {
 .result-label, .timing, .result-strip, .result-strip > div { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .result-label, .result-strip { flex: 1; min-width: 0; }
 .result-label { padding-left: 6px; color: var(--muted); font-weight: 600; }
-.result-strip { height: 100%; overflow-x: auto; scrollbar-width: thin; gap: 1px; }
+.result-strip { height: 100%; overflow-x: auto; scrollbar-width: none; gap: 1px; }
 .result-strip > div { padding: 0 8px; height: 100%; color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; }
 .result-strip > div[aria-selected=true] { background: white; color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .result-strip > div.failed { color: var(--ep-color-danger); }

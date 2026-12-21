@@ -2,8 +2,8 @@ import type { Completion, CompletionContext, CompletionSource } from '@codemirro
 import { syntaxTree } from '@codemirror/language'
 import { MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLDialect, SQLite, StandardSQL, schemaCompletionSource, type SQLNamespace } from '@codemirror/lang-sql'
 import type { Column, DBObject } from './api'
-import { dialect, objectKey, qualified, quote } from './dialect'
-import { atCursor, splitSQL } from './sqlScript'
+import { dialect, objectKey, quote } from './dialect'
+import { sqlContext } from './sqlScript'
 
 // Use native language tokens for both highlighting and keyword completion.
 // In Doris -- begins a comment even when no whitespace follows the dashes.
@@ -158,34 +158,70 @@ function qualifiedPrefix({ state, pos }: CompletionContext, fold: (name: string)
 export type Hints = {
   tables: () => DBObject[] | undefined
   describe?: (tables: DBObject[]) => Promise<Map<string, Column[]>>
-  lookup?: (path: string[]) => Promise<DBObject[]>
+  lookup?: (path: string[], exact?: boolean) => Promise<DBObject[]>
   connection?: () => { catalog: string, schema: string } | undefined
+}
+
+function naming(engine: string) {
+  const { namespace, language } = dialect(engine)
+  const pg = language === 'postgresql' || language === 'opengauss' || language === 'opengauss-b'
+  const fold = (value: string) => pg ? value.toLowerCase() : language === 'dm' ? value.toUpperCase() : value
+  // splitSQL folds bare identifiers, but quoted ones remain case-sensitive.
+  const comparable = (value: string) => pg || language === 'dm' ? value : value.toLowerCase()
+  function pathFor(table: Pick<DBObject, 'catalog' | 'schema' | 'name'>) {
+    const parents = namespace === 'catalog' ? [table.catalog || table.schema]
+      : namespace === 'both' ? [table.catalog, table.schema] : [table.schema]
+    return [...parents.filter(Boolean), table.name]
+  }
+  function target(ref: string[], defaults?: { catalog: string, schema: string }) {
+    const full = ref.length === 1 && defaults ? pathFor({ ...defaults, name: ref[0] }) : ref
+    const path = comparable(JSON.stringify(full))
+    const same = (table: DBObject) => comparable(JSON.stringify(pathFor(table).slice(-full.length))) === path
+    return { full, same }
+  }
+  return { language, fold, comparable, pathFor, target }
+}
+
+export async function resolveTable(engine: string, hints: Hints, ref: string[]) {
+  const { full, same } = naming(engine).target(ref, hints.connection?.())
+  const match = hints.tables()?.find(same) ?? (await hints.lookup?.(full, true))?.find(same)
+  if (!match) throw new Error('未找到表或视图「' + ref.join('.') + '」，请核对名称和默认范围')
+  return match
+}
+
+export async function expandStar(engine: string, hints: Hints, text: string, pos: number) {
+  const { language, comparable } = naming(engine)
+  const { star, statement } = sqlContext(text, language, pos)
+  if (!star || !statement) throw new Error('请将光标放在 SELECT * 或 别名.* 的星号旁')
+  const alias = (path: string[]) => statement.aliases?.find(a => a.path === path)?.name
+  const sources = star.owner ? star.sources.filter(path =>
+    comparable(alias(path) ?? path.at(-1)!) === comparable(star.owner!)) : star.sources
+  if (!sources.length || (star.owner && sources.length !== 1)) throw new Error('无法确定星号对应的表，请核对 FROM 和别名')
+  const tables = await Promise.all(sources.map(path => resolveTable(engine, hints, path)))
+  const columns = await hints.describe?.(tables)
+  const fields = tables.flatMap((table, i) => {
+    const list = columns?.get(objectKey(table))
+    if (!list?.length) throw new Error('未能读取「' + table.name + '」的字段，请在连接空闲时重试')
+    const prefix = star.qualifier || (tables.length > 1 ? (alias(sources[i]) ?? table.name) + '.' : '')
+    return list.map(c => prefix + c.name)
+  })
+  return { from: star.from - star.qualifier.length, to: star.from + 1, insert: fields.join(', ') }
 }
 
 export function metadataSource(engine: string, hints: Hints): CompletionSource {
   const parser = parserFor(engine)
-  const { namespace, language } = dialect(engine)
-  const pg = engine === 'postgresql' || engine === 'postgres' || language === 'opengauss' || language === 'opengauss-b'
-  const fold = (value: string) => pg ? value.toLowerCase() : language === 'dm' ? value.toUpperCase() : value
-  // Keep quoted names distinct when both "orders" and "ORDERS" exist.
-  // splitSQL already folds bare identifiers using the same dialect rules.
-  const comparable = (value: string) => pg || language === 'dm' ? value : value.toLowerCase()
+  const { language, fold, comparable, pathFor, target } = naming(engine)
   let cachedTables: DBObject[] | undefined
   let cachedColumns: Map<string, Column[]> | undefined
   let cachedKey = ''
   let source: CompletionSource | undefined
 
-  function pathFor(table: DBObject) {
-    const parents = namespace === 'catalog' ? [table.catalog || table.schema]
-      : namespace === 'both' ? [table.catalog, table.schema] : [table.schema]
-    return [...parents.filter(Boolean), table.name]
-  }
-  function option(table: DBObject, scoped = false): Completion {
+  function option(table: DBObject): Completion {
     return { label: table.name, type: 'class', detail: table.type,
-      apply: scoped ? quote(engine, table.name) : qualified(engine, table), info: table.comment || undefined, boost: 12 }
+      apply: table.name, info: table.comment || undefined, boost: 12 }
   }
   function property(col: Column): Completion {
-    return { label: col.name, apply: quote(engine, col.name), type: 'property',
+    return { label: col.name, apply: col.name, type: 'property',
       detail: col.type, info: col.comment || undefined, boost: 20 }
   }
   function namespaceFor(tables: DBObject[], columns: Map<string, Column[]>, referenced: DBObject[]) {
@@ -215,7 +251,7 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
       const parts = pathFor(table).map(escape)
       for (let i = 0; i < parts.length - 1; i++) {
         const path = parts.slice(i).join('.')
-        schema[path] = { self: option(table, true), children: fields }
+        schema[path] = { self: option(table), children: fields }
       }
     }
     const available = [...projected.values()].filter((c): c is Completion => c !== null)
@@ -225,44 +261,48 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
     const tables = hints.tables()
     if (!tables) return null
     const prefix = qualifiedPrefix(context, fold)
+    // Only preserve quoting when the user already started a quoted identifier.
+    const quoted = prefix && /^["\x60\[]/.test(context.state.sliceDoc(prefix.from, prefix.from + 1))
+    const codeOption = (c: Completion) => quoted ? { ...c, apply: quote(engine, c.label) } : c
     if (prefix?.table && hints.lookup) {
       const matches = await hints.lookup(prefix.path)
       if (context.aborted || tables !== hints.tables()) return null
       if (matches.length) return { from: prefix.from, to: prefix.to, filter: false,
-        options: matches.map(table => option(table, true)) }
+        options: matches.map(table => codeOption(option(table))) }
     }
     const doc = context.state.doc
     const pos = context.pos
     // Bound the parsing cost for multi-megabyte scripts.
     const start = Math.max(0, pos - 32_768)
     const visible = doc.sliceString(start, Math.min(doc.length, pos + 32_768))
-    const statement = atCursor(splitSQL(visible, language), pos - start)
+    const { statement, clause } = sqlContext(visible, language, pos - start)
+    const condition = clause === 'WHERE' || clause === 'ON' || clause === 'HAVING'
     const refs = statement?.references ?? []
     const alias = prefix && !prefix.table && prefix.path.length === 2
       ? statement?.aliases?.find(item => comparable(item.name) === comparable(prefix.path[0])) : undefined
     let aliasTarget: DBObject | undefined
     const referenced: DBObject[] = []
+    const sources: { table: DBObject, name: string }[] = []
     const extra = new Map<string, DBObject>()
     const seen = new Set(tables.map(objectKey))
-    const wantsColumns = !!context.matchBefore(/\.\w*$/)
+    const wantsColumns = condition || !!context.matchBefore(/\.\w*$/)
     const partial = context.matchBefore(/[\p{L}_][\p{L}\p{N}_]*$/u)?.text
     const defaults = hints.connection?.()
     let lookups = 0
     for (const ref of alias ? [alias.path] : refs) {
-      const full = ref.length === 1 && defaults
-        ? pathFor({ ...defaults, type: '', name: ref[0], comment: '' }) : ref
-      const path = comparable(JSON.stringify(full))
-      const same = (table: DBObject) => comparable(JSON.stringify(pathFor(table).slice(-full.length))) === path
+      const { full, same } = target(ref, defaults)
       let match = tables.find(same)
       if (!match && hints.lookup && lookups < 3 && (context.explicit || wantsColumns || (partial && partial === ref.at(-1) && partial.length >= 3))) {
         lookups++
-        const more = await hints.lookup(full)
+        const more = await hints.lookup(full, wantsColumns)
         if (context.aborted || tables !== hints.tables()) return null
         for (const table of more) if (!seen.has(objectKey(table))) extra.set(objectKey(table), table)
         match = more.find(same)
       }
-      if (alias && match) aliasTarget = match
-      if (match && !referenced.includes(match)) referenced.push(match)
+      if (!match) continue
+      if (alias) aliasTarget = match
+      sources.push({ table: match, name: statement?.aliases?.find(a => a.path === ref)?.name ?? match.name })
+      if (!referenced.includes(match)) referenced.push(match)
       if (referenced.length >= 4) break
     }
     const columns = await hints.describe?.(referenced) ?? new Map()
@@ -271,7 +311,20 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
       const part = prefix.path[1].toLowerCase()
       const fields = columns.get(objectKey(aliasTarget)) ?? []
       return { from: prefix.from, to: prefix.to, filter: false,
-        options: fields.filter(c => c.name.toLowerCase().includes(part)).map(property) }
+        options: fields.filter(c => c.name.toLowerCase().includes(part)).map(c => codeOption(property(c))) }
+    }
+    if (!prefix && condition && (partial || context.explicit || /\s$/.test(visible.slice(0, pos - start)))) {
+      const fields = sources.flatMap(({ table, name }) => (columns.get(objectKey(table)) ?? [])
+        .map(col => ({ col, name, key: comparable(col.name) })))
+      if (fields.length) {
+        const counts = new Map<string, number>()
+        for (const { key } of fields) counts.set(key, (counts.get(key) ?? 0) + 1)
+        const options = fields.map(({ col, name, key }) => {
+          const label = counts.get(key)! > 1 ? name + '.' + col.name : col.name
+          return { ...property(col), label, apply: label, detail: col.type + ' · ' + name, boost: 99 }
+        })
+        return { from: pos - (partial?.length ?? 0), options, validFor: /^[\p{L}\p{N}_$]*$/u }
+      }
     }
     return namespaceFor(extra.size ? tables.concat([...extra.values()]) : tables, columns, referenced)(context)
   })

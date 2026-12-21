@@ -57,6 +57,17 @@ func TestDatabasePostgreSQLNative(t *testing.T) {
 		t.Fatalf("table lookup: %+v", objects.Objects)
 	}
 	obj := objects.Objects[0]
+	for _, kind := range []string{"TABLE", "VIEW", "INDEX", "SEQUENCE", "FUNCTION", "PROCEDURE", "TRIGGER"} {
+		action := "objects"
+		if kind == "TABLE" || kind == "VIEW" {
+			action = "tables"
+		}
+		folder := d.call(d.reader.SessionID, p.DBRequest{Action: action, Schema: schema, ObjectType: kind})
+		if kind == "TABLE" && len(folder.Objects) != 1 || kind == "VIEW" && len(folder.Objects) != 0 ||
+			kind == "INDEX" && len(folder.Objects) == 0 {
+			t.Fatalf("unexpected %s folder: %+v", kind, folder.Objects)
+		}
+	}
 	q := p.DBRequest{Action: "describe", Table: obj.Name, Catalog: obj.Catalog, Schema: obj.Schema, ObjectType: obj.Type}
 	meta := d.call(d.reader.SessionID, q)
 	if len(meta.Columns) != 8 || !meta.Columns[0].Generated || !meta.Columns[7].Generated || meta.Columns[7].Comment != "区域;自动生成" {
@@ -199,8 +210,7 @@ func verifyPostgresBrowse(t *testing.T, d *nativeDatabase, q p.DBRequest, name s
 	d.call(rw, p.DBRequest{Action: "release", Cursor: later.Cursor})
 	idle()
 
-	// A view and an ordinary heap have no guaranteed seek key. Preview exactly
-	// one page and explicitly tell the user that there may be more rows.
+	// Keyless objects continue by offset, with a warning about unstable order.
 	for _, kind := range []string{"TABLE", "VIEW"} {
 		quoted, preview := postgresBrowseRequest(d, q.Schema, "preview_"+kind, kind, 2)
 		if kind == "VIEW" {
@@ -210,11 +220,18 @@ func verifyPostgresBrowse(t *testing.T, d *nativeDatabase, q p.DBRequest, name s
 			d.create("CREATE TABLE "+quoted+" AS SELECT n FROM "+name+" WHERE n<=3", "DROP TABLE "+quoted)
 		}
 		page := d.call(rw, preview)
-		if len(page.Rows) != 2 || page.InTransaction || page.More || page.Cursor != "" || strings.TrimSpace(page.Message) == "" {
+		if len(page.Rows) != 2 || page.InTransaction || !page.More || page.Cursor == "" || strings.TrimSpace(page.Message) == "" {
 			t.Fatalf("missing bounded preview for %s: %d rows, more=%t, message=%q", kind, len(page.Rows), page.More, page.Message)
 		}
 		if kind == "VIEW" && cellAt(page, 0, 1) != "on" {
 			t.Fatal("writable session browsed a view outside a read-only transaction")
+		}
+		next := fetch(rw, page.Cursor, 2)
+		if len(next.Rows) == 0 || next.InTransaction || (kind == "TABLE" && (len(next.Rows) != 1 || next.More)) {
+			t.Fatalf("unexpected continuation for %s", kind)
+		}
+		if next.More {
+			d.call(rw, p.DBRequest{Action: "release", Cursor: next.Cursor})
 		}
 	}
 
@@ -312,9 +329,11 @@ func verifyPostgresCompositeBrowse(t *testing.T, d *nativeDatabase, schema strin
 	child := schema + ".inherited"
 	d.create("CREATE TABLE "+child+" () INHERITS ("+name+")", "DROP TABLE "+child)
 	d.exec("INSERT INTO " + child + " VALUES(1," + a + ")")
-	if r := d.call(d.reader.SessionID, q); r.More || r.Cursor != "" || len(r.Rows) != 2 || r.Message == "" {
+	r := d.call(d.reader.SessionID, q)
+	if !r.More || r.Cursor == "" || len(r.Rows) != 2 || !strings.Contains(r.Message, "唯一排序") {
 		t.Fatal("parent key was treated as unique across inherited tables")
 	}
+	d.call(d.reader.SessionID, p.DBRequest{Action: "release", Cursor: r.Cursor})
 	t.Log("composite PK order, quoted names, bigint precision, earlier insert, deleted anchor, key change and inheritance passed")
 }
 

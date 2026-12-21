@@ -153,7 +153,7 @@ function tabKey(e: KeyboardEvent, index: number) {
       <label class="db-search">
         <Search :size="14" />
         <input ref="search" v-model="query" type="text" role="combobox" aria-expanded="true" aria-autocomplete="list"
-          aria-label="查找已打开的连接" placeholder="查找连接、引擎或 Agent" autocomplete="off" :aria-controls="listId"
+          aria-label="查找已打开的连接" placeholder="查找连接、引擎或主机" autocomplete="off" :aria-controls="listId"
           :aria-activedescendant="matches.length ? listId + '-' + cursor : undefined" @keydown="navigate" />
         <span>{{ matches.length }} / {{ sessions.length }}</span>
       </label>

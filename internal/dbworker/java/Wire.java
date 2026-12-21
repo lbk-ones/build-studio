@@ -201,7 +201,7 @@ final class Reply {
         if (msg == null || msg.isBlank()) msg = err.getClass().getSimpleName();
         if (secret != null && !secret.isEmpty()) msg = msg.replace(secret, "******");
         if (flight && connectionFailure(err))
-            msg = "Doris Flight SQL 无法连接节点。请确认 Agent 能访问 FE 和 BE 公告的地址及 arrow_flight_sql_port。"
+            msg = "Doris Flight SQL 无法连接节点。请确认连接所在主机能访问 FE 和 BE 公告的地址及 arrow_flight_sql_port。"
                 + "跨主机部署时请检查是否误用了 127.0.0.1 或 localhost。" + msg;
         out.error = msg.length() > 4096 ? msg.substring(0, 4096) + "…" : msg;
         return out;

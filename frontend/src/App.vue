@@ -53,6 +53,7 @@ const groups = [
     { path: '/components', name: '组件库', icon: Box },
     { path: '/tools', name: '工具链', icon: Cpu },
     { path: '/credentials', name: '凭证管理', icon: KeyRound },
+    { path: '/database', name: '本地数据库', icon: Database },
   ] },
   { id: 'remote', name: '远程运维', items: [
     { path: '/agents', name: '远程 Agent', icon: Server },
@@ -196,7 +197,7 @@ async function quit(action: string) {
           <div v-if="store.error" class="inline-error app-error" role="alert"><CircleAlert :size="17" />{{ store.error }}<el-button type="primary" text @click="store.refresh()">重试</el-button></div>
           <RouterView v-slot="{ Component }">
             <KeepAlive include="AgentShell,SshShell,AgentDatabase">
-              <component :is="Component" />
+              <component :is="Component" :key="route.path === '/database' ? 'local-database' : undefined" />
             </KeepAlive>
           </RouterView>
         </main>

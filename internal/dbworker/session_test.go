@@ -70,6 +70,7 @@ func TestJDBC(t *testing.T) {
 			}
 			t.Log(info.Product, info.Version)
 			t.Run("metadata", func(t *testing.T) { testMetadata(t, s, info) })
+			t.Run("browse", func(t *testing.T) { testBrowse(t, s, info, item.engine) })
 			t.Run("foreign-keys", func(t *testing.T) { testForeignKeys(t, s, info, item.engine) })
 			t.Run("typed-edit", func(t *testing.T) { testTypedEdit(t, s, info, item.engine, "bst_typed") })
 			if item.engine == "h2" {
@@ -222,6 +223,53 @@ func testMetadata(t *testing.T, s *Session, info p.DBResponse) {
 }
 
 func val(s string) *string { return &s }
+
+func testBrowse(t *testing.T, s *Session, info p.DBResponse, engine string) {
+	exec := func(sql string) { run(t, s, p.DBRequest{Action: "query", SQL: sql}) }
+	exec(`CREATE TABLE "paged" (n INTEGER PRIMARY KEY)`)
+	exec(`INSERT INTO "paged" VALUES (1),(2),(3),(4),(5)`)
+	exec(`CREATE VIEW "paged_view" AS SELECT n FROM "paged"`)
+	req := p.DBRequest{Action: "tables", ObjectType: "VIEW", Search: "paged", Limit: 1}
+	if page := run(t, s, req); len(page.Objects) != 1 || page.Objects[0].Name != "paged_view" || page.More {
+		t.Fatalf("view folder: %+v", page)
+	}
+	req.Action, req.ObjectType, req.Search = "objects", "INDEX", "demo_idx"
+	if result := run(t, s, req); len(result.Objects) != 1 || result.Objects[0].Type != "INDEX" {
+		t.Fatalf("index folder: %+v", result)
+	}
+	if engine == "sqlite" {
+		exec(`CREATE TRIGGER paged_audit AFTER INSERT ON "paged" BEGIN SELECT 1; END`)
+		req.ObjectType, req.Search = "TRIGGER", "paged_audit"
+	} else {
+		exec("CREATE SEQUENCE audit")
+		req.ObjectType, req.Search = "SEQUENCE", "audit"
+	}
+	if result := run(t, s, req); len(result.Objects) != 1 || result.Objects[0].Type != req.ObjectType {
+		t.Fatalf("object folder: %+v", result)
+	}
+	for _, table := range []string{"paged", "paged_view"} {
+		quoted := `"` + info.Schema + `"."` + table + `"`
+		if engine == "sqlite" {
+			quoted = "`main`.`" + table + "`"
+		}
+		req = p.DBRequest{Action: "browse", Catalog: info.Catalog, Schema: info.Schema, Table: table,
+			SQL: "SELECT * FROM " + quoted + "\nWHERE n > 0\nORDER BY n -- comment", Limit: 2}
+		page := run(t, s, req)
+		for i := 0; i < 3; i++ {
+			if i > 0 {
+				page = run(t, s, p.DBRequest{Action: "fetch", Cursor: page.Cursor, Limit: 2})
+			}
+			if len(page.Rows) != min(2, 5-i*2) || *page.Rows[0][0] != strconv.Itoa(i*2+1) || page.More != (i < 2) {
+				t.Fatalf("page %d: %+v", i, page)
+			}
+		}
+		req.SQL += "\n; DELETE FROM " + quoted
+		if _, err := s.Call(t.Context(), req); err == nil {
+			t.Fatal("accepted multiple statements")
+		}
+	}
+}
+
 func testTransactions(t *testing.T, s *Session) {
 	batch := p.DBRequest{Action: "batch", SQL: "INSERT INTO \"demo_%x\" VALUES (?, ?, ?)",
 		ParamTypes: []string{"BIGINT", "VARCHAR", "BLOB"},

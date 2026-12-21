@@ -6,13 +6,20 @@
 .workbench { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
 .tabs-head, .action-bar, .filter-bar, .db-status { display: flex; align-items: center; gap: 4px; padding-inline: 8px; flex-shrink: 0; }
 .tabs-head { height: 37px; background: #f7f8fc; border-bottom: 1px solid var(--line); }
-.tab-strip { display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; height: 100%; scrollbar-width: thin; align-items: stretch; }
+.tab-strip { display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; height: 100%; scrollbar-width: none; align-items: stretch; }
 .work-tab { display: flex; gap: 6px; white-space: nowrap; align-items: center; padding: 0 6px 0 9px; cursor: pointer; background: #f7f8fc; flex: 0 0 auto;
   border-inline: 1px solid transparent; border-top: 2px solid transparent; color: var(--muted); outline-offset: -2px; }
 .work-tab:hover { color: var(--text); background: #eef0f9; }
 .work-tab span { max-width: min(18cqw, 180px); }
 .work-tab[aria-selected=true] { color: var(--accent-dark); background: white; border-inline-color: var(--line); border-top-color: var(--accent); font-weight: 600; }
 .work-tab .db-btn { min-width: 18px; height: 18px; padding: 0; }
+.work-menu { display: grid; position: fixed; z-index: 2050; padding: 5px; background: white; border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 6px 24px #20233a24; }
+.work-menu button { display: flex; align-items: center; position: relative; padding: 0 22px 0 30px; height: 30px; color: #454b68; border: 0; border-radius: 5px; background: transparent; font-size: 12px; }
+.work-menu button svg { position: absolute; left: 9px; }
+.work-menu button:is(:hover,:focus-visible):enabled { background: #f1efff; color: var(--accent-dark); outline: none; }
+.work-menu button:disabled { opacity: .45; cursor: default; }
+.script-option { max-width: 260px; min-width: 120px; }
+.script-option.chosen { color: var(--accent-dark); font-weight: 600; }
 .tabs-head > .db-divider { margin-left: auto; }
 .db-divider { height: 15px; width: 1px; background: #dce0eb; margin-inline: 4px; flex-shrink: 0; }
 .commit { color: #0b7651; }
@@ -23,9 +30,6 @@
 .action-bar .stop:not(:disabled) { color: #b22542; background: #fff0f3; }
 .template-label { min-width: 154px; font-size: 12px; }
 .template-key { margin-left: auto; padding-left: 16px; color: var(--muted); font-size: 11px; }
-.filter-bar label { flex: 1; color: var(--muted); font-size: 11px; font-weight: 600; min-width: 128px; }
-.filter-bar label:first-child { flex-grow: 2; }
-.filter-bar input { font: 12px "Cascadia Mono", Consolas, monospace; }
 .query-area { flex: 1; min-width: 0; min-height: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1fr); }
 .spacer { flex: 1; }
 .db-status { height: 29px; background: #f8f9fe; border-top: 1px solid var(--line); color: var(--muted); gap: 10px; font-size: 11px; white-space: nowrap; }

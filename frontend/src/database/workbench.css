@@ -30,7 +30,8 @@
 }
 .database-studio .db-home.selected, .database-studio .db-home:hover { background: #eeecfd; color: var(--accent-dark); }
 .database-studio .db-home span { font-size: 11px; min-width: 18px; padding: 1px 5px; border-radius: 20px; background: #e7e9f4; }
-.database-studio .session-strip { flex: 1; min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; }
+.database-studio .session-strip { flex: 1; min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.database-studio :is(.session-strip, .tab-strip, .result-strip)::-webkit-scrollbar { display: none; }
 .database-studio .session-chip { height: 30px; border: 1px solid var(--line); color: #525b76; cursor: pointer; border-radius: 6px; padding: 0 4px 0 9px; }
 .database-studio .session-chip > span { max-width: 170px; }
 .database-studio .session-chip .db-btn { min-width: 18px; height: 18px; padding: 0; }

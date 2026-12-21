@@ -14,6 +14,15 @@ final class SqlTextChecks {
     // These examples test preservation and boundaries without a database.
     // Live JDBC behavior is exercised separately in the Studio tests.
     private static Set<String> checkCatalog(String[] catalog) throws Exception {
+        String browse = "SELECT * FROM t";
+        for (String engine : catalog) {
+            String page = TableBrowse.pageSQL(engine,browse,false,37,51);
+            if (!page.contains("37") || !page.contains("51"))
+                throw new AssertionError(engine + " did not bound both ends of a table read: " + page);
+        }
+        if (!TableBrowse.pageSQL("sqlserver",browse,false,0,51).contains("ORDER BY (SELECT NULL)") ||
+                TableBrowse.pageSQL("sqlserver",browse+" ORDER BY x",true,0,51).contains("SELECT NULL"))
+            throw new AssertionError("SQL Server needs exactly one order clause before OFFSET");
         parse("dm","EXPLAIN SELECT 1 AS x FROM DUAL",true);
         parse("dm","EXPLAIN WITH t AS (SELECT 1 AS x FROM DUAL) SELECT * FROM t",true);
         parse("dm","EXPLAIN FOR SELECT 1 FROM DUAL",false);

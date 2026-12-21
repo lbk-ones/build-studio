@@ -76,7 +76,10 @@ final class Postgres {
           FROM pg_catalog.pg_class c
           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
          WHERE n.nspname=? AND c.relkind IN ('r','p','v','m','f')
+           AND (CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+                WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END = ? OR ? = '')
            AND pg_catalog.strpos(pg_catalog.lower(c.relname), ?) > 0
+           AND (? = '' OR c.relname = ?)
          ORDER BY c.relname LIMIT ?::int OFFSET ?::int
         """;
 
@@ -85,7 +88,7 @@ final class Postgres {
         Metadata.Each each = rs -> m.addPageItem(m.catalog,rs.getString(1),rs.getString(2),
             rs.getString(3),rs.getString(4));
         if (schemas) m.select(SCHEMAS,each,m.req.search,limit,offset);
-        else m.select(TABLES,each,m.schema,m.req.search,limit,offset);
+        else m.select(TABLES,each,m.schema,m.req.objectType,m.req.objectType,m.req.search,m.req.table,m.req.table,limit,offset);
     }
 
     static void enrich(Metadata m) throws SQLException {

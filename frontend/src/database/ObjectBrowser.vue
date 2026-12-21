@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
-  Check, ChevronLeft, ChevronRight, Copy, FileCode2, ListTree, LoaderCircle,
+  Check, ChevronLeft, ChevronRight, Copy, FileCode2, Folder, FolderOpen, ListTree, LoaderCircle, Code2,
   MousePointer2, RefreshCw, Search, SquareSigma, Table2, TableProperties, View, X,
 } from 'lucide-vue-next'
 import { copyText, errorText } from '../studio'
 import type { DBObject, Request, Response } from './api'
 import { dialect, objectKey, qualified, sqlEngine, tableSQL, viewKind } from './dialect'
 import type { Detail, Session } from './workspace'
+import { objectFolders } from './objectFolders'
 import ScopePicker from './ScopePicker.vue'
 import TableDesigner from './TableDesigner.vue'
 
@@ -16,6 +17,7 @@ const props = defineProps<{
   revision: number
   request: (req: Request) => Promise<Response>
   disabled: boolean
+  busy: boolean
 }>()
 const emit = defineEmits<{
   update: [tables: DBObject[]]
@@ -31,20 +33,20 @@ const hasCatalog = namespace !== 'schema'
 const hasSchema = namespace !== 'catalog'
 const catalog = ref(props.session.connection.catalog || (engine === 'sqlite' ? 'main' : ''))
 const schema = ref(props.session.connection.schema || '')
-const entries = shallowRef<DBObject[]>([])
+const folders = reactive(objectFolders(engine).map(folder => ({
+  ...folder, open: folder.kind === 'TABLE', loading: false, loaded: false, problem: '',
+  entries: [] as DBObject[], offset: 0, previous: [] as number[], more: false,
+})))
+type FolderState = typeof folders[number]
 const selected = shallowRef<DBObject>()
+const isRelation = computed(() => folders.some(f => f.relation && selected.value && f.entries.includes(selected.value)))
 const search = ref('')
-const loading = ref(false)
+const loading = computed(() => folders.some(f => f.loading))
 const designing = ref(false)
-const problem = ref('')
-const offset = ref(0)
-const more = ref(false)
-const pageSize = 200
-const previousOffsets: number[] = []
+const pageSize = 100
 const hints = new Map<string, DBObject>()
 const copied = ref(false)
 let serial = 0
-let deferred = false
 const completions = new Map<string, Promise<DBObject[]>>()
 let searchTimer: ReturnType<typeof setTimeout>
 let copyTimer: ReturnType<typeof setTimeout>
@@ -74,12 +76,12 @@ function publishHints(objects: DBObject[]) {
 
 // Object pages are intentionally small. Complete names outside the current
 // page via a bounded server-side search rather than fetching the whole catalog.
-async function lookup(path: string[]) {
-  if (props.disabled || !path.length) return []
+async function lookup(path: string[], exact = false) {
+  if (props.busy || !path.length) return []
   const search = path.at(-1)!
   const owner = path.at(-2)
   const request = {
-    action: 'tables', search, limit: 80,
+    action: 'tables', search, table: exact ? search : undefined, limit: 80,
     catalog: (hasCatalog && (hasSchema ? path.at(-3) : owner)) || catalog.value,
     schema: (hasSchema && owner) || schema.value,
   }
@@ -95,44 +97,62 @@ async function lookup(path: string[]) {
 }
 defineExpose({ lookup })
 
-async function load(start = 0) {
-  clearTimeout(searchTimer)
-  if (props.disabled) { deferred = true; return }
-  deferred = false
-  const token = ++serial
-  loading.value = true
-  problem.value = ''
+async function load(folder: FolderState, start = 0) {
+  if (props.busy || folder.loading) return
+  const token = serial
+  folder.loading = true
+  folder.problem = ''
   try {
-    const response = await props.request({ action: 'tables', catalog: catalog.value, schema: schema.value,
-      search: search.value.trim(), limit: pageSize, offset: start })
+    const response = await props.request({
+      action: folder.relation ? 'tables' : 'objects', objectType: folder.kind,
+      catalog: catalog.value, schema: schema.value, search: search.value.trim(), limit: pageSize, offset: start,
+    })
     if (token !== serial) return
-    if (!start) previousOffsets.length = 0
-    else if (start > offset.value) previousOffsets.push(offset.value)
-    else if (start === previousOffsets.at(-1)) previousOffsets.pop()
-    offset.value = start
-    more.value = response.more
-    entries.value = response.objects
-    publishHints(entries.value)
-    selected.value = selected.value
-      ? entries.value.find(item => objectKey(item) === objectKey(selected.value!)) : undefined
+    if (selected.value && folder.entries.includes(selected.value)) selected.value = undefined
+    if (!start) folder.previous = []
+    else if (start > folder.offset) folder.previous.push(folder.offset)
+    else folder.previous.pop()
+    folder.offset = start
+    folder.more = response.more
+    folder.entries = response.objects
+    folder.loaded = true
+    if (folder.relation) publishHints(folder.entries)
   } catch (error) {
-    if (token !== serial) return
-    entries.value = []
-    selected.value = undefined
-    more.value = false
-    problem.value = errorText(error)
+    if (token === serial) folder.problem = errorText(error)
   } finally {
-    if (token === serial) loading.value = false
+    if (token === serial) folder.loading = false
+  }
+}
+async function loadOpen() {
+  const token = serial
+  for (const folder of folders) {
+    if (token !== serial || props.busy) return
+    if (folder.open && !folder.loaded && !folder.loading && !folder.problem) await load(folder)
+  }
+}
+function toggle(folder: FolderState) {
+  folder.open = !folder.open
+  if (folder.open && !folder.loaded) void load(folder)
+}
+function resetFolders() {
+  serial++
+  selected.value = undefined
+  for (const folder of folders) {
+    folder.entries = []
+    folder.previous = []
+    folder.offset = 0
+    folder.more = folder.loading = folder.loaded = false
+    folder.problem = ''
   }
 }
 function refreshScope(catalogChanged = false) {
+  clearTimeout(searchTimer)
   if (catalogChanged) schema.value = ''
-  entries.value = []
-  selected.value = undefined
+  resetFolders()
   hints.clear()
   completions.clear()
   emit('update', [])
-  void load()
+  void loadOpen()
 }
 function activate(table: DBObject, target: keyof typeof titles) {
   if (props.disabled) return
@@ -147,21 +167,19 @@ async function copyName() {
     copyTimer = setTimeout(() => { copied.value = false }, 1400)
   } catch (error) { emit('error', errorText(error)) }
 }
-function selectRelative(event: KeyboardEvent, index: number) {
+function selectRelative(event: KeyboardEvent, folder: FolderState, index: number) {
   const next = index + (event.key === 'ArrowDown' ? 1 : -1)
-  if (!entries.value[next]) return
-  selected.value = entries.value[next]
+  if (!folder.entries[next]) return
+  selected.value = folder.entries[next]
   const el = event.currentTarget as HTMLElement
   ;(el.parentElement?.children[next] as HTMLElement)?.focus()
 }
 
 watch(search, () => {
   clearTimeout(searchTimer)
-  serial++
-  loading.value = true
-  entries.value = []
-  selected.value = undefined
-  searchTimer = setTimeout(() => { void load() }, 260)
+  resetFolders()
+  if (search.value.trim()) for (const folder of folders) if (folder.relation) folder.open = true
+  searchTimer = setTimeout(loadOpen, 260)
 }, { flush: 'sync' })
 watch(() => props.session.connection, () => {
   catalog.value = props.session.connection.catalog || (engine === 'sqlite' ? 'main' : '')
@@ -169,7 +187,7 @@ watch(() => props.session.connection, () => {
   search.value = ''
 })
 watch(() => props.revision, () => refreshScope(), { immediate: true })
-watch(() => props.disabled, disabled => { if (!disabled && deferred) void load() })
+watch(() => props.busy, busy => { if (!busy) void loadOpen() })
 onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTimer) })
 </script>
 
@@ -181,57 +199,77 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
         <button v-if="!session.connection.readOnly && !session.profile.readOnly" title="新建表，生成 SQL 预览" aria-label="新建表" class="db-btn" :disabled="disabled" @click="designing = true">
           <TableProperties :size="14" />
         </button>
-        <button title="刷新对象和结构缓存" aria-label="刷新对象" class="db-btn" :disabled="disabled || loading" @click="emit('refresh')">
+        <button title="刷新对象和结构缓存" aria-label="刷新对象" class="db-btn" :disabled="busy || loading" @click="emit('refresh')">
           <LoaderCircle v-if="loading" class="db-spin" :size="14" /><RefreshCw v-else :size="14" />
         </button>
       </div>
       <div class="namespace" :title="'仅切换对象范围。SQL 默认使用 ' + defaultName">
         <ScopePicker v-if="hasCatalog" v-model="catalog" action="catalogs" :request="request"
-          :revision="revision" :disabled="disabled || loading" @change="refreshScope(true)" />
+          :revision="revision" :disabled="busy || loading" @change="refreshScope(true)" />
         <ScopePicker v-if="hasSchema" v-model="schema" action="schemas" :catalog="catalog" :request="request"
-          :revision="revision" :disabled="disabled || loading" @change="refreshScope()" />
+          :revision="revision" :disabled="busy || loading" @change="refreshScope()" />
         <small v-if="differentScope" class="scope-note">未限定的 SQL 表名仍使用 {{ defaultName }}</small>
       </div>
       <label class="db-search"><Search :size="13" />
-        <input v-model="search" aria-label="搜索表或视图" placeholder="搜索表或视图" :disabled="disabled" @keydown.enter="load()" />
+        <input v-model="search" aria-label="搜索对象" placeholder="搜索对象，展开分类查看" :disabled="disabled" @keydown.enter="loadOpen" />
         <button v-if="search" class="db-btn" aria-label="清空搜索" @click="search = ''"><X :size="12" /></button>
       </label>
     </div>
-    <div v-if="problem" class="browser-error" role="alert">{{ problem }} <button class="db-btn" @click="load()">重试</button></div>
-    <div class="object-list" role="listbox" :aria-label="title" :aria-busy="loading" :key="offset + ':' + title">
-      <div v-for="(item, i) in entries" :key="objectKey(item)" class="object-row" role="option"
-        :title="[qualified(engine, item), item.type, item.comment].filter(Boolean).join('\n')"
-        :tabindex="selected === item || (!selected && i === 0) ? 0 : -1" :aria-selected="selected === item"
-        @click="selected = item" @dblclick="activate(item, 'data')" @keydown.enter.self="activate(item, 'data')"
-        @keydown.up.self.prevent="selectRelative($event, i)" @keydown.down.self.prevent="selectRelative($event, i)">
-        <View v-if="viewKind(item)" :size="14" class="view-icon" />
-        <Table2 v-else :size="14" class="table-icon" />
-        <span class="truncate">{{ item.name }}<small v-if="!schema && item.schema"> · {{ item.schema }}</small><small v-if="viewKind(item)"> · {{ viewKind(item) }}</small></span>
-        <button class="db-btn quick" :disabled="disabled" title="查看结构" :aria-label="item.name + ' 表结构'" @click.stop="activate(item, 'columns')"><ListTree :size="13" /></button>
-        <button class="db-btn quick" :disabled="disabled" title="浏览数据" :aria-label="item.name + ' 数据'" @click.stop="activate(item, 'data')"><ChevronRight :size="14" /></button>
-      </div>
-      <p v-if="!entries.length" class="browser-empty">{{ loading ? '正在加载对象…' : search ? '未找到匹配的表或视图' : '当前范围暂无对象' }}</p>
-    </div>
-    <div class="objects-count">
-      <span v-if="entries.length">{{ offset + 1 }} – {{ offset + entries.length }}{{ more ? '+' : '' }} 个对象</span>
-      <span v-else>0 个对象</span>
-      <button class="db-btn" :disabled="!offset || loading || disabled" title="上一页对象" aria-label="上一页对象" @click="load(previousOffsets.at(-1) ?? 0)"><ChevronLeft :size="13" /></button>
-      <button class="db-btn" :disabled="!more || !entries.length || loading || disabled" title="下一页对象" aria-label="下一页对象" @click="load(offset + entries.length)"><ChevronRight :size="13" /></button>
+    <div class="object-list" :aria-label="title" :aria-busy="loading">
+      <section v-for="folder in folders" :key="folder.kind">
+        <button class="folder" :aria-expanded="folder.open" @click="toggle(folder)">
+          <ChevronRight :size="13" class="caret" /><component :is="folder.open ? FolderOpen : Folder" :size="15" />
+          {{ folder.label }}
+          <LoaderCircle v-if="folder.loading" class="db-spin" :size="12" />
+          <small v-else-if="folder.loaded">{{ folder.offset + folder.entries.length }}{{ folder.more ? '+' : '' }}</small>
+        </button>
+        <template v-if="folder.open">
+          <div v-if="folder.problem" class="browser-error" role="alert">{{ folder.problem }}
+            <button class="db-btn" :disabled="busy" @click="load(folder)">重试</button>
+          </div>
+          <div role="listbox" :aria-label="folder.label">
+            <div v-for="(item, i) in folder.entries" :key="objectKey(item) + i" class="object-row" role="option"
+              :title="[qualified(engine, item), item.type, item.comment].filter(Boolean).join('\n')"
+              :tabindex="selected === item || (i === 0 && (!selected || !folder.entries.includes(selected))) ? 0 : -1"
+              :aria-selected="selected === item" @click="selected = item"
+              @dblclick="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
+              @keydown.enter.self="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
+              @keydown.up.self.prevent="selectRelative($event, folder, i)" @keydown.down.self.prevent="selectRelative($event, folder, i)">
+              <Code2 v-if="!folder.relation" :size="14" class="code-icon" />
+              <View v-else-if="viewKind(item)" :size="14" class="view-icon" />
+              <Table2 v-else :size="14" class="table-icon" />
+              <span class="truncate">{{ item.name }}<small v-if="!schema && item.schema"> · {{ item.schema }}</small>
+                <small v-if="!folder.relation && item.comment && item.comment !== item.name"> · {{ item.comment }}</small>
+              </span>
+              <template v-if="folder.relation">
+                <button class="db-btn quick" :disabled="disabled" title="查看结构" :aria-label="item.name + ' 表结构'" @dblclick.stop @click.stop="activate(item, 'columns')"><ListTree :size="13" /></button>
+                <button class="db-btn quick" :disabled="disabled" title="浏览数据" :aria-label="item.name + ' 数据'" @dblclick.stop @click.stop="activate(item, 'data')"><ChevronRight :size="14" /></button>
+              </template>
+            </div>
+          </div>
+          <p v-if="!folder.entries.length && !folder.problem" class="browser-empty">{{ !folder.loaded ? (folder.loading ? '正在加载…' : '等待读取…') : '暂无匹配对象' }}</p>
+          <div v-if="folder.offset || folder.more" class="objects-count">
+            <span>{{ folder.offset + 1 }} – {{ folder.offset + folder.entries.length }}{{ folder.more ? '+' : '' }}</span>
+            <button class="db-btn" :disabled="!folder.offset || folder.loading || busy" aria-label="上一页对象" @click="load(folder, folder.previous.at(-1))"><ChevronLeft :size="13" /></button>
+            <button class="db-btn" :disabled="!folder.more || folder.loading || busy" aria-label="下一页对象" @click="load(folder, folder.offset + folder.entries.length)"><ChevronRight :size="13" /></button>
+          </div>
+        </template>
+      </section>
     </div>
     <div v-if="selected" class="selected-object">
       <div class="object-identity">
         <b class="truncate" :title="sqlName">{{ selected.name }}</b>
         <button class="db-btn" title="复制限定名称" aria-label="复制限定名称" @click="copyName"><Check v-if="copied" :size="13" /><Copy v-else :size="13" /></button>
-        <button class="db-btn" title="插入到 SQL 编辑器" aria-label="插入表名" @click="emit('insert', sqlName)"><MousePointer2 :size="13" /></button>
-        <button class="db-btn" title="生成 SELECT" aria-label="生成查询" @click="emit('query', tableSQL(engine, selected))"><FileCode2 :size="13" /></button>
-        <button class="db-btn" title="生成 COUNT" aria-label="统计行数" @click="emit('query', 'SELECT COUNT(*) FROM ' + sqlName)"><SquareSigma :size="13" /></button>
+        <button class="db-btn" title="插入到 SQL 编辑器" aria-label="插入对象名" @click="emit('insert', selected.name)"><MousePointer2 :size="13" /></button>
+        <button v-if="isRelation" class="db-btn" title="生成 SELECT" aria-label="生成查询" @click="emit('query', tableSQL(engine, selected))"><FileCode2 :size="13" /></button>
+        <button v-if="isRelation" class="db-btn" title="生成 COUNT" aria-label="统计行数" @click="emit('query', 'SELECT COUNT(*) FROM ' + sqlName)"><SquareSigma :size="13" /></button>
       </div>
       <small class="truncate" :title="selected.comment">{{ [viewKind(selected) || selected.type, selected.comment].filter(Boolean).join(' · ') }}</small>
-      <div class="object-actions">
+      <div v-if="isRelation" class="object-actions">
         <button v-for="(label, key) in titles" :key="key" class="db-btn" :disabled="disabled" @click="activate(selected, key)">{{ label }}</button>
       </div>
     </div>
-    <small v-else class="object-tip">双击浏览数据，单击选择更多操作</small>
+    <small v-else class="object-tip">双击浏览数据，单击查看更多操作</small>
     <TableDesigner v-if="designing" :engine="engine" :catalog="catalog" :schema="schema" @close="designing = false"
       @sql="text => { designing = false; emit('query', text) }" />
   </aside>
@@ -247,7 +285,14 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
 .scope-note { font-size: 11px; color: #8a621a; line-height: 1.4; overflow-wrap: anywhere; }
 .namespace :deep(.ep-select__wrapper) { min-height: 28px; }
 .object-list { flex: 1; overflow-y: auto; padding: 2px 6px; min-height: 60px; border-top: 1px solid var(--line); }
-.object-row { padding: 0 3px 0 6px; height: 28px; border-radius: 5px; cursor: pointer; outline-offset: -2px; gap: 3px; }
+.folder { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; border-radius: 5px; background: transparent; color: #454b68; padding: 0 7px; height: 29px; font-weight: 600; }
+.folder:hover { background: #eff1f9; }
+.folder svg { color: #8376cf; }
+.folder .caret { color: #7c86a2; }
+.folder[aria-expanded=true] .caret { transform: rotate(90deg); }
+.folder small { font-weight: 500; margin-left: auto; }
+.code-icon { color: #956039; }
+.object-row { padding: 0 3px 0 27px; height: 28px; border-radius: 5px; cursor: pointer; outline-offset: -2px; gap: 3px; }
 .object-row:hover { background: #eff1f9; }
 .object-row[aria-selected=true] { color: #4b3db3; background: #eae7fd; font-weight: 600; }
 .object-row span { flex: 1; padding-left: 4px; }

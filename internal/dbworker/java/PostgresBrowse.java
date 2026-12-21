@@ -26,12 +26,7 @@ final class PostgresBrowse implements PageSource {
         table = req.table;
         sql = parsed.sql();
         ordered = parsed.ordered();
-        String base = "SELECT * FROM " + db.qualified(req);
-        seek = sql.equals(base);
-        String suffix = sql.startsWith(base) ? sql.substring(base.length()).stripLeading() : "";
-        if (req.params.length != 0 || req.batch.length != 0 || !parsed.verb().equals("SELECT") ||
-                !(seek || suffix.startsWith("WHERE ") || suffix.startsWith("ORDER BY ")))
-            throw new SQLException("分页浏览仅支持对象浏览器生成的单表查询");
+        seek = TableBrowse.checkSource(db,req,parsed);
     }
 
     // Plain inheritance does not enforce the parent's PK across children.
@@ -65,6 +60,7 @@ final class PostgresBrowse implements PageSource {
         if (keys != null && !keys.equals(current)) throw new SQLException("表或主键已变更，请刷新后重新浏览");
         if (keys != null) return;
         keys = current;
+        if (keys.isEmpty()) seek = false;
         StringJoiner columns = new StringJoiner(", ");
         for (Key k : keys) columns.add(db.quote(k.name));
         order = columns.toString();
@@ -80,13 +76,11 @@ final class PostgresBrowse implements PageSource {
             query += "\nLIMIT " + (limit+1);
             if (!seek && consumed != 0) query += " OFFSET " + consumed;
             Reply page = read(op,limit,query);
-            if (page.more && keys.isEmpty()) {
-                page.more = false;
-                page.message = "没有可确定行顺序的主键，仅预览第一页。要继续浏览，请开启事务后刷新表数据";
-            } else if (page.more) {
+            if (page.more) {
                 if (seek) rememberKey(page);
                 consumed += page.rows.size();
-                page.message = (seek ? "按主键续读" : "按排序和主键分页") + "，翻页时可见其他事务已提交的变化";
+                page.message = keys.isEmpty() ? TableBrowse.UNSTABLE :
+                    (seek ? "按主键续读" : "按排序和主键分页") + "，翻页时可见其他事务已提交的变化";
             }
             return page;
         } finally {

@@ -54,7 +54,7 @@ func prepare(ctx context.Context, java, root string) (string, string, error) {
 	}
 	exe, err := exec.LookPath(java)
 	if err != nil {
-		return "", "", errors.New("Agent 需要 JDK 17 或更高版本")
+		return "", "", errors.New("数据库连接需要 JDK 17 或更高版本")
 	}
 	exe, err = filepath.Abs(exe)
 	if err != nil {
@@ -105,7 +105,7 @@ func prepare(ctx context.Context, java, root string) (string, string, error) {
 	if _, err := os.Stat(javac); err != nil {
 		javac, err = exec.LookPath("javac")
 		if err != nil {
-			return "", "", errors.New("Agent 需要 JDK 17+ 的 javac 编译器")
+			return "", "", errors.New("数据库连接需要 JDK 17+ 的 javac 编译器")
 		}
 	}
 	args := []string{"-J-Xmx128m", "--release", "17", "-encoding", "UTF-8", "-proc:none", "-classpath", out, "-d", out}
@@ -120,7 +120,7 @@ func prepare(ctx context.Context, java, root string) (string, string, error) {
 		if ctx.Err() != nil {
 			return "", "", ctx.Err()
 		}
-		return "", "", fmt.Errorf("Agent 需要 JDK 17+，编译 JDBC 工作进程失败: %w (%.1600s)", err, log.String())
+		return "", "", fmt.Errorf("数据库连接需要 JDK 17+，编译 JDBC 工作进程失败: %w (%.1600s)", err, log.String())
 	}
 	if err := os.Rename(out, classes); err != nil {
 		if _, check := os.Stat(marker); check != nil {

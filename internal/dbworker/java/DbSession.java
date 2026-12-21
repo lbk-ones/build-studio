@@ -260,7 +260,8 @@ final class DbSession {
                     throw new SQLException("Doris Flight SQL 不支持通用 JDBC 参数绑定，请使用面板导入或 FE 驱动");
                 if (cursors.size() >= 8) throw new SQLException("最多保留 8 个结果集，请关闭其他结果后再执行");
                 if (explain) yield explain(op,req,parsed);
-                if (browse) yield firstPage(op,req.limit,new PostgresBrowse(this,req,parsed));
+                if (browse) yield firstPage(op,req.limit,engine.equals("postgresql")
+                    ? new PostgresBrowse(this,req,parsed) : new TableBrowse(this,req,parsed));
                 if (export && !transaction && engine.equals("postgresql")) yield streamExport(op,req,sql);
                 Reply result = query(op,req,sql,parsed.verb().equals("EXPLAIN"));
                 // Do not issue a second SELECT after DML. It would invalidate

@@ -170,7 +170,7 @@ func connectTestDatabase(t *testing.T, s *Studio, agentID string, cfg databaseSe
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("installed %s through Agent, progress %d bytes", driver.ID, received)
+		t.Logf("installed %s, progress %d bytes", driver.ID, received)
 	}
 	settings := DatabaseSettings{Profile: DatabaseProfile{Name: "Test " + cfg.Engine, AgentID: agentID, Engine: cfg.Engine, DriverID: driver.ID, Host: cfg.Host, Port: cfg.Port, Database: cfg.Database, User: cfg.User, SSL: cfg.SSL}, Password: cfg.Password}
 	settings.Profile.TrustedCertificate = cfg.TrustedCertificate

@@ -32,7 +32,8 @@ function showCreateObject(token: string, language: EditorLanguage) {
 
 // Offsets use UTF-16, like CodeMirror. Statement delimiters are consumed locally,
 // never sent to JDBC. Preserve comments for optimizer hints and escaped literals.
-export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statement[] {
+type Token = { from: number, to: number, depth: number, word: string, name?: string, path?: string[] }
+export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?: Token[]): Statement[] {
   const olap = language === 'doris' || language === 'starrocks'
   const dolphin = language === 'opengauss-b'
   const mysql = dolphin || olap || language === 'mysql' || language === 'mariadb' || language === 'tidb'
@@ -116,12 +117,13 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
     if (word === 'BEGIN' || (level && word === 'CASE')) level++
     else if (level && word === 'END') { level--; afterEnd = true }
   }
-  function identifier(name: string, quoted = false) {
+  function identifier(name: string, from: number, to: number, quoted = false) {
     const word = name.toUpperCase()
     // PostgreSQL folds bare names to lower case and preserves quoted ones.
     // Keep the distinction when both "Orders" and orders are present.
     if (postgres && !quoted) name = name.toLowerCase()
     if (language === 'dm' && !quoted) name = word
+    tokens?.push({ from, to, depth, name, word: quoted ? '' : word, path: component ? path : undefined })
     if (path && component && path.length < 3) {
       path.push(name)
       component = false
@@ -215,6 +217,7 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
       if (token) {
         gaussDefinition = false
         const end = text.indexOf(token, i + token.length)
+        tokens?.push({ from: i, to: end < 0 ? text.length : end + token.length, depth, word: '' })
         i = end < 0 ? text.length : end + token.length
         path = undefined
         continue
@@ -224,6 +227,7 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
       const open = text[i + 2]
       const close = ({ '{': '}', '(': ')', '[': ']', '<': '>' } as Record<string, string>)[open] || open
       const end = text.indexOf(close + "'", i + 3)
+      tokens?.push({ from: i, to: end < 0 ? text.length : end + 2, depth, word: '' })
       i = end < 0 ? text.length : end + 2
       path = undefined
       continue
@@ -243,10 +247,13 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
       }
       if (c !== "'" && !(dolphin && c === '"')) {
         const name = text.slice(from, i - 1).replaceAll(close + close, close)
-        identifier(name, true)
+        identifier(name, from - 1, i, true)
         if (hive && c === '`' && hiveUnsafe.test(name.toUpperCase())) readArgument = 'column'
       }
-      else path = undefined
+      else {
+        tokens?.push({ from: from - 1, to: i, depth, word: '' })
+        path = undefined
+      }
       continue
     }
     names.lastIndex = i
@@ -257,9 +264,10 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
         const pos = text.slice(i, i + name.length + delimiter.length).indexOf(delimiter)
         if (pos > 0 && pos < name.length) name = name.slice(0, pos)
       }
-      identifier(name)
+      identifier(name, i, i + name.length)
       i += name.length
     } else {
+      tokens?.push({ from: i, to: i + 1, depth, word: c })
       if (c === '.' && path?.length) component = true
       else path = undefined
       if (c === '(') depth++
@@ -273,7 +281,44 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql'): Statem
 }
 
 export function atCursor(statements: Statement[], pos: number) {
-  return statements.find(stmt => pos <= stmt.end) ?? statements[statements.length - 1]
+  return statements.find((stmt, index) => pos < stmt.end ||
+    (pos === stmt.end && statements[index + 1]?.from !== pos)) ?? statements[statements.length - 1]
+}
+
+// Reuse the dialect-aware scanner for source spans. The same path object is
+// shared by every component and its alias, including quoted names with dots.
+export function sqlContext(text: string, language: EditorLanguage, pos: number) {
+  const tokens: Token[] = []
+  const statement = atCursor(splitSQL(text, language, tokens), pos)
+  if (!statement) return {}
+  const parts = tokens.filter(t => t.from >= statement.from && t.to <= statement.to)
+  const clicked = parts.find(t => t.path && t.from <= pos && pos <= t.to)?.path
+  const index = parts.findIndex(t => t.word === '*' && (t.from === pos || t.to === pos))
+  const before = parts.filter(t => t.to <= pos)
+  const clause = before.findLast(t => /^(SELECT|FROM|JOIN|WHERE|ON|HAVING|GROUP|ORDER|LIMIT|UNION|RETURNING)$/.test(t.word))?.word
+  if (index < 0) return { statement, clicked, clause }
+  const star = parts[index]
+  let previous = index - 1
+  let qualifier = ''
+  let owner: string | undefined
+  if (parts[previous]?.word === '.') {
+    owner = parts[previous - 1]?.name
+    if (!owner) return { statement, clicked, clause }
+    previous -= 2
+    while (parts[previous]?.word === '.' && parts[previous - 1]?.name) previous -= 2
+    qualifier = text.slice(parts[previous + 1].from, star.from)
+  }
+  if (!/^(SELECT|DISTINCT|ALL|,)$/.test(parts[previous]?.word)) return { statement, clicked, clause }
+  const head = parts.slice(0, index).findLast(t => t.depth === star.depth &&
+    /^(SELECT|FROM|WHERE|HAVING|ORDER|GROUP|RETURNING|\()$/.test(t.word))
+  if (head?.word !== 'SELECT') return { statement, clicked, clause }
+  const sources = new Set<string[]>()
+  for (const t of parts.slice(index + 1)) {
+    if (t.depth < star.depth || (t.depth === star.depth && /^(UNION|INTERSECT|EXCEPT|\))$/.test(t.word))) break
+    if (t.depth === star.depth && /^(WHERE|GROUP|HAVING|ORDER|LIMIT|OFFSET|RETURNING)$/.test(t.word)) break
+    if (t.depth === star.depth && t.path?.length) sources.add(t.path)
+  }
+  return { statement, clicked, clause, star: { from: star.from, owner, qualifier, sources: [...sources] } }
 }
 
 export type RunMode = 'statement' | 'script' | 'explain'

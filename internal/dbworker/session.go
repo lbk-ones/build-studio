@@ -145,7 +145,7 @@ func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, erro
 	var empty p.DBResponse
 	switch req.Action {
 	case "query", "browse", "export", "fetch", "release", "batch", "begin", "commit", "rollback",
-		"catalogs", "schemas", "tables", "describe", "ddl", "explain":
+		"catalogs", "schemas", "tables", "objects", "describe", "ddl", "explain":
 	default:
 		return empty, errors.New("不支持的数据库操作")
 	}
@@ -155,14 +155,16 @@ func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, erro
 	req.Timeout = min(600, req.Timeout)
 	if req.Limit <= 0 {
 		switch req.Action {
-		case "catalogs", "schemas", "tables":
+		case "catalogs", "schemas", "tables", "objects":
 			req.Limit = 500
+		case "browse":
+			req.Limit = 50
 		default:
 			req.Limit = 200
 		}
 	}
 	switch req.Action {
-	case "catalogs", "schemas", "tables":
+	case "catalogs", "schemas", "tables", "objects":
 		req.Limit = min(req.Limit, 2000)
 	default:
 		req.Limit = min(req.Limit, p.DatabasePageLimit)
@@ -232,7 +234,7 @@ func (s *Session) exchange(ctx context.Context, id uint32, payload []byte) (p.DB
 	}
 	if err != nil {
 		s.stop()
-		return p.DBResponse{}, fmt.Errorf("%w（请检查 Agent JDK 17+、驱动和内存，大查询请按主键范围分批）: %v", errClosed, err)
+		return p.DBResponse{}, fmt.Errorf("%w（请检查 JDK 17+、驱动和内存，大查询请按主键范围分批）: %v", errClosed, err)
 	}
 	res.ElapsedMS = time.Since(started).Milliseconds()
 	if res.Error != "" {
