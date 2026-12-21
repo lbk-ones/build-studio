@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS agent_controller_identity (
 	certificate TEXT NOT NULL,
 	secret TEXT NOT NULL
 );
+-- 先保存待确认的续期公钥证书，响应丢失时可用原私钥再次验证。
+CREATE TABLE IF NOT EXISTS agent_controller_renewal (
+	agent_id TEXT PRIMARY KEY REFERENCES agent_controller_identity(agent_id) ON DELETE CASCADE,
+	certificate TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agent_database_profile (
 	id TEXT PRIMARY KEY,
 	agent_id TEXT NOT NULL REFERENCES agent_node(id),

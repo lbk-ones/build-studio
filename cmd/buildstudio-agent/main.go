@@ -55,6 +55,7 @@ func run() error {
 	if err := agentwire.ReadJSON(*configPath, &config); err != nil {
 		return fmt.Errorf("read Agent configuration: %w", err)
 	}
+	config.ConfigPath = *configPath
 	// 让 Agent 的构建命令由独立辅助进程监管，以便取消时处理整个进程树。
 	config.SuperviseProcesses = true
 	if password, ok := os.LookupEnv("BUILD_STUDIO_AGENT_PASSWORD"); ok {

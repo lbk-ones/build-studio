@@ -1,20 +1,17 @@
 package studio
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"path"
 	"strings"
 	"time"
 
-	"build-studio/internal/agentruntime"
-	"build-studio/internal/agentwire"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/pkg/sftp"
@@ -22,6 +19,7 @@ import (
 )
 
 type AgentUpdateRequest struct {
+	EnrollOnly           bool   `json:"enrollOnly,omitempty"`
 	NodeID               string `json:"nodeId"`
 	Address              string `json:"address"`
 	CredentialID         string `json:"credentialId"`
@@ -31,9 +29,10 @@ type AgentUpdateRequest struct {
 }
 
 type AgentUpdateResult struct {
-	Fingerprint string `json:"fingerprint"`
-	Version     string `json:"version"`
-	Warning     string `json:"warning"`
+	EnrollmentOnly bool   `json:"enrollmentOnly,omitempty"`
+	Fingerprint    string `json:"fingerprint"`
+	Version        string `json:"version"`
+	Warning        string `json:"warning"`
 }
 
 func (g *agentConnections) isUpdating(id string) bool {
@@ -128,8 +127,8 @@ func (s *Studio) UpdateAgent(ctx context.Context, req AgentUpdateRequest, progra
 
 // RestartAgent 仅通过原部署账户重启现有程序，不依赖桌面端是否打包了 Linux Agent。
 func (s *Studio) RestartAgent(ctx context.Context, req AgentUpdateRequest, report func(string)) (AgentUpdateResult, error) {
-	if req.ExpectedVersion != "" {
-		return AgentUpdateResult{}, errors.New("重启不接受批量更新版本")
+	if req.ExpectedVersion != "" || req.EnrollOnly {
+		return AgentUpdateResult{}, errors.New("重启不接受批量更新版本或登记证书选项")
 	}
 	return s.maintainAgent(ctx, req, nil, true, report)
 }
@@ -153,13 +152,6 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 		return result, err
 	}
 	port := deployPort(node.Address)
-	var bundled string
-	if req.ExpectedVersion != "" {
-		bundled = bundledAgentVersion(programs)
-	}
-	if err := s.checkAgentIdle(node, req.ExpectedVersion, bundled); err != nil {
-		return result, err
-	}
 	report("验证 SSH 主机并登录")
 	conn, pin, err := s.agentDeploySSH(ctx, host, req.CredentialID, req.Revision, req.ConfirmedFingerprint)
 	if err != nil || pin != "" {
@@ -176,15 +168,11 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 		return result, fmt.Errorf("打开 SFTP 失败：%w", err)
 	}
 	defer files.Close()
-	if err := target.checkInstallation(conn, files, node.ID, restartOnly, s); err != nil {
+	original, err := target.readInstallation(files)
+	if err != nil {
 		return result, err
 	}
-	if req.ExpectedVersion != "" {
-		report("核对服务器上的 Agent 版本")
-		if err := target.checkInstalledVersion(conn, req.ExpectedVersion); err != nil {
-			return result, err
-		}
-	}
+	defer clear(original)
 	stage := path.Join(target.dir, updateDir)
 	if err := files.Mkdir(stage); err != nil {
 		return result, fmt.Errorf("无法新建 %s，请检查是否已有维护任务或未处理的备份：%w", stage, err)
@@ -196,7 +184,7 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 			return
 		}
 		if !restartOnly {
-			for _, name := range []string{"next", "previous", "candidate"} {
+			for _, name := range []string{"next", "previous", "candidate", "agent.json.next", "agent.json.previous"} {
 				_ = files.Remove(path.Join(stage, name))
 			}
 		}
@@ -205,7 +193,36 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 	if err := files.Chmod(stage, 0700); err != nil {
 		return result, err
 	}
-	if !restartOnly {
+	if err := target.checkLaunchMethod(conn, files); err != nil {
+		return result, err
+	}
+	config, err := s.prepareAgentConfig(original, node.ID, restartOnly, req.EnrollOnly)
+	if err != nil {
+		return result, err
+	}
+	defer clear(config.data)
+	enroll := req.EnrollOnly || config.enroll
+	// 登记不会中断其他控制端的任务，也不依赖本机的安装包或缓存版本。
+	var bundled string
+	if !enroll {
+		if req.ExpectedVersion != "" && programs != nil {
+			bundled = bundledAgentVersion(programs)
+		}
+		if err := s.checkAgentIdle(node, req.ExpectedVersion, bundled); err != nil {
+			return result, err
+		}
+		if req.ExpectedVersion != "" {
+			report("核对服务器上的 Agent 版本")
+			if err := target.checkInstalledVersion(conn, req.ExpectedVersion); err != nil {
+				return result, err
+			}
+		}
+	}
+	configPath := path.Join(target.dir, "agent.json")
+	stagedConfig := path.Join(stage, "agent.json.next")
+	oldConfig := path.Join(stage, "agent.json.previous")
+	var hashes string
+	if !restartOnly && !enroll {
 		program, err := target.program(programs)
 		if err != nil {
 			return result, err
@@ -215,8 +232,19 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 		if err := next.upload(files, path.Join(stage, "next")); err != nil {
 			return result, fmt.Errorf("上传 Agent 失败：%w", err)
 		}
-		report("校验程序 SHA-256")
-		if err := verifyDeployFiles(conn, stage, fmt.Sprintf("%x  next\n", sha256.Sum256(program))); err != nil {
+		hashes = fmt.Sprintf("%x  next\n", sha256.Sum256(program))
+	}
+	if config.data != nil {
+		report("合并本机客户端证书，保留原有 Agent 配置")
+		nextConfig := deployFile{"agent.json.next", config.data, 0600}
+		if err := nextConfig.upload(files, stagedConfig); err != nil {
+			return result, fmt.Errorf("上传临时 agent.json 失败：%w", err)
+		}
+		hashes += fmt.Sprintf("%x  agent.json.next\n", sha256.Sum256(config.data))
+	}
+	if hashes != "" {
+		report("校验上传文件 SHA-256")
+		if err := verifyDeployFiles(conn, stage, hashes); err != nil {
 			return result, err
 		}
 	}
@@ -226,38 +254,97 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 		return result, err
 	}
 	defer release()
-	if err := s.checkAgentIdle(node, req.ExpectedVersion, bundled); err != nil {
+	if enroll {
+		if current, err := s.updateNode(node.ID); err != nil || current.Address != node.Address {
+			return result, errors.New("节点信息已改变，请刷新后重试")
+		}
+	} else if err := s.checkAgentIdle(node, req.ExpectedVersion, bundled); err != nil {
 		return result, err
 	}
 	if deadline, _ := ctx.Deadline(); time.Until(deadline) < 50*time.Second {
-		return result, errors.New("准备耗时过长，未重启 Agent，请检查网络后重试")
+		return result, errors.New("准备耗时过长，未修改 Agent，请检查网络后重试")
 	}
 	if restartOnly {
+		if err := target.checkConfigUnchanged(files, original); err != nil {
+			return result, err
+		}
 		report("按原启动方式重启 Agent，重新加载配置")
 		if err := s.restartAndProbe(ctx, node.ID, target, conn, "", report); err != nil {
 			return result, fmt.Errorf("%w，请检查 %s/agent.json 和服务日志", err, target.dir)
 		}
 		return s.finishAgentMaintenance(ctx, node, req.CredentialID, "重启")
 	}
-	report("备份旧程序并原子替换")
 	exe := path.Join(target.dir, "buildstudio-agent")
 	previous := path.Join(stage, "previous")
-	if err := files.Link(exe, previous); err != nil {
-		return result, fmt.Errorf("无法备份旧程序，请检查 SFTP 硬链接支持：%w", err)
-	}
-	// 后台进程模式按可执行文件的 inode 定位进程，回退时也要保留新程序的引用。
-	if target.service == "" {
-		if err := files.Link(path.Join(stage, "next"), path.Join(stage, "candidate")); err != nil {
-			return result, err
+	if !enroll {
+		report("备份旧程序和待变更配置")
+		if err := files.Link(exe, previous); err != nil {
+			return result, fmt.Errorf("无法备份旧程序，请检查 SFTP 硬链接支持：%w", err)
 		}
+		// 后台进程模式按可执行文件的 inode 定位进程，回退时也要保留新程序的引用。
+		if target.service == "" {
+			if err := files.Link(path.Join(stage, "next"), path.Join(stage, "candidate")); err != nil {
+				return result, err
+			}
+		}
+	}
+	if config.data != nil {
+		if err := files.Link(configPath, oldConfig); err != nil {
+			return result, fmt.Errorf("备份 agent.json 失败，未替换程序：%w", err)
+		}
+	}
+	if err := target.checkConfigUnchanged(files, original); err != nil {
+		return result, err
+	}
+	if config.data != nil {
+		keep = true
+		if err := files.PosixRename(stagedConfig, configPath); err != nil {
+			if _, ok := errors.AsType[*sftp.StatusError](err); ok {
+				keep = false
+				return result, fmt.Errorf("SFTP 原子替换 agent.json 失败：%w", err)
+			}
+			return result, fmt.Errorf("无法确认配置替换结果，请检查 %s 和备份 %s：%w", configPath, oldConfig, err)
+		}
+	}
+	restoreConfig := func() error {
+		if config.data == nil {
+			return nil
+		}
+		if err := target.checkConfigUnchanged(files, config.data); err != nil {
+			return err
+		}
+		return files.PosixRename(oldConfig, configPath)
+	}
+	if enroll {
+		// 仅刷新本机连接。登记失败也不允许退回到替换程序或重启服务。
+		report("在线登记客户端证书并验证双向 TLS，不重启 Agent")
+		if config.data != nil || !s.agents.online(node.ID) {
+			s.agents.reload(node.ID)
+		}
+		// 服务始终在线，无需等待进程启动。及时结束失败的探测，为 SSH 回退保留时间。
+		if err := s.TestAgent(ctx, node.ID); err != nil {
+			if restoreErr := restoreConfig(); restoreErr != nil {
+				return result, fmt.Errorf("证书登记验证失败（%v），请检查配置备份 %s：%w", err, oldConfig, restoreErr)
+			}
+			keep = false
+			if config.data != nil {
+				s.agents.reload(node.ID)
+			}
+			return result, fmt.Errorf("证书验证失败，保留原配置，未重启 Agent。请确认当前服务支持在线登记：%w", err)
+		}
+		keep = false
+		return s.finishAgentUpdate(ctx, node, req.CredentialID, config.pending, true)
 	}
 	keep = true
 	if err := files.PosixRename(path.Join(stage, "next"), exe); err != nil {
 		if _, ok := errors.AsType[*sftp.StatusError](err); ok {
+			if restoreErr := restoreConfig(); restoreErr != nil {
+				return result, fmt.Errorf("程序替换失败（%v），请检查配置备份 %s：%w", err, oldConfig, restoreErr)
+			}
 			keep = false
 			return result, fmt.Errorf("SFTP 原子替换失败：%w", err)
 		}
-		return result, fmt.Errorf("无法确认替换结果，请检查 %s 和备份 %s：%w", exe, previous, err)
+		return result, fmt.Errorf("无法确认替换结果，请检查程序与配置及备份目录 %s：%w", stage, err)
 	}
 	restart := func(old string) error {
 		if err := s.restartAndProbe(ctx, node.ID, target, conn, old, report); err != nil {
@@ -276,9 +363,12 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 	}
 	report("按原启动方式重启 Agent")
 	if err := restart("previous"); err != nil {
-		report("更新未通过，正在恢复旧程序")
+		report("更新未通过，正在恢复旧程序和配置")
 		if restoreErr := files.PosixRename(previous, exe); restoreErr != nil {
 			return result, fmt.Errorf("更新失败（%v），自动回退失败，请检查备份 %s：%w", err, previous, restoreErr)
+		}
+		if restoreErr := restoreConfig(); restoreErr != nil {
+			return result, fmt.Errorf("更新失败（%v），已还原程序，请检查配置备份 %s：%w", err, oldConfig, restoreErr)
 		}
 		keep = false
 		if restartErr := restart("candidate"); restartErr != nil {
@@ -287,7 +377,20 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 		return result, fmt.Errorf("更新失败，已恢复旧程序并通过连接测试：%w", err)
 	}
 	keep = false
-	return s.finishAgentMaintenance(ctx, node, req.CredentialID, "更新")
+	return s.finishAgentUpdate(ctx, node, req.CredentialID, config.pending, false)
+}
+
+func (s *Studio) finishAgentUpdate(ctx context.Context, node AgentNode, credentialID string, pending int, enroll bool) (AgentUpdateResult, error) {
+	action := "更新"
+	if enroll {
+		action = "登记证书"
+	}
+	result, err := s.finishAgentMaintenance(ctx, node, credentialID, action)
+	result.EnrollmentOnly = enroll
+	if pending != 0 {
+		result.Warning = strings.TrimSpace(result.Warning + fmt.Sprintf(" 另有 %d 个控制端待登记证书，可在各自桌面端选择「仅登记证书」，无需重启 Agent。", pending))
+	}
+	return result, err
 }
 
 func (s *Studio) restartAndProbe(ctx context.Context, id string, target deployHost, conn *ssh.Client, old string, report func(string)) error {
@@ -328,6 +431,7 @@ func (s *Studio) finishAgentMaintenance(ctx context.Context, node AgentNode, cre
 }
 
 const updateDir = ".buildstudio-update"
+const agentConfigLimit = 1 << 20
 
 // 离线节点的上报记录可能已过时。只用已校验的安装路径拼接命令，
 // 在本地比较版本，不把远端上报或前端传入的字符串拼入 Shell。
@@ -361,45 +465,24 @@ func (target deployHost) readInstallation(files *sftp.Client) ([]byte, error) {
 		return nil, errors.New("无法读取远端 agent.json")
 	}
 	defer config.Close()
-	const limit = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(config, limit+1))
-	if err != nil || len(data) > limit {
+	data, err := io.ReadAll(io.LimitReader(config, agentConfigLimit+1))
+	if err != nil || len(data) > agentConfigLimit {
 		clear(data)
 		return nil, errors.New("无法读取远端 agent.json 或文件过大")
 	}
 	return data, nil
 }
 
-func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client, id string, restartOnly bool, s *Studio) error {
+func (target deployHost) checkConfigUnchanged(files *sftp.Client, expected []byte) error {
 	data, err := target.readInstallation(files)
 	if err != nil {
 		return err
 	}
 	defer clear(data)
-	var cfg agentruntime.Config
-	if json.Unmarshal(data, &cfg) != nil || cfg.AgentID != id {
-		return errors.New("远端 agent.json 无效或节点 ID 不匹配，已停止操作")
+	if !bytes.Equal(data, expected) {
+		return errors.New("远端 agent.json 已被其他操作修改，已停止操作，请核对后重试")
 	}
-	if err := cfg.ValidateTLS(); err != nil {
-		return fmt.Errorf("请先在远端 agent.json 配置双向 TLS，已停止操作: %w", err)
-	}
-	_, local, err := s.controllerIdentity(id, false)
-	if err != nil {
-		return err
-	}
-	remote, err := agentwire.ParseControllerCertificate(id, cfg.ControllerCertificates[id])
-	if err != nil || !remote.Equal(local.Leaf) {
-		return errors.New("远端 agent.json 的 controllerCertificates 与本机客户端证书不匹配，已停止操作")
-	}
-	if restartOnly {
-		if _, _, err := net.SplitHostPort(cfg.Listen); err != nil || cfg.MaxConcurrency < 0 || cfg.MaxConcurrency > 64 {
-			return errors.New("请检查 agent.json 的 listen 和 maxConcurrency，未重启 Agent")
-		}
-		if cfg.Shell.Enabled && !cfg.Shell.AllowlistEnabled && cfg.Shell.Directory != "" && !path.IsAbs(cfg.Shell.Directory) {
-			return errors.New("请将 agent.json 中的 shell.directory 设为绝对路径，未重启 Agent")
-		}
-	}
-	return target.checkLaunchMethod(conn, files)
+	return nil
 }
 
 func (target *deployHost) checkLaunchMethod(conn *ssh.Client, files *sftp.Client) error {

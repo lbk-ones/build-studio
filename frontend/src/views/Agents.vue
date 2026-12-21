@@ -487,7 +487,7 @@ function clearOperations() {
         <el-form-item label="双向 TLS 客户端证书">
           <div class="certificate-field">
             <div><el-button size="small" :disabled="!editing.agentId.trim()" @click="copyControllerCertificate">复制客户端证书配置</el-button></div>
-            <small>新建模板和一键部署已自动配置。旧节点升级或更换控制端时，将复制的条目合并到 agent.json 的 controllerCertificates，保留其他 ID，重启 Agent 并保存节点。客户端私钥只保存在本机。</small>
+            <small>一键部署和一键更新自动登记本机证书。新版控制端和 Agent 会在证书到期前 30 天内自动续期。若本机待登记或离线至客户端证书过期，可在「一键更新」中选择「仅登记本机证书」，无需重启。客户端私钥只保存在本机。</small>
           </div>
         </el-form-item>
         <el-form-item label="连接口令（password）">

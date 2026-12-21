@@ -40,7 +40,7 @@ function apply() {
   <Modal title="生成 Agent 证书" :busy="busy" @close="emit('close')">
     <div class="form-stack">
       <template v-if="!result">
-        <div class="notice"><ShieldCheck :size="19" /><p>为单个节点生成有效期一年的自签名 HTTPS 证书。绑定后只对此节点生效，系统信任设置保持不变。</p></div>
+        <div class="notice"><ShieldCheck :size="19" /><p>为单个节点生成有效期一年的自签名 HTTPS 证书。新版 Agent 在到期前 30 天内自动续期，已绑定的新版控制端会同步更新。系统信任设置保持不变。</p></div>
         <el-form label-position="top" @submit.prevent="generate">
           <el-form-item label="访问域名或 IP">
             <el-input v-model="host" :disabled="busy" placeholder="例如 builder.example.com 或 192.168.1.20" autofocus />

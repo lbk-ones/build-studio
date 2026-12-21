@@ -17,7 +17,9 @@
     <dt><code>tlsCertFile</code> / <code>tlsKeyFile</code></dt>
     <dd>必填。服务器证书和私钥路径，手动部署建议用绝对路径，SSH 部署相对于 Agent 工作目录。仅支持 HTTPS 和 WSS。</dd>
     <dt><code>controllerCertificates</code></dt>
-    <dd>每个节点 ID 必须有一张对应的客户端公钥证书，包括顶层 agentId。私钥仅在各控制端本机加密保存。</dd>
+    <dd>每个已启用身份绑定一张客户端公钥证书，包括顶层 agentId。控制端在线时会在到期前 30 天内自动续期，私钥仅在各控制端本机加密保存。</dd>
+    <dt><code>pendingControllerIds</code></dt>
+    <dd>旧节点升级时自动生成。待登记的控制端不能仅凭口令连接，可通过一键更新在线登记本机证书，无需重启。</dd>
     <dt><code>database.enabled</code></dt>
     <dd>通过 Agent 中转数据库操作。默认关闭，开启后需要 HTTPS 和 JDK 17+。可用 <code>database.java</code> 指定 Java 可执行文件的绝对路径。</dd>
     <dt><code>database.allowedHosts</code></dt>

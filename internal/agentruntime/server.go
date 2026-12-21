@@ -36,14 +36,31 @@ func (c Config) serverTLS() (*tls.Config, error) {
 	for id := range c.Controllers {
 		ids = append(ids, id)
 	}
-	if len(ids) == 0 || len(ids) != len(c.ControllerCertificates) {
-		return nil, errors.New("controllerCertificates must contain exactly one client certificate per controller ID")
+	// 迁移旧多控制端配置时，其他桌面端尚未登记证书。仅显式待登记的 ID
+	// 可暂缺证书，它们不进入信任池，不能仅凭口令连接。
+	pending := make(map[string]bool, len(c.PendingControllerIDs))
+	for _, id := range c.PendingControllerIDs {
+		_, bound := c.ControllerCertificates[id]
+		_, extra := c.Controllers[id]
+		if !p.ValidID(id) || pending[id] || bound || (id != c.AgentID && !extra) {
+			return nil, errors.New("invalid pendingControllerIds")
+		}
+		pending[id] = true
+	}
+	if len(c.ControllerCertificates) == 0 || len(ids) != len(c.ControllerCertificates)+len(pending) {
+		return nil, errors.New("controllerCertificates must contain exactly one client certificate per active controller ID")
 	}
 	roots := x509.NewCertPool()
 	pins := make(map[string]*x509.Certificate, len(ids))
 	keys := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		cert, err := agentwire.ParseControllerCertificate(id, c.ControllerCertificates[id])
+		if pending[id] {
+			continue
+		}
+		if !p.ValidID(id) {
+			return nil, errors.New("invalid controller ID")
+		}
+		cert, err := agentwire.ControllerBinding(id, c.ControllerCertificates[id])
 		if err != nil {
 			return nil, fmt.Errorf("controllerCertificates[%s]: %w", id, err)
 		}
@@ -52,6 +69,10 @@ func (c Config) serverTLS() (*tls.Config, error) {
 			return nil, errors.New("each controller requires a distinct client key")
 		}
 		keys[key] = true
+		// 一个离线控制端过期不能阻止其他身份启动、续期。保留历史绑定但不授权。
+		if time.Now().After(cert.NotAfter) {
+			continue
+		}
 		pins[id] = cert
 		roots.AddCert(cert)
 	}
@@ -82,6 +103,13 @@ func (r *Runtime) Run(ctx context.Context) error {
 }
 
 func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
+	pair, err := tls.LoadX509KeyPair(r.config.TLSCertFile, r.config.TLSKeyFile)
+	if err != nil {
+		listener.Close()
+		return err
+	}
+	live := r.liveCertificates(pair)
+	live.checkServer()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var mu sync.Mutex
@@ -90,6 +118,8 @@ func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
 	routes := make(map[*controller]*http.ServeMux, len(r.controllers))
 	for _, owner := range r.controllers {
 		mux := http.NewServeMux()
+		mux.HandleFunc("GET "+agentwire.RenewalPath, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		mux.HandleFunc("POST "+agentwire.RenewalPath, live.renewClient)
 		mux.HandleFunc("GET "+p.WebSocketPath, func(w http.ResponseWriter, req *http.Request) {
 			ws, err := websocket.Accept(w, req, nil)
 			if err != nil {
@@ -121,7 +151,7 @@ func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
 		routes[owner] = mux
 	}
 	server := &http.Server{
-		TLSConfig:         r.tlsConfig,
+		TLSConfig:         live.listener(),
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 2 * time.Minute,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: time.Minute,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -152,7 +182,19 @@ func (r *Runtime) Serve(parent context.Context, listener net.Listener) error {
 	}()
 	var cleanup sync.WaitGroup
 	cleanup.Go(func() { r.maintainIncoming(ctx) })
-	err := server.ServeTLS(listener, r.config.TLSCertFile, r.config.TLSKeyFile)
+	cleanup.Go(func() {
+		ticker := time.NewTicker(agentwire.RenewalInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				live.checkServer()
+			}
+		}
+	})
+	err = server.ServeTLS(listener, "", "")
 	mu.Lock()
 	cancel()
 	mu.Unlock()

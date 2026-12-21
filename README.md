@@ -18,7 +18,9 @@ Windows 构建产物位于 `bin/buildstudio.exe`。在各自的系统上构建�
 
 ### Agent 与控制端
 
-Agent 的默认端口 18765 和自定义端口均要求 HTTPS/WSS、TLS 1.3 双向证书认证以及节点 ID 和口令。新装可用 SSH 一键部署。升级时请先按[旧节点迁移说明](agent-usage.md#旧节点迁移到双向-tls)登记每个控制端的客户端证书。
+Agent 的默认端口 18765 和自定义端口均要求 HTTPS/WSS、TLS 1.3 双向证书认证以及节点 ID 和口令。SSH 一键部署和一键更新会自动登记本机客户端证书。多个控制端共用旧节点时，由一台更新程序并重启，其他待登记控制端可[在线登记证书](agent-usage.md#旧节点迁移到双向-tls)，无需再次上传程序或重启。
+
+BuildStudio 自签名服务端和客户端证书默认在到期前 30 天内[自动续期](agent-usage.md#证书自动续期)。各控制端自动同步自身绑定，续期无需重启 Agent。
 
 - 控制端入口是根目录的 `main.go`。`internal/desktop` 负责桌面服务，`internal/studio` 负责数据、调度和 Agent 控制连接，`frontend` 是桌面界面。
 - Agent 入口是 `cmd/buildstudio-agent`。`internal/agentruntime` 负责节点监听、执行和恢复。Agent 使用 Go 独立构建，无需 Wails 和前端产物。
@@ -70,7 +72,7 @@ Windows 版由独立的 PowerShell 脚本等待应用退出，再替换当前正
 点击侧栏顶部按钮可以切换图标模式，点击分组名称可以折叠菜单。应用会记住这两项设置。「远程运维」提供节点、监控、数据库和终端入口。可从节点详情直接打开对应主机的工作区。
 
 - **远程 Agent** 用于登记节点、测试连接、管理工具链及查看运行记录。点击「新建并接入节点」并选择已有 SSH 凭证，即可[一键部署 Linux Agent](agent-usage.md#通过-ssh-一键部署-linux-agent)，配置开机自启并测试连接。勾选「覆盖已有服务」并确认后会移除旧 systemd 服务，清空原 Agent 安装目录并以新身份部署。也可手动部署或单独[为节点生成证书](agent-usage.md#为节点生成证书)。
-  节点列表显示 Agent 上报的版本和桌面端内置版本。勾选多台节点后点击「批量更新」，或在节点详情中点击「一键更新 Agent」，可[仅更新程序](agent-usage.md#更新已有-linux-agent)，保留配置和证书，自动重启并测试连接。
+  节点列表显示 Agent 上报的版本和桌面端内置版本。勾选多台节点后点击「批量更新」，或在节点详情中点击「一键更新 Agent」，可[原地更新程序或仅登记证书](agent-usage.md#更新已有-linux-agent)，保留其他配置并测试连接。
   修改远端 `agent.json` 后，可在一键部署的 Linux 节点详情中点击[「重启 Agent」](agent-usage.md#修改配置与重启-agent)，按原启动方式重新加载配置并测试连接。仅修改桌面端节点设置时无需重启。
 - **主机监控** 展示 Windows 和 Linux Agent 的资源占用、网络和磁盘读写趋势、各卷容量、网卡流量及异常提示。支持切换主机和查看最近 30 分钟内的心跳趋势，详见[主机监控](agent-usage.md#主机监控)。
 - **[Agent 数据库](agent-database.md)** 通过已认证的 Agent 连接访问数据库。提供 PostgreSQL、Hive、InterSystems IRIS、Doris、StarRocks、openGauss、TiDB 等 22 种数据库的 47 个驱动选项，支持对象与 DDL 浏览、结构设计、方言模板、SQL 补全、事务、数据网格和 CSV / JSON 导入导出。需在 HTTPS Agent 开启 `database.enabled` 并安装 JDK 17+，推荐 JDK 21 以支持 Hive JDBC 4.2.1。详见[驱动清单](internal/dbdrivers/README.md)和[实测范围](agent-database-verification.md)。

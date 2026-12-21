@@ -50,6 +50,18 @@ var ErrControllerCertificateExpired = errors.New("client certificate expired")
 
 // ParseControllerCertificate 只接受绑定到本 ID 的单张客户端叶证书，不能将 CA 当作控制端。
 func ParseControllerCertificate(id, value string) (*x509.Certificate, error) {
+	cert, err := ControllerBinding(id, value)
+	if err != nil {
+		return nil, err
+	}
+	if time.Now().After(cert.NotAfter) {
+		return nil, ErrControllerCertificateExpired
+	}
+	return cert, nil
+}
+
+// ControllerBinding 读取配置中的绑定，包括已过期的历史证书。禁止直接用作认证结果。
+func ControllerBinding(id, value string) (*x509.Certificate, error) {
 	value = strings.TrimSpace(value)
 	block, rest := pem.Decode([]byte(value))
 	if block == nil || block.Type != "CERTIFICATE" || len(rest) != 0 ||
@@ -61,9 +73,6 @@ func ParseControllerCertificate(id, value string) (*x509.Certificate, error) {
 		cert.KeyUsage&x509.KeyUsageDigitalSignature == 0 ||
 		len(cert.ExtKeyUsage) != 1 || cert.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
 		return nil, fmt.Errorf("expected a client authentication certificate for this controller ID")
-	}
-	if time.Now().After(cert.NotAfter) {
-		return nil, ErrControllerCertificateExpired
 	}
 	if time.Now().Before(cert.NotBefore) {
 		return nil, fmt.Errorf("client certificate not yet valid")

@@ -137,6 +137,7 @@ export interface AgentToolPreset {
 }
 
 export interface AgentUpdateRequest {
+    "enrollOnly"?: boolean;
     "nodeId": string;
     "address": string;
     "credentialId": string;
@@ -146,6 +147,7 @@ export interface AgentUpdateRequest {
 }
 
 export interface AgentUpdateResult {
+    "enrollmentOnly"?: boolean;
     "fingerprint": string;
     "version": string;
     "warning": string;

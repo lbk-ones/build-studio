@@ -21,6 +21,7 @@ import (
 )
 
 type Config struct {
+	ConfigPath             string            `json:"-"`
 	SuperviseProcesses     bool              `json:"-"`
 	Listen                 string            `json:"listen"`
 	TLSCertFile            string            `json:"tlsCertFile"`
@@ -31,6 +32,7 @@ type Config struct {
 	Password               string            `json:"password"`
 	Controllers            map[string]string `json:"controllers"`
 	ControllerCertificates map[string]string `json:"controllerCertificates"`
+	PendingControllerIDs   []string          `json:"pendingControllerIds,omitempty"`
 	WorkDir                string            `json:"workDir"`
 	MaxConcurrency         int               `json:"maxConcurrency"`
 	Directories            map[string]string `json:"authorizedDirectories"`

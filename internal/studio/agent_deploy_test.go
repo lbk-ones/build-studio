@@ -110,6 +110,23 @@ func TestDeployHost(t *testing.T) {
 	}
 }
 
+// 将内存 SFTP 的配置原子替换同步到测试 Agent 读取的本地文件。
+type mirrorAgentConfig struct {
+	sftp.PosixRenameFileCmder
+	target string
+	mirror func() error
+}
+
+func (m mirrorAgentConfig) PosixRename(req *sftp.Request) error {
+	if err := m.PosixRenameFileCmder.PosixRename(req); err != nil {
+		return err
+	}
+	if req.Target == m.target {
+		return m.mirror()
+	}
+	return nil
+}
+
 // 在内存 SFTP 服务器上检查上传的文件。模拟 Linux 命令，使用收到的配置、证书和私钥启动真实 Agent。
 func TestAgentSSHDeployment(t *testing.T) {
 	t.Run("default", func(t *testing.T) { testAgentSSHDeployment(t, nil, true) })
@@ -161,6 +178,21 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 	program := bytes.Repeat([]byte("test-agent"), 20000)
 	programs := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64": &fstest.MapFile{Data: program}}
 	root, replacementRoot := t.TempDir(), t.TempDir()
+	var ignoreNewConfig atomic.Bool
+	files.FileCmd = mirrorAgentConfig{files.FileCmd.(sftp.PosixRenameFileCmder), remote + "/agent.json", func() error {
+		if ignoreNewConfig.Load() {
+			return nil
+		}
+		data, err := read("agent.json")
+		if err != nil {
+			return err
+		}
+		name := filepath.Join(root, "agent.json")
+		if err := os.WriteFile(name+".next", data, 0600); err != nil {
+			return err
+		}
+		return os.Rename(name+".next", name)
+	}}
 	replacementPassword := s.GenerateAgentPassword()
 	var commands, starts, linger, restarts atomic.Int32
 	var stops, cleanups, stagedChecks atomic.Int32
@@ -225,7 +257,9 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 		if err != nil {
 			return err
 		}
-		if err := startAgent(ctx, socket, dir, false); err != nil {
+		firstCtx, stopFirst = context.WithCancel(ctx)
+		if err := startAgent(firstCtx, socket, dir, false); err != nil {
+			stopFirst()
 			socket.Close()
 			return err
 		}
@@ -299,9 +333,17 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 			return nil
 		case strings.Contains(cmd, "cd "+remote+"/"+updateDir+" && sha256sum --check"):
 			manifest, err := io.ReadAll(channel)
-			b, readErr := read(updateDir + "/next")
-			if err != nil || readErr != nil || !bytes.Equal(b, updated) ||
-				string(manifest) != fmt.Sprintf("%x  next\n", sha256.Sum256(b)) {
+			var expected string
+			if b, err := read(updateDir + "/next"); err == nil {
+				if !bytes.Equal(b, updated) {
+					t.Error("wrong staged program")
+				}
+				expected = fmt.Sprintf("%x  next\n", sha256.Sum256(b))
+			}
+			if next, err := read(updateDir + "/agent.json.next"); err == nil {
+				expected += fmt.Sprintf("%x  agent.json.next\n", sha256.Sum256(next))
+			}
+			if err != nil || expected == "" || string(manifest) != expected {
 				t.Error("wrong staged update or checksum")
 				return errors.New("invalid update")
 			}
@@ -756,10 +798,142 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 				t.Fatalf("restart changed %s: %v", name, err)
 			}
 		}
+		t.Run("legacy multi-controller certificate enrollment", func(t *testing.T) {
+			other, err := Open(t.TempDir(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			second := node
+			second.ID, second.Password = p.ID(), other.GenerateAgentPassword()
+			if _, err := other.AddAgent(second); err != nil {
+				t.Fatal(err)
+			}
+			secondSSH, err := other.SaveCredential(CredentialRequest{
+				Credential: Credential{Kind: "ssh", Name: "second", Host: addr, Username: "tester", Auth: "password"}, Secret: "test-only",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			secondRequest := request
+			secondRequest.NodeID, secondRequest.CredentialID, secondRequest.Revision = second.ID, secondSSH.ID, secondSSH.Revision
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(before["agent.json"], &raw); err != nil {
+				t.Fatal(err)
+			}
+			delete(raw, "controllerCertificates")
+			raw["controllers"], _ = json.Marshal(map[string]string{second.ID: second.Password})
+			raw["custom"] = json.RawMessage(`{"exact":9007199254740993,"nested":["keep"]}`)
+			legacy, err := json.Marshal(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(legacy, &raw); err != nil {
+				t.Fatal(err)
+			}
+			writeConfig(legacy)
+			bundle := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64": &fstest.MapFile{Data: updated}}
+			update := func(studio *Studio, req AgentUpdateRequest) (AgentUpdateResult, error) {
+				return studio.UpdateAgent(ctx, req, bundle, func(string) {})
+			}
+			edited := append(bytes.Clone(legacy), '\n')
+			_, err = s.UpdateAgent(ctx, request, bundle, func(stage string) {
+				if strings.Contains(stage, "校验上传文件") {
+					writeConfig(edited)
+				}
+			})
+			if err == nil || !strings.Contains(err.Error(), "其他操作修改") {
+				t.Fatalf("concurrent edit ignored: %v", err)
+			}
+			if data, err := read("agent.json"); err != nil || !bytes.Equal(data, edited) {
+				t.Fatal("overwrote concurrent edit", err)
+			}
+			writeConfig(legacy)
+			failRestart.Store(true)
+			if _, err := update(s, request); err == nil || !strings.Contains(err.Error(), "已恢复旧程序") {
+				t.Fatalf("migration rollback: %v", err)
+			}
+			if data, err := read("agent.json"); err != nil || !bytes.Equal(data, legacy) {
+				t.Fatal("rollback did not restore the exact legacy configuration", err)
+			}
+			reloadConfig.Store(true)
+			result, err := update(s, request)
+			if err != nil || result.EnrollmentOnly || !strings.Contains(result.Warning, "1 个控制端") {
+				t.Fatalf("first migration: %+v %v", result, err)
+			}
+			firstData, err := read("agent.json")
+			var cfg agentruntime.Config
+			if err != nil || json.Unmarshal(firstData, &cfg) != nil || len(cfg.PendingControllerIDs) != 1 || cfg.PendingControllerIDs[0] != second.ID ||
+				len(cfg.ControllerCertificates) != 1 || cfg.ControllerCertificates[node.ID] == "" || cfg.Controllers[second.ID] != second.Password {
+				t.Fatal("first migration did not preserve pending controller", err)
+			}
+			beforeEnroll := restarts.Load()
+			s.agents.mu.Lock()
+			firstSession := s.agents.sessions[node.ID]
+			s.agents.mu.Unlock()
+			if !wantShell {
+				// 模拟旧进程没有加载新配置，连接验证失败时必须原样回退，不得补做程序更新。
+				ignoreNewConfig.Store(true)
+				only := secondRequest
+				only.EnrollOnly = true
+				_, err := update(other, only)
+				ignoreNewConfig.Store(false)
+				if err == nil || !strings.Contains(err.Error(), "未重启 Agent") || restarts.Load() != beforeEnroll {
+					t.Fatalf("unsupported enrollment should fail without restart: %v", err)
+				}
+				if got, err := read("agent.json"); err != nil || !bytes.Equal(got, firstData) {
+					t.Fatal("failed enrollment did not restore agent.json", err)
+				}
+			}
+			// 不提供任何可执行程序，待登记控制端应自动走仅上传配置的路径。
+			secondRequest.ExpectedVersion = "0.0.1" // 离线期间缓存的旧版本
+			result, err = other.UpdateAgent(ctx, secondRequest, nil, func(string) {})
+			if err != nil || result.Warning != "" || !result.EnrollmentOnly || result.Version != "deploy-test" {
+				t.Fatalf("automatic online enrollment: %+v %v", result, err)
+			}
+			data, err := read("agent.json")
+			var final agentruntime.Config
+			if err != nil || json.Unmarshal(data, &final) != nil || len(final.PendingControllerIDs) != 0 || len(final.ControllerCertificates) != 2 ||
+				final.ControllerCertificates[node.ID] != cfg.ControllerCertificates[node.ID] ||
+				final.ControllerCertificates[second.ID] != testClientCertificate(t, other, second.ID) || bytes.Contains(data, []byte("PRIVATE KEY")) {
+				t.Fatal("second enrollment changed an existing binding or exposed a private key", err)
+			}
+			var merged map[string]json.RawMessage
+			if err := json.Unmarshal(data, &merged); err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range raw {
+				if !bytes.Equal(merged[name], value) {
+					t.Fatalf("changed field %s", name)
+				}
+			}
+			secondRequest.EnrollOnly = true
+			result, err = other.UpdateAgent(ctx, secondRequest, nil, func(stage string) {
+				if strings.Contains(stage, "上传") || strings.Contains(stage, "合并") {
+					t.Errorf("repeated enrollment changed files: %s", stage)
+				}
+			})
+			if err != nil || !result.EnrollmentOnly || restarts.Load() != beforeEnroll {
+				t.Fatalf("expected idempotent enrollment without restart: %+v %v", result, err)
+			}
+			if err := s.TestAgent(ctx, node.ID); err != nil {
+				t.Fatal("first controller unavailable", err)
+			}
+			s.agents.mu.Lock()
+			sameSession := firstSession != nil && firstSession == s.agents.sessions[node.ID]
+			s.agents.mu.Unlock()
+			if !sameSession {
+				t.Fatal("registration interrupted the first controller session")
+			}
+			if stat(remote+"/"+updateDir) == nil {
+				t.Fatal("left credentials in the staging directory")
+			}
+		})
+		beforeNohup := restarts.Load()
 		if err := client.Remove(remote + "/" + unit); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := restart(); err != nil || restarts.Load() != initial+3 {
+		if _, err := restart(); err != nil || restarts.Load() != beforeNohup+1 {
 			t.Fatalf("nohup restart: %v", err)
 		}
 	})

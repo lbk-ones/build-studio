@@ -9,7 +9,8 @@ const props = defineProps<{ nodes: AgentNode[]; mode: 'update' | 'batch' | 'rest
 const emit = defineEmits<{ close: [completed: string[]] }>()
 const batch = props.mode === 'batch'
 const restart = props.mode === 'restart'
-const action = restart ? '重启' : '更新'
+const enrollOnly = ref(false)
+const action = computed(() => restart ? '重启' : enrollOnly.value ? '登记证书' : '更新')
 
 interface UpdateRow {
   node: AgentNode
@@ -20,6 +21,7 @@ interface UpdateRow {
   problem: string
   fingerprint: string
   version: string
+  enrollmentOnly?: boolean
 }
 
 const rows = ref<UpdateRow[]>(props.nodes.map(node => ({
@@ -94,12 +96,14 @@ async function run(queue: UpdateRow[], confirm = false) {
           nodeId: row.node.id, address: row.node.address,
           credentialId: item.id, revision: item.revision, confirmedFingerprint: pin,
           expectedVersion: batch ? row.node.version : '',
+          enrollOnly: !restart && enrollOnly.value,
         })
         if (response.fingerprint) {
           row.fingerprint = response.fingerprint
           row.state = 'confirm'
         } else {
           row.state = 'success'
+          row.enrollmentOnly = response.enrollmentOnly
           row.version = response.version
           row.problem = response.warning
         }
@@ -117,7 +121,7 @@ function close() {
 </script>
 
 <template>
-  <Modal :title="batch ? '批量更新 Agent' : action + ' Agent'" :busy="busy"
+  <Modal :title="batch ? '批量更新 Agent' : restart ? '重启 Agent' : '更新 Agent'" :busy="busy"
     :width="batch ? 'min(730px, calc(100vw - 40px))' : 'min(540px, calc(100vw - 40px))'" @close="close">
     <div class="agent-update">
       <div v-if="!finished && restart" class="notice">
@@ -126,21 +130,23 @@ function close() {
         <p class="warning">节点会短暂离线。若有其他控制端共用此节点，请先确认它们的任务也已结束。</p>
       </div>
       <div v-else-if="!finished" class="notice">
-        <strong>桌面端内置 Agent {{ nodes[0]?.bundledVersion || '未打包' }} · Linux x64 / ARM64</strong>
-        <p>只替换程序，保留证书、私钥、agent.json 和原启动方式。重启或连接测试失败时会尝试恢复旧程序。</p>
+        <strong v-if="!enrollOnly">桌面端内置 Agent {{ nodes[0]?.bundledVersion || '未打包' }} · Linux x64 / ARM64</strong>
+        <p v-if="!enrollOnly">本机 ID 待登记或本机客户端证书已过期时，自动只登记证书。其他情况将更新程序并重启 Agent，请先确认所有控制端的任务已结束。</p>
+        <el-checkbox v-model="enrollOnly" :disabled="busy || started">仅登记本机证书，不更新程序或重启 Agent</el-checkbox>
+        <p v-if="enrollOnly">通过 SSH 将本机公钥证书合并到 <code>agent.json</code>。已过期时使用原私钥续期，已登记且有效时只验证连接。若服务器不支持在线登记，将停止操作。</p>
         <p v-if="batch">依次更新已选凭证的节点，单台失败或需要核对指纹时继续处理其他节点。</p>
-        <p v-if="shellChanges.length" class="warning">「{{ shellChanges.join('、') }}」升级后将默认开放原生终端和文件管理，命令使用 Agent 账户权限。若只允许预设命令，请先将 <code>shell.allowlistEnabled</code> 设为 <code>true</code>。</p>
-        <p v-if="reinstall" class="warning">{{ batch ? reinstall + ' 个节点' : '当前节点' }}与内置版本相同，继续会重新安装并重启。</p>
-        <p v-if="!batch && nodes[0]?.versionStatus === 'ahead'" class="warning">当前节点版本更高，继续会降级到内置版本。</p>
+        <p v-if="!enrollOnly && shellChanges.length" class="warning">「{{ shellChanges.join('、') }}」升级后将默认开放原生终端和文件管理，命令使用 Agent 账户权限。若只允许预设命令，请先将 <code>shell.allowlistEnabled</code> 设为 <code>true</code>。</p>
+        <p v-if="!enrollOnly && reinstall" class="warning">{{ batch ? reinstall + ' 个节点' : '当前节点' }}与内置版本相同，更新程序时会重新安装并重启。</p>
+        <p v-if="!enrollOnly && !batch && nodes[0]?.versionStatus === 'ahead'" class="warning">当前节点版本更高，更新程序时会降级到内置版本。</p>
       </div>
       <div v-for="row in rows" :key="row.node.id" class="entry" :class="{ batch }">
         <div class="node">
           <strong>{{ row.node.name }}</strong>
           <span>{{ row.node.address }} · {{ row.node.version || '未知版本' }}</span>
-          <small v-if="row.state !== 'success'"><code>{{ directory(row.node) }}/{{ restart ? 'agent.json' : 'buildstudio-agent' }}</code></small>
+          <small v-if="row.state !== 'success'"><code>{{ directory(row.node) }}/{{ restart || enrollOnly ? 'agent.json' : 'buildstudio-agent' }}</code></small>
         </div>
         <div v-if="row.state === 'success'" role="status" class="success">
-          <CheckCircle2 :size="16" />已{{ action }}并通过连接测试{{ row.version ? ' · ' + row.version : '' }}
+          <CheckCircle2 :size="16" />{{ row.enrollmentOnly ? '证书已登记，连接测试通过，Agent 未重启' : '已' + action + '并通过连接测试' }}{{ row.version ? ' · ' + row.version : '' }}
         </div>
         <div v-else class="account">
           <el-select :model-value="row.credentialID" :aria-label="row.node.name + ' 的 SSH 凭证'" filterable
@@ -174,7 +180,7 @@ function close() {
         <el-button v-else :type="finished ? 'primary' : 'default'" :disabled="busy" @click="close">{{ finished ? '完成' : started ? '关闭' : '取消' }}</el-button>
         <el-button v-if="!finished && (busy || pending.length || !waiting.length)" type="primary" :loading="busy"
           :disabled="loading || busy || !pending.length" @click="run(pending)">
-          <RefreshCw v-if="!busy" :size="15" />{{ busy ? '正在' + action : restart ? '确认重启' : pending.length && pending.length === failed.length ? '重试失败节点' : batch ? '更新并重启（' + pending.length + '）' : '更新并重启' }}
+          <RefreshCw v-if="!busy" :size="15" />{{ busy ? '正在' + action : restart ? '确认重启' : pending.length && pending.length === failed.length ? '重试失败节点' : (enrollOnly ? '仅登记证书' : '一键更新') + (batch ? '（' + pending.length + '）' : '') }}
         </el-button>
       </div>
     </template>

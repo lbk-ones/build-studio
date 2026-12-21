@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	p "build-studio/pkg/agentprotocol"
@@ -31,6 +33,8 @@ type Client struct {
 	agentID  string
 	password string
 	http     *http.Client
+	server   atomic.Pointer[x509.Certificate]
+	identity atomic.Pointer[tls.Certificate]
 }
 
 func NormalizeAddress(value string) (string, error) {
@@ -59,6 +63,41 @@ func ValidPassword(value string) bool {
 // NewClient 为该节点的 WebSocket 以及文件传输创建独立的双向 TLS 配置。
 // 未指定证书时由系统验证。指定后仍验证主机名和有效期，并要求服务端出示这张证书。
 func NewClient(endpoint, agentID, password string, certificate *x509.Certificate, identity tls.Certificate) *Client {
+	c := &Client{endpoint: endpoint, agentID: agentID, password: password}
+	c.server.Store(certificate)
+	c.identity.Store(&identity)
+	transport := &http.Transport{
+		IdleConnTimeout: time.Minute,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, fmt.Errorf("Agent 不允许明文连接")
+		},
+		DialTLSContext: c.dialTLS,
+	}
+	c.http = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return c
+}
+
+func (c *Client) dialTLS(ctx context.Context, network, address string) (net.Conn, error) {
+	old := c.server.Load()
+	conn, err := c.dialPinned(ctx, network, address, old)
+	var failed *tls.CertificateVerificationError
+	if err == nil || old == nil || !errors.As(err, &failed) || len(failed.UnverifiedCertificates) != 1 {
+		return conn, err
+	}
+	// 失败握手的证书只能作为候选。第二次独立握手仍执行标准链、有效期、主机名和精确绑定校验。
+	next := failed.UnverifiedCertificates[0]
+	if !ValidRenewal(old, next, x509.ExtKeyUsageServerAuth) {
+		return nil, err
+	}
+	conn, err = c.dialPinned(ctx, network, address, next)
+	if err == nil && !c.server.CompareAndSwap(old, next) && !c.server.Load().Equal(next) {
+		conn.Close()
+		return nil, errors.New("服务端证书已变化，请重试")
+	}
+	return conn, err
+}
+
+func (c *Client) dialPinned(ctx context.Context, network, address string, certificate *x509.Certificate) (net.Conn, error) {
 	config := &tls.Config{MinVersion: tls.VersionTLS13}
 	if certificate != nil {
 		roots := x509.NewCertPool()
@@ -72,34 +111,58 @@ func NewClient(endpoint, agentID, password string, certificate *x509.Certificate
 		}
 	}
 	// 每次握手独立记录证书请求，避免向只支持单向 TLS 的旧 Agent 发送口令。
-	transport := &http.Transport{
-		IdleConnTimeout: time.Minute,
-		DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return nil, fmt.Errorf("Agent 不允许明文连接")
-		},
-		DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			requested := false
-			cfg := config.Clone()
-			cfg.GetClientCertificate = func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
-				if len(identity.Certificate) == 0 || info.SupportsCertificate(&identity) != nil {
-					return nil, fmt.Errorf("请核对 Agent 的 controllerCertificates 与本机客户端证书")
-				}
-				requested = true
-				return &identity, nil
-			}
-			dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: cfg}
-			conn, err := dialer.DialContext(ctx, network, address)
-			if err == nil && !requested {
-				conn.Close()
-				return nil, fmt.Errorf("Agent 未请求客户端证书，请升级并配置双向 TLS")
-			}
-			return conn, err
-		},
+	requested := false
+	config.GetClientCertificate = func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		identity := c.identity.Load()
+		if len(identity.Certificate) == 0 || info.SupportsCertificate(identity) != nil {
+			return nil, fmt.Errorf("请核对 Agent 的 controllerCertificates 与本机客户端证书")
+		}
+		requested = true
+		return identity, nil
 	}
-	return &Client{endpoint: endpoint, agentID: agentID, password: password, http: &http.Client{
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: config}
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err == nil && !requested {
+		conn.Close()
+		return nil, fmt.Errorf("Agent 未请求客户端证书，请升级并配置双向 TLS")
+	}
+	return conn, err
+}
+
+func (c *Client) ServerCertificate() *x509.Certificate { return c.server.Load() }
+func (c *Client) ProbeIdentity(ctx context.Context, pair tls.Certificate) error {
+	probe := NewClient(c.endpoint, c.agentID, c.password, c.server.Load(), pair)
+	defer probe.Close()
+	return probe.SyncCertificate(ctx, "")
+}
+func (c *Client) Identity() tls.Certificate { return *c.identity.Load() }
+func (c *Client) UseIdentity(pair tls.Certificate) {
+	c.identity.Store(&pair)
+	c.http.CloseIdleConnections()
+}
+
+// 空内容用于以全新的 mTLS 连接确认当前绑定，非空时只提交本机续期公钥证书。
+func (c *Client) SyncCertificate(ctx context.Context, public string) error {
+	method := http.MethodGet
+	if public != "" {
+		method = http.MethodPost
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.endpoint+RenewalPath, strings.NewReader(public))
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(c.agentID, c.password)
+	req.Close = true
+	c.http.CloseIdleConnections()
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("Agent 证书同步失败 (HTTP %d)", resp.StatusCode)
+	}
+	return nil
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }

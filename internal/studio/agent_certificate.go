@@ -184,6 +184,10 @@ func ReadAgentCertificate(path string) (*AgentCertificate, error) {
 }
 
 func parseAgentCertificate(value string) (*x509.Certificate, error) {
+	return parseServerPin(value, false)
+}
+
+func parseServerPin(value string, stored bool) (*x509.Certificate, error) {
 	if len(value) > maxCertificateSize {
 		return nil, fmt.Errorf("Agent 证书文件不能超过 64 KiB")
 	}
@@ -197,13 +201,18 @@ func parseAgentCertificate(value string) (*x509.Certificate, error) {
 	if err != nil || cert.IsCA || len(cert.IPAddresses)+len(cert.DNSNames) == 0 {
 		return nil, fmt.Errorf("需要具有 DNS 主机名或 IP 的服务器证书")
 	}
-	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
+	// 历史绑定可用于验证同密钥续期，TLS 仍会拒绝实际出示的过期证书。
+	if now := time.Now(); now.Before(cert.NotBefore) || now.After(cert.NotAfter) && !(stored && agentwire.Renewable(cert, x509.ExtKeyUsageServerAuth)) {
 		return nil, fmt.Errorf("Agent 证书已过期或尚未生效")
 	}
 	return cert, nil
 }
 
 func (a *AgentCertificate) forEndpoint(endpoint string) (*x509.Certificate, error) {
+	return a.endpointPin(endpoint, false)
+}
+
+func (a *AgentCertificate) endpointPin(endpoint string, stored bool) (*x509.Certificate, error) {
 	if a == nil {
 		return nil, nil
 	}
@@ -211,7 +220,7 @@ func (a *AgentCertificate) forEndpoint(endpoint string) (*x509.Certificate, erro
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return nil, fmt.Errorf("已绑定证书的 Agent 必须使用 HTTPS 地址")
 	}
-	cert, err := parseAgentCertificate(a.PEM)
+	cert, err := parseServerPin(a.PEM, stored)
 	if err != nil {
 		return nil, err
 	}

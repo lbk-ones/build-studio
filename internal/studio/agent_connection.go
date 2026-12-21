@@ -437,35 +437,39 @@ func (g *agentConnections) reportConnection(nodeID string, link *agentLink, prob
 	}
 }
 
+func (s *Studio) agentPassword(id string) ([]byte, error) {
+	row, err := s.db.Model("agent_connection").Where("agent_id", id).One()
+	if err != nil || row.IsEmpty() {
+		return nil, errors.New("请设置 Agent 连接口令")
+	}
+	sealed, err := base64.StdEncoding.DecodeString(row["secret"].String())
+	if err == nil {
+		if secret, err := s.openSecret(id, sealed); err == nil {
+			return secret, nil
+		}
+	}
+	return nil, errors.New("无法读取 Agent 口令，请重新设置")
+}
+
 func (g *agentConnections) connect(ctx context.Context, node AgentNode, link *agentLink) {
 	// 旧数据库可能保留 HTTP 地址，不能在自动重连时发送口令。
 	if _, err := agentwire.NormalizeAddress(node.Address); err != nil {
 		g.reportConnection(node.ID, link, err.Error())
 		return
 	}
-	certificate, err := node.TLSCertificate.forEndpoint(node.Address)
+	certificate, err := node.TLSCertificate.endpointPin(node.Address, true)
 	if err != nil {
 		g.reportConnection(node.ID, link, err.Error())
 		return
 	}
-	_, identity, err := g.studio.controllerIdentity(node.ID, false)
+	_, identity, err := g.studio.loadControllerIdentity(node.ID, false, true)
 	if err != nil {
 		g.reportConnection(node.ID, link, err.Error())
 		return
 	}
-	row, err := g.studio.db.Model("agent_connection").Where("agent_id", node.ID).One()
-	if err != nil || row.IsEmpty() {
-		g.reportConnection(node.ID, link, "请设置 Agent 连接口令")
-		return
-	}
-	sealed, err := base64.StdEncoding.DecodeString(row["secret"].String())
+	secret, err := g.studio.agentPassword(node.ID)
 	if err != nil {
-		g.reportConnection(node.ID, link, "无法读取 Agent 口令，请重新设置")
-		return
-	}
-	secret, err := g.studio.openSecret(node.ID, sealed)
-	if err != nil {
-		g.reportConnection(node.ID, link, "无法读取 Agent 口令，请重新设置")
+		g.reportConnection(node.ID, link, err.Error())
 		return
 	}
 	client := agentwire.NewClient(node.Address, node.ID, string(secret), certificate, identity)
@@ -474,7 +478,10 @@ func (g *agentConnections) connect(ctx context.Context, node AgentNode, link *ag
 	delay := time.Second
 	for ctx.Err() == nil {
 		started := time.Now()
-		if err := g.session(ctx, node.ID, link, client); err != nil && ctx.Err() == nil {
+		g.recoverRenewal(ctx, node.ID, client)
+		if time.Now().After(client.Identity().Leaf.NotAfter) {
+			g.reportConnection(node.ID, link, "客户端证书已过期，请通过 SSH 一键更新中的「仅登记本机证书」恢复原身份")
+		} else if err := g.session(ctx, node.ID, link, client); err != nil && ctx.Err() == nil {
 			g.reportConnection(node.ID, link, err.Error())
 		}
 		if time.Since(started) > time.Minute {
@@ -557,6 +564,7 @@ func (g *agentConnections) session(parent context.Context, agentID string, link 
 	if err := agentwire.Send(connect, ws, p.Welcome, msg.CorrelationID, info); err != nil {
 		return err
 	}
+	session.jobs.Go(func() { g.maintainCertificates(ctx, node, session) })
 	session.jobs.Go(func() {
 		defer stop()
 		g.dispatch(ctx, agentID, session)
