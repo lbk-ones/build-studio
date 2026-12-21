@@ -203,6 +203,14 @@ function createNode() {
   })
 }
 
+async function copyControllerCertificate() {
+  const id = editing.value.agentId.trim()
+  await perform(async () => {
+    const pem = await api.AgentControllerCertificate(id)
+    await copyText(JSON.stringify({ controllerCertificates: { [id]: pem } }, null, 2))
+  }, '已复制客户端证书配置，请合并到服务器 agent.json 并重启 Agent')
+}
+
 function closeSetup(id: string) {
   setupOpen.value = false
   if (id) openNode(id)
@@ -452,11 +460,11 @@ function clearOperations() {
       :arch="selected?.capabilities.platform.arch" @close="downloadOpen = false" />
     <Modal v-if="editingOpen" :title="editing.id ? '编辑节点' : '添加节点'" :busy="busy" @close="closeEdit">
       <el-form label-position="top" class="form-stack" :disabled="busy" @submit.prevent="save">
-        <p v-if="!editing.id" class="muted">登记已经配置好的 Agent。填写可访问的地址，用配置中的节点 ID 和口令进行 Basic 认证。</p>
+        <p v-if="!editing.id" class="muted">请使用本机生成的节点 ID、客户端证书和口令。首次接入已有 Agent 时，需在服务器登记本机客户端证书。</p>
         <p v-else class="muted">这里的设置保存后在控制端生效。修改服务器上的 agent.json 后，请在节点空闲时重启 Agent。</p>
         <el-form-item label="节点名称"><el-input v-model="editing.name" /></el-form-item>
         <el-form-item label="Agent 地址"><el-input v-model="editing.address" placeholder="https://agent.example.com:18765" />
-          <small>Agent Shell 需要 HTTPS。普通 HTTP 会以明文传输连接口令。</small>
+          <small>仅支持 HTTPS，服务器和控制端必须互相验证证书。</small>
         </el-form-item>
         <el-form-item label="HTTPS 服务器证书">
           <div class="certificate-field">
@@ -474,7 +482,13 @@ function clearOperations() {
         </el-form-item>
         <el-form-item label="节点 ID（agentId）">
           <el-input v-model="editing.agentId" :readonly="!!editing.id" placeholder="输入 Agent 配置中的节点 ID" />
-          <small v-if="editing.id">节点 ID 固定，用于 Basic 认证和任务归属。</small>
+          <small v-if="editing.id">节点 ID 固定，用于证书绑定、口令认证和任务归属。</small>
+        </el-form-item>
+        <el-form-item label="双向 TLS 客户端证书">
+          <div class="certificate-field">
+            <div><el-button size="small" :disabled="!editing.agentId.trim()" @click="copyControllerCertificate">复制客户端证书配置</el-button></div>
+            <small>新建模板和一键部署已自动配置。旧节点升级或更换控制端时，将复制的条目合并到 agent.json 的 controllerCertificates，保留其他 ID，重启 Agent 并保存节点。客户端私钥只保存在本机。</small>
+          </div>
         </el-form-item>
         <el-form-item label="连接口令（password）">
           <el-input v-model="editing.password" type="password" show-password autocomplete="new-password" :placeholder="editing.id ? '留空沿用已保存的口令' : '输入 Agent 配置中的口令'" />
@@ -490,7 +504,7 @@ function clearOperations() {
       :for-node="editingOpen || !!selected" @close="certificateOpen = false" @apply="useCertificate" />
     <Modal v-if="createdConfig" title="创建节点" width="min(760px, calc(100vw - 40px))" @close="createdConfig = ''; problem = ''">
       <div class="form-stack">
-        <p>在服务器上将模板保存为 <code>agent.json</code>。启动 Agent 后，在「添加节点」中填写地址、节点 ID 和口令。</p>
+        <p>填写服务器证书和私钥路径，将模板保存为 <code>agent.json</code>。启动 Agent 后，在本机「添加节点」中填写 HTTPS 地址、节点 ID 和口令。自签名服务器证书需选择对应的 server.crt。</p>
         <el-input class="agent-config-json" :model-value="createdConfig" type="textarea" :autosize="{ minRows: 8, maxRows: 12 }" readonly aria-label="Agent JSON 配置模板" />
         <AgentConfigHelp />
         <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
@@ -498,7 +512,7 @@ function clearOperations() {
       <template #footer><div class="row-actions dialog-footer-actions"><el-button type="primary" @click="copyAgentConfig">复制 JSON 模板</el-button></div></template>
     </Modal>
     <Modal v-if="removing" title="移除 Agent" :busy="busy" @close="removing = undefined">
-      <p>移除 {{ removing.name }} 将删除桌面端保存的地址和口令。</p>
+      <p>移除 {{ removing.name }} 将删除本机口令和客户端私钥。请同时在服务器撤销对应的凭据和证书。重新添加时需要重新登记客户端证书。</p>
       <div v-if="problem" class="inline-error" role="alert">{{ problem }}</div>
       <div class="dialog-actions"><el-button @click="removing = undefined">取消</el-button><el-button type="danger" :loading="busy" @click="remove">移除</el-button></div>
     </Modal>

@@ -5,6 +5,7 @@ import { agentConfigJSON, agentTags, databaseSetupIssue } from '../src/agentSetu
 test('一键部署的 Shell 设置实时反映在配置预览，切换到手动部署不改变原模板', () => {
   const template = {
     agentId: 'test', password: 'test', listen: '', tlsCertFile: '', tlsKeyFile: '',
+    controllerCertificates: { test: '-----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----\n' },
     shell: { enabled: false, allowlistEnabled: false, allowlist: {} },
   }
   const address = 'https://builder:18765'
@@ -14,6 +15,8 @@ test('一键部署的 Shell 设置实时反映在配置预览，切换到手动�
   assert.equal(preview(undefined, false).shell.enabled, false)
   assert.equal(preview(undefined, true).shell.enabled, true)
   const manual = preview('/etc/buildstudio/tls', true)
+  assert.deepEqual(preview().controllerCertificates, template.controllerCertificates)
+  assert.deepEqual(manual.controllerCertificates, template.controllerCertificates)
   assert.equal(manual.tlsCertFile, '/etc/buildstudio/tls/server.crt')
   assert.deepEqual(manual.shell, { enabled: false, allowlistEnabled: false, allowlist: {} })
   assert.equal(template.shell.enabled, false)

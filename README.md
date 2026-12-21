@@ -18,6 +18,8 @@ Windows 构建产物位于 `bin/buildstudio.exe`。在各自的系统上构建�
 
 ### Agent 与控制端
 
+Agent 的默认端口 18765 和自定义端口均要求 HTTPS/WSS、TLS 1.3 双向证书认证以及节点 ID 和口令。新装可用 SSH 一键部署。升级时请先按[旧节点迁移说明](agent-usage.md#旧节点迁移到双向-tls)登记每个控制端的客户端证书。
+
 - 控制端入口是根目录的 `main.go`。`internal/desktop` 负责桌面服务，`internal/studio` 负责数据、调度和 Agent 控制连接，`frontend` 是桌面界面。
 - Agent 入口是 `cmd/buildstudio-agent`。`internal/agentruntime` 负责节点监听、执行和恢复。Agent 使用 Go 独立构建，无需 Wails 和前端产物。
 - 两端共用 `pkg/agentprotocol` 的消息定义、`internal/agentwire` 的通信和传输实现，以及 `internal/process`、`internal/workflow`、`internal/toolpreset` 的通用逻辑。

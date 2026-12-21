@@ -35,10 +35,10 @@ type Client struct {
 
 func NormalizeAddress(value string) (string, error) {
 	u, err := url.Parse(value)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+	if err != nil || u.Hostname() == "" || u.Scheme != "https" ||
 		(u.Path != "" && u.Path != "/") || u.RawPath != "" || u.User != nil ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", fmt.Errorf("请输入 Agent 的 HTTP 或 HTTPS 地址，包含主机和端口")
+		return "", fmt.Errorf("Agent 仅支持 HTTPS，请填写 https://主机:端口")
 	}
 	u.Path = ""
 	return u.String(), nil
@@ -56,29 +56,48 @@ func ValidPassword(value string) bool {
 	return true
 }
 
-func NewClient(endpoint, agentID, password string) *Client {
-	return NewClientWithCertificate(endpoint, agentID, password, nil)
-}
-
-// NewClientWithCertificate 为该节点的 WebSocket 以及 HTTP 传输创建独立的 TLS 配置。
+// NewClient 为该节点的 WebSocket 以及文件传输创建独立的双向 TLS 配置。
 // 未指定证书时由系统验证。指定后仍验证主机名和有效期，并要求服务端出示这张证书。
-func NewClientWithCertificate(endpoint, agentID, password string, certificate *x509.Certificate) *Client {
-	var config *tls.Config
+func NewClient(endpoint, agentID, password string, certificate *x509.Certificate, identity tls.Certificate) *Client {
+	config := &tls.Config{MinVersion: tls.VersionTLS13}
 	if certificate != nil {
 		roots := x509.NewCertPool()
 		roots.AddCert(certificate)
-		config = &tls.Config{
-			RootCAs: roots,
-			VerifyConnection: func(state tls.ConnectionState) error {
-				if len(state.PeerCertificates) == 0 || !state.PeerCertificates[0].Equal(certificate) {
-					return fmt.Errorf("Agent 服务器证书与节点绑定的证书不一致")
-				}
-				return nil
-			},
+		config.RootCAs = roots
+		config.VerifyConnection = func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 || !state.PeerCertificates[0].Equal(certificate) {
+				return fmt.Errorf("Agent 服务器证书与节点绑定的证书不一致")
+			}
+			return nil
 		}
 	}
+	// 每次握手独立记录证书请求，避免向只支持单向 TLS 的旧 Agent 发送口令。
+	transport := &http.Transport{
+		IdleConnTimeout: time.Minute,
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, fmt.Errorf("Agent 不允许明文连接")
+		},
+		DialTLSContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			requested := false
+			cfg := config.Clone()
+			cfg.GetClientCertificate = func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				if len(identity.Certificate) == 0 || info.SupportsCertificate(&identity) != nil {
+					return nil, fmt.Errorf("请核对 Agent 的 controllerCertificates 与本机客户端证书")
+				}
+				requested = true
+				return &identity, nil
+			}
+			dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: cfg}
+			conn, err := dialer.DialContext(ctx, network, address)
+			if err == nil && !requested {
+				conn.Close()
+				return nil, fmt.Errorf("Agent 未请求客户端证书，请升级并配置双向 TLS")
+			}
+			return conn, err
+		},
+	}
 	return &Client{endpoint: endpoint, agentID: agentID, password: password, http: &http.Client{
-		Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, IdleConnTimeout: time.Minute, TLSClientConfig: config},
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
@@ -100,7 +119,7 @@ func (c *Client) Dial(ctx context.Context) (*websocket.Conn, error) {
 	if err != nil {
 		if response != nil {
 			if response.StatusCode == http.StatusUnauthorized {
-				return nil, fmt.Errorf("Agent 拒绝认证，请检查节点 ID 和连接口令")
+				return nil, fmt.Errorf("Agent 拒绝认证，请检查客户端证书对应的节点 ID 和连接口令")
 			}
 			return nil, fmt.Errorf("Agent WebSocket 握手失败 (HTTP %d)", response.StatusCode)
 		}

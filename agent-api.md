@@ -5,7 +5,7 @@
 整体采用：
 
 - **WebSocket**：命令下发、心跳、状态、日志、进度、结果回传。
-- **HTTP/HTTPS**：工具链、源码、插件、制品等大文件传输。
+- **HTTPS** 用于工具链、源码、插件、制品等大文件传输。
 - **JSON**：统一消息格式。
 - **Go Interface**：定义 Agent、Worker、任务执行器等内部接口。
 
@@ -14,14 +14,14 @@
 ## **一、通信架构**
 
 ```text
-BuildStudio 桌面端 ── HTTP / WebSocket ──▶ 远程 Agent
+BuildStudio 桌面端 ── HTTPS / WSS（TLS 1.3 双向认证）──▶ 远程 Agent
 ```
 
 ### **1.1 WebSocket 连接**
 
-桌面端对 Agent 的 `GET /agent/v1/ws` 发起 WebSocket 升级。握手和 HTTP 文件请求均使用 HTTP Basic 认证，用户名为节点 ID，密码为连接口令。
+桌面端对 Agent 的 `GET /agent/v1/ws` 发起 WebSocket 升级。服务端要求 TLS 1.3 和受信任的客户端证书。握手和 HTTPS 文件请求还须通过 HTTP Basic 认证，用户名为节点 ID，密码为连接口令。
 
-同一连接承载双向控制消息。Agent 发送 `agent.hello`，桌面端校验节点 ID 与协议版本后发送 `agent.welcome`。掉线后由桌面端重连，Agent 通过 `agent.resume` 恢复事件同步。一个 Agent 可为不同节点 ID 同时维持会话。同一身份的新连接只替换该身份的旧连接。任务、日志确认、命令和 HTTP 文件根据握手认证的节点 ID 归属控制端。明文 HTTP 和 WebSocket 部署在受信内网或 VPN。
+同一连接承载双向控制消息。Agent 发送 `agent.hello`，桌面端校验节点 ID 与协议版本后发送 `agent.welcome`。掉线后由桌面端重连，Agent 通过 `agent.resume` 恢复事件同步。一个 Agent 可为不同节点 ID 同时维持会话。同一身份的新连接只替换该身份的旧连接。任务、日志确认、命令和文件根据认证的节点 ID 归属控制端。
 
 ### **1.2 多控制端配置与目录**
 
@@ -149,7 +149,7 @@ Agent 可通过 `controllers` 映射配置多个身份，键为节点 ID，值�
 | `transfer.failed`   | 双向            | 传输失败   |
 | `transfer.cancel`   | 双向            | 取消传输   |
 
-实际文件内容通过 HTTP(S) 传输，不通过这些 JSON 消息传输。
+实际文件内容通过 HTTPS 传输，不通过这些 JSON 消息传输。
 
 ### **3.7 Agent 升级管理**
 
@@ -234,7 +234,9 @@ openGauss 和 GaussDB 在连接时读取 `SHOW sql_compatibility`，可选响应
 
 ### **4.1 连接认证**
 
-在桌面端「远程 Agent」保存地址和连接口令。在 Agent 的 `agent.json` 填写 `listen` 和 `agentId`，通过同一文件或 `BUILD_STUDIO_AGENT_PASSWORD` 设置口令。Agent 在 WebSocket 升级或处理传输前校验 Basic 凭据，失败返回 HTTP 401。
+在 Agent 的 `agent.json` 填写 `listen`、`tlsCertFile` 和 `tlsKeyFile`。合并顶层 `agentId` 和 `controllers` 的所有 ID，在 `controllerCertificates` 中按 ID 分别登记 PEM 客户端叶证书。顶层口令可由 `BUILD_STUDIO_AGENT_PASSWORD` 提供。
+
+桌面端验证服务器证书、主机名和有效期，绑定证书时还校验叶证书是否完全一致。Agent 使用登记的客户端证书作为信任锚，验证客户端证书并按 Common Name 精确匹配对应的证书。缺失或未登记的证书在 TLS 握手时被拒绝。每次 WSS 升级或 HTTPS 传输前，Agent 再核对 Basic 用户名与证书中的 ID 和相应口令，失败返回 HTTP 401。
 
 ### **4.2 Agent 握手**
 

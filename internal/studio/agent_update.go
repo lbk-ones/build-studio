@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"build-studio/internal/agentruntime"
+	"build-studio/internal/agentwire"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/gogf/gf/v2/database/gdb"
 	"github.com/pkg/sftp"
@@ -175,7 +176,7 @@ func (s *Studio) maintainAgent(ctx context.Context, req AgentUpdateRequest, prog
 		return result, fmt.Errorf("打开 SFTP 失败：%w", err)
 	}
 	defer files.Close()
-	if err := target.checkInstallation(conn, files, node.ID, restartOnly); err != nil {
+	if err := target.checkInstallation(conn, files, node.ID, restartOnly, s); err != nil {
 		return result, err
 	}
 	if req.ExpectedVersion != "" {
@@ -369,28 +370,30 @@ func (target deployHost) readInstallation(files *sftp.Client) ([]byte, error) {
 	return data, nil
 }
 
-func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client, id string, restartOnly bool) error {
+func (target *deployHost) checkInstallation(conn *ssh.Client, files *sftp.Client, id string, restartOnly bool, s *Studio) error {
 	data, err := target.readInstallation(files)
 	if err != nil {
 		return err
 	}
 	defer clear(data)
-	var identity struct {
-		AgentID string `json:"agentId"`
-	}
-	if json.Unmarshal(data, &identity) != nil || identity.AgentID != id {
+	var cfg agentruntime.Config
+	if json.Unmarshal(data, &cfg) != nil || cfg.AgentID != id {
 		return errors.New("远端 agent.json 无效或节点 ID 不匹配，已停止操作")
 	}
+	if err := cfg.ValidateTLS(); err != nil {
+		return fmt.Errorf("请先在远端 agent.json 配置双向 TLS，已停止操作: %w", err)
+	}
+	_, local, err := s.controllerIdentity(id, false)
+	if err != nil {
+		return err
+	}
+	remote, err := agentwire.ParseControllerCertificate(id, cfg.ControllerCertificates[id])
+	if err != nil || !remote.Equal(local.Leaf) {
+		return errors.New("远端 agent.json 的 controllerCertificates 与本机客户端证书不匹配，已停止操作")
+	}
 	if restartOnly {
-		var cfg agentruntime.Config
-		if json.Unmarshal(data, &cfg) != nil {
-			return errors.New("远端 agent.json 字段格式错误，未重启 Agent")
-		}
 		if _, _, err := net.SplitHostPort(cfg.Listen); err != nil || cfg.MaxConcurrency < 0 || cfg.MaxConcurrency > 64 {
 			return errors.New("请检查 agent.json 的 listen 和 maxConcurrency，未重启 Agent")
-		}
-		if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") || cfg.Shell.Enabled && cfg.TLSCertFile == "" {
-			return errors.New("请检查 agent.json 的 TLS 证书和私钥配置，启用 Shell 需要 HTTPS，未重启 Agent")
 		}
 		if cfg.Shell.Enabled && !cfg.Shell.AllowlistEnabled && cfg.Shell.Directory != "" && !path.IsAbs(cfg.Shell.Directory) {
 			return errors.New("请将 agent.json 中的 shell.directory 设为绝对路径，未重启 Agent")

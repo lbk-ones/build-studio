@@ -40,6 +40,11 @@ func databaseTestAgent(t *testing.T, cfg agentruntime.DatabaseConfig) (*Studio, 
 	if cache := os.Getenv("BUILD_STUDIO_DATABASE_TEST_CACHE"); cfg.Enabled && cache != "" {
 		seedDatabaseTestDrivers(t, cache, root)
 	}
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentCfg.ControllerCertificates = map[string]string{agentCfg.AgentID: testClientCertificate(t, s, agentCfg.AgentID)}
 	agent, err := agentruntime.Open(root, "test", agentCfg)
 	if err != nil {
 		t.Fatal(err)
@@ -53,10 +58,6 @@ func databaseTestAgent(t *testing.T, cfg agentruntime.DatabaseConfig) (*Studio, 
 			t.Error(err)
 		}
 	})
-	s, err := Open(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(s.Close)
 	node, err := s.AddAgent(AgentNodeRequest{ID: agentCfg.AgentID, Name: "Test Database", MaxConcurrency: 1, Address: "https://" + agentCfg.Listen, Password: agentCfg.Password, TLSCertificate: &cert.PEM, Enabled: true})
 	if err != nil {

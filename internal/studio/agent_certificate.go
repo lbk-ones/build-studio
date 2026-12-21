@@ -46,7 +46,7 @@ func AgentCertificateHost(input string) (string, error) {
 		}
 		address, err := agentwire.NormalizeAddress(value)
 		if err != nil {
-			return "", fmt.Errorf("请输入 Agent 的 DNS 主机名、IP 或 HTTP(S) 地址")
+			return "", fmt.Errorf("请输入 Agent 的 DNS 主机名、IP 或 HTTPS 地址")
 		}
 		u, _ := url.Parse(address)
 		if strings.HasSuffix(u.Host, ":") || (strings.HasPrefix(u.Host, "[") && !strings.Contains(u.Hostname(), ":")) {

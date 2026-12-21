@@ -179,6 +179,8 @@ func connectPeer(t *testing.T, enabled, restricted bool, aliases []string, heart
 		RedactEnv:   []string{"BUILDSTUDIO_SHELL_TEST_SECRET"},
 	}
 	t.Setenv(cfg.RedactEnv[0], "masked-token")
+	identity := registerTestController(t, &cfg, cfg.AgentID)
+	fixture.Client().Transport.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{identity}
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

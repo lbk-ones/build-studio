@@ -87,9 +87,9 @@ async function generate() {
   busy.value = 'generate'
   problem.value = ''
   try {
-    const template: AgentTemplate = JSON.parse(await api.CreateAgentConfig())
     const cert = await api.GenerateAgentCertificate(host)
     if (!cert) return
+    const template: AgentTemplate = JSON.parse(await api.CreateAgentConfig())
     if (!name.value.trim() || name.value === generated.value?.cert.host) name.value = cert.host
     generated.value = { target: host, address: agentHTTPSAddress(host, cert.host), cert, template }
     copied.value = ''
@@ -248,7 +248,7 @@ async function retryTest() {
           <div v-else class="placeholder">{{ databaseIssue ? '请检查数据库中转参数' : setup ? '填写证书目录后预览配置' : '生成证书后将在这里显示配置' }}</div>
         </div>
         <p v-if="copied && json && copied !== json" class="warning" role="status">配置已更改，请重新复制。</p>
-        <p v-if="ssh">通过 SFTP 上传程序、证书、私钥和配置。以 SSH 账户启动并启用节点，自动测试 HTTPS 连接。<template v-if="!overwrite">已有目录不会覆盖。</template></p>
+        <p v-if="ssh">通过 SFTP 上传程序、服务器证书和私钥、配置。以 SSH 账户启动并测试双向 TLS 连接。<template v-if="!overwrite">已有目录不会覆盖。</template></p>
         <p v-else>将 <code>server.crt</code> 和 <code>server.key</code> 安全传到上述目录，将配置保存为 Agent 数据目录下的 <code>agent.json</code>，然后启动 Agent。请妥善保管私钥和口令。</p>
         <details>
           <summary>配置参数说明</summary>
@@ -269,7 +269,7 @@ async function retryTest() {
             <el-form-item v-else label="启用节点"><el-switch :model-value="true" disabled /></el-form-item>
           </div>
         </el-form>
-        <p>登记时自动绑定 HTTPS 证书，使用配置中的节点 ID 和口令。</p>
+        <p>登记时自动绑定 HTTPS 服务器证书。配置已包含与节点 ID 对应的客户端证书，客户端私钥仅加密保存在本机。连接时还需验证口令。</p>
       </section>
     </div>
     <template #footer>

@@ -3,6 +3,7 @@ package studio
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"net"
 	"os"
@@ -25,7 +26,7 @@ func TestAgentNativePolicy(t *testing.T) {
 	s := &Studio{sshSessions: map[string]*sshSession{}}
 	s.agents = newAgentConnections(s)
 	defer s.agents.close()
-	client := agentwire.NewClient("https://localhost", id, "")
+	client := agentwire.NewClient("https://localhost", id, "", nil, tls.Certificate{})
 	defer client.Close()
 	link := &agentSession{ctx: ctx, client: client, ready: true}
 	link.last.Store(time.Now().Unix())
@@ -41,7 +42,7 @@ func TestAgentNativePolicy(t *testing.T) {
 		}
 	}
 	allowed := &p.ShellPolicy{Enabled: true, Native: true, AllowlistEnabled: new(false)}
-	link.client = agentwire.NewClient("http://localhost", id, "")
+	link.client = agentwire.NewClient("http://localhost", id, "", nil, tls.Certificate{})
 	defer link.client.Close()
 	link.setShellPolicy(allowed)
 	if _, err := s.AgentTerminalOpen(ctx, id, 0, 0, true); err == nil {
@@ -84,6 +85,12 @@ func TestAgentNativeTerminalAndFiles(t *testing.T) {
 	}
 	cfg := agentruntime.Config{AgentID: p.ID(), Password: "native-test-only", Listen: listener.Addr().String(), TLSCertFile: cert.CertificatePath, TLSKeyFile: cert.KeyPath,
 		Shell: agentruntime.ShellConfig{Enabled: true, Directory: home}}
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cfg.ControllerCertificates = map[string]string{cfg.AgentID: testClientCertificate(t, s, cfg.AgentID)}
 	agent, err := agentruntime.Open(t.TempDir(), "test", cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -97,11 +104,6 @@ func TestAgentNativeTerminalAndFiles(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	s, err := Open(t.TempDir(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
 	node, err := s.AddAgent(AgentNodeRequest{ID: cfg.AgentID, Name: "Native", MaxConcurrency: 1, Address: "https://" + cfg.Listen, Password: cfg.Password, TLSCertificate: &cert.PEM, Enabled: true})
 	if err != nil {
 		t.Fatal(err)

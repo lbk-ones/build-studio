@@ -2,6 +2,7 @@ package agentruntime
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
 	"net"
@@ -20,23 +21,25 @@ import (
 )
 
 type Config struct {
-	SuperviseProcesses bool              `json:"-"`
-	Listen             string            `json:"listen"`
-	TLSCertFile        string            `json:"tlsCertFile"`
-	TLSKeyFile         string            `json:"tlsKeyFile"`
-	Shell              ShellConfig       `json:"shell"`
-	Database           DatabaseConfig    `json:"database"`
-	AgentID            string            `json:"agentId"`
-	Password           string            `json:"password"`
-	Controllers        map[string]string `json:"controllers"`
-	WorkDir            string            `json:"workDir"`
-	MaxConcurrency     int               `json:"maxConcurrency"`
-	Directories        map[string]string `json:"authorizedDirectories"`
-	RedactEnv          []string          `json:"redactEnv"`
-	SystemTools        []string          `json:"systemTools"`
+	SuperviseProcesses     bool              `json:"-"`
+	Listen                 string            `json:"listen"`
+	TLSCertFile            string            `json:"tlsCertFile"`
+	TLSKeyFile             string            `json:"tlsKeyFile"`
+	Shell                  ShellConfig       `json:"shell"`
+	Database               DatabaseConfig    `json:"database"`
+	AgentID                string            `json:"agentId"`
+	Password               string            `json:"password"`
+	Controllers            map[string]string `json:"controllers"`
+	ControllerCertificates map[string]string `json:"controllerCertificates"`
+	WorkDir                string            `json:"workDir"`
+	MaxConcurrency         int               `json:"maxConcurrency"`
+	Directories            map[string]string `json:"authorizedDirectories"`
+	RedactEnv              []string          `json:"redactEnv"`
+	SystemTools            []string          `json:"systemTools"`
 }
 
 type Runtime struct {
+	tlsConfig   *tls.Config
 	config      Config
 	root        string
 	work        string
@@ -73,6 +76,10 @@ func Open(root, version string, config Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	tlsConfig, err := config.serverTLS()
+	if err != nil {
+		return nil, err
+	}
 	work := config.WorkDir
 	if work == "" {
 		work = filepath.Join(root, "workspaces")
@@ -106,7 +113,7 @@ func Open(root, version string, config Config) (*Runtime, error) {
 		return nil, err
 	}
 	r := &Runtime{
-		config: config, root: root, work: work, version: version, controllers: make(map[string]*controller),
+		config: config, tlsConfig: tlsConfig, root: root, work: work, version: version, controllers: make(map[string]*controller),
 		inUse: make(map[p.ToolRef]int), release: locked,
 	}
 	if config.Database.Enabled {

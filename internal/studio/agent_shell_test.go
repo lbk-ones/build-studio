@@ -2,6 +2,7 @@ package studio
 
 import (
 	"context"
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -53,7 +54,7 @@ func TestDesktopAgentShellSession(t *testing.T) {
 	s.agents = newAgentConnections(s)
 	defer s.agents.close()
 	nodeID := p.ID()
-	session := &agentSession{conn: ws, client: agentwire.NewClient("http://localhost", nodeID, ""), ready: true}
+	session := &agentSession{conn: ws, client: agentwire.NewClient("http://localhost", nodeID, "", nil, tls.Certificate{}), ready: true}
 	session.last.Store(time.Now().Unix())
 	s.agents.sessions[nodeID] = session
 	refused := func(name string) {
@@ -65,7 +66,7 @@ func TestDesktopAgentShellSession(t *testing.T) {
 	session.shellPolicy = &p.ShellPolicy{Enabled: true, Commands: []string{"disk"}}
 	refused("disk") // 即使节点上报已启用，控制端也不能向 HTTP 地址发送命令。
 	session.shellPolicy = nil
-	session.client = agentwire.NewClient(server.URL, nodeID, "")
+	session.client = agentwire.NewClient(server.URL, nodeID, "", nil, tls.Certificate{})
 	defer session.client.Close()
 	refused("disk") // 老版本 Agent 未上报能力。
 	session.shellPolicy = &p.ShellPolicy{Commands: []string{"disk"}}

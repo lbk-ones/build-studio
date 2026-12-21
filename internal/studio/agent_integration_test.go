@@ -2,8 +2,12 @@ package studio
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +28,37 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
+func testServerCertificate(t *testing.T) *AgentCertificate {
+	t.Helper()
+	cert, err := GenerateAgentCertificate("127.0.0.1", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+func testClientCertificate(t *testing.T, s *Studio, id string) string {
+	t.Helper()
+	cert, err := s.AgentControllerCertificate(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+func testAgentHTTP(t *testing.T, server *AgentCertificate, identity ...tls.Certificate) *http.Client {
+	t.Helper()
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(server.PEM)) {
+		t.Fatal("invalid server certificate")
+	}
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+		RootCAs: roots, Certificates: identity,
+	}}, Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	return client
+}
+
 func TestOneAgentServesTwoControllers(t *testing.T) {
 	first, err := Open(t.TempDir(), nil)
 	if err != nil {
@@ -41,11 +76,15 @@ func TestOneAgentServesTwoControllers(t *testing.T) {
 	}
 	defer listener.Close()
 	credentials := make(map[string]string)
+	cert := testServerCertificate(t)
+	pins := make(map[string]string)
 	add := func(s *Studio) string {
 		t.Helper()
 		password := s.GenerateAgentPassword()
-		node, err := s.AddAgent(AgentNodeRequest{ID: p.ID(), Name: "shared", MaxConcurrency: 2, Enabled: true,
-			Address: "http://" + listener.Addr().String(), Password: password})
+		id := p.ID()
+		pins[id] = testClientCertificate(t, s, id)
+		node, err := s.AddAgent(AgentNodeRequest{ID: id, Name: "shared", MaxConcurrency: 2, Enabled: true,
+			Address: "https://" + listener.Addr().String(), Password: password, TLSCertificate: &cert.PEM})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -55,6 +94,7 @@ func TestOneAgentServesTwoControllers(t *testing.T) {
 	firstID, secondID := add(first), add(second)
 	agent, err := agentruntime.Open(t.TempDir(), "multi-test", agentruntime.Config{
 		Listen: listener.Addr().String(), Controllers: credentials, MaxConcurrency: 2,
+		TLSCertFile: cert.CertificatePath, TLSKeyFile: cert.KeyPath, ControllerCertificates: pins,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +110,26 @@ func TestOneAgentServesTwoControllers(t *testing.T) {
 		agent.Close()
 	}()
 	waitAgent(t, ctx, func() bool { return first.agents.online(firstID) && second.agents.online(secondID) })
+	_, identity, err := first.controllerIdentity(firstID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testAgentHTTP(t, cert, identity)
+	for _, route := range []string{p.WebSocketPath, p.TransfersPath} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+listener.Addr().String()+route, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth(secondID, credentials[secondID])
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("controller A certificate used with B credentials: %s", resp.Status)
+		}
+	}
 	cmd := "sh"
 	waitArgs, buildArgs := []string{"-c", "echo first-controller; exec sleep 30"},
 		[]string{"-c", "echo second-controller; echo second-controller > artifact.txt"}
@@ -151,7 +211,8 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	address := "http://" + listener.Addr().String()
+	address := "https://" + listener.Addr().String()
+	cert := testServerCertificate(t)
 	template, err := s.CreateAgentConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +223,7 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	}
 	password := generated.Password
 	node, err := s.AddAgent(AgentNodeRequest{ID: generated.AgentID, Name: "builder", Tags: []string{"ci"}, MaxConcurrency: 2,
-		Enabled: true, Address: address, Password: password})
+		Enabled: true, Address: address, Password: password, TLSCertificate: &cert.PEM})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,6 +234,7 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	agentRoot := t.TempDir()
 	source := t.TempDir()
 	config := agentruntime.Config{Listen: listener.Addr().String(), AgentID: nodeID, Password: password,
+		TLSCertFile: cert.CertificatePath, TLSKeyFile: cert.KeyPath, ControllerCertificates: generated.ControllerCertificates,
 		MaxConcurrency: 2, RedactEnv: []string{"BUILDSTUDIO_TEST_SECRET"},
 		Directories: map[string]string{"fixture": source}}
 	t.Setenv("BUILDSTUDIO_TEST_SECRET", "secret-test-value")
@@ -202,13 +264,18 @@ func TestRemoteAgentBuildAndRecovery(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "builder") || !strings.Contains(err.Error(), "go 0.0.0") {
 		t.Fatalf("expected the selected Agent and its missing tool version, got %v", err)
 	}
+	_, identity, err := s.controllerIdentity(nodeID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := testAgentHTTP(t, cert, identity)
 	for _, target := range []string{p.WebSocketPath, p.TransfersPath} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.SetBasicAuth(nodeID, "wrong-password")
-		response, err := http.DefaultClient.Do(req)
+		response, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -698,6 +765,18 @@ func TestAgentConfigCreationAndRegistration(t *testing.T) {
 	if !p.ValidID(config.AgentID) || config.Password == "" || config.Listen != "0.0.0.0:18765" {
 		t.Fatal("configuration template should include credentials and listen on 0.0.0.0:18765 by default")
 	}
+	public := config.ControllerCertificates[config.AgentID]
+	if public == "" || public != testClientCertificate(t, s, config.AgentID) || strings.Contains(template, "PRIVATE KEY") {
+		t.Fatal("template must contain only the public part of the persisted client identity")
+	}
+	row, err := s.db.Model("agent_controller_identity").Where("agent_id", config.AgentID).One()
+	if err != nil || row.IsEmpty() {
+		t.Fatal("missing client identity", err)
+	}
+	sealed, err := base64.StdEncoding.DecodeString(row["secret"].String())
+	if err != nil || len(sealed) == 0 || bytes.Contains(sealed, []byte("PRIVATE KEY")) {
+		t.Fatal("unencrypted client key")
+	}
 	if config.MaxConcurrency != 10 || config.Controllers == nil || config.Directories == nil || config.RedactEnv == nil || config.SystemTools == nil {
 		t.Fatal("configuration template should include all options and default to 10 concurrent builds")
 	}
@@ -718,7 +797,7 @@ func TestAgentConfigCreationAndRegistration(t *testing.T) {
 	if nodes, err := s.Agents(); err != nil || len(nodes) != 0 {
 		t.Fatalf("creating a template created a registered node: %d, %v", len(nodes), err)
 	}
-	request := AgentNodeRequest{Name: "Original", MaxConcurrency: 1, Address: "http://127.0.0.1:18765", Password: config.Password}
+	request := AgentNodeRequest{Name: "Original", MaxConcurrency: 1, Address: "https://127.0.0.1:18765", Password: config.Password}
 	if _, err := s.AddAgent(request); err == nil {
 		t.Fatal("registration succeeded without a node ID")
 	}
@@ -741,6 +820,12 @@ func TestAgentConfigCreationAndRegistration(t *testing.T) {
 	}
 	if err := s.DeleteAgent(node.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, _, err := s.controllerIdentity(node.ID, false); err == nil {
+		t.Fatal("removed node retained its client key")
+	}
+	if testClientCertificate(t, s, node.ID) == public {
+		t.Fatal("reused revoked identity")
 	}
 	request.Password = config.Password
 	node, err = s.AddAgent(request)
@@ -777,7 +862,7 @@ func TestLegacyAgentNodeKeepsIdentityWhenAddingDirectConnection(t *testing.T) {
 		t.Fatalf("legacy node: %+v, %v", nodes, err)
 	}
 	request := AgentNodeRequest{ID: original.ID, Name: original.Name, Tags: original.Tags,
-		MaxConcurrency: original.MaxConcurrency, Address: "http://127.0.0.1:18765", Password: s.GenerateAgentPassword()}
+		MaxConcurrency: original.MaxConcurrency, Address: "https://127.0.0.1:18765", Password: s.GenerateAgentPassword()}
 	saved, err := s.SaveAgent(request)
 	if err != nil || saved.ID != original.ID || saved.Address != request.Address || saved.Management != agentDisabled {
 		t.Fatalf("direct node: %+v, %v", saved, err)
@@ -834,10 +919,12 @@ func TestMain(m *testing.M) {
 
 func TestRemoteAgentProcessRestart(t *testing.T) {
 	if root := os.Getenv("BUILDSTUDIO_TEST_AGENT_CHILD"); root != "" {
-		agent, err := agentruntime.Open(root, "process-test", agentruntime.Config{
-			Listen: os.Getenv("BUILDSTUDIO_TEST_AGENT_LISTEN"), AgentID: os.Getenv("BUILDSTUDIO_TEST_AGENT_ID"),
-			Password: os.Getenv("BUILDSTUDIO_TEST_AGENT_PASSWORD"), SuperviseProcesses: true,
-		})
+		var cfg agentruntime.Config
+		if err := json.Unmarshal([]byte(os.Getenv("BUILDSTUDIO_TEST_AGENT_CONFIG")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		cfg.SuperviseProcesses = true
+		agent, err := agentruntime.Open(root, "process-test", cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -863,8 +950,18 @@ func TestRemoteAgentProcessRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	password := s.GenerateAgentPassword()
-	node, err := s.AddAgent(AgentNodeRequest{ID: p.ID(), Name: "process-restart", MaxConcurrency: 1,
-		Enabled: true, Address: "http://" + listen, Password: password})
+	cert := testServerCertificate(t)
+	cfg, err := s.defaultAgentConfig(p.ID(), password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Listen, cfg.TLSCertFile, cfg.TLSKeyFile = listen, cert.CertificatePath, cert.KeyPath
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := s.AddAgent(AgentNodeRequest{ID: cfg.AgentID, Name: "process-restart", MaxConcurrency: 1,
+		Enabled: true, Address: "https://" + listen, Password: password, TLSCertificate: &cert.PEM})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -876,7 +973,7 @@ func TestRemoteAgentProcessRestart(t *testing.T) {
 	}
 	runChild := func() *exec.Cmd {
 		cmd := exec.CommandContext(ctx, self, "-test.run=^TestRemoteAgentProcessRestart$")
-		cmd.Env = append(os.Environ(), "BUILDSTUDIO_TEST_AGENT_CHILD="+root, "BUILDSTUDIO_TEST_AGENT_LISTEN="+listen, "BUILDSTUDIO_TEST_AGENT_ID="+nodeID, "BUILDSTUDIO_TEST_AGENT_PASSWORD="+password)
+		cmd.Env = append(os.Environ(), "BUILDSTUDIO_TEST_AGENT_CHILD="+root, "BUILDSTUDIO_TEST_AGENT_CONFIG="+string(data))
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)

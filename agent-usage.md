@@ -2,6 +2,17 @@
 
 BuildStudio 桌面端负责预览、调度和保存执行记录。桌面端主动连接独立 Agent，并从 Agent 拉取制品。Agent 连接断开时，已接收的任务继续执行。
 
+**所有监听端口（默认 18765）仅接受 HTTPS 和 WSS，要求 TLS 1.3 双向认证及节点 ID、口令。** 每个控制端使用独立的客户端证书和私钥。新建模板和 SSH 一键部署会自动准备本机身份。升级已有节点请先完成下方的证书迁移。
+
+### 旧节点迁移到双向 TLS
+
+1. 等待所有控制端的任务结束。保留原数据目录、节点 ID 和口令，更新各桌面端。在「远程 Agent → 编辑节点」中点击「复制客户端证书配置」。每台控制端需分别操作。旧节点暂时离线是正常的，桌面端不会向明文或仅使用单向 TLS 的 Agent 发送口令。
+2. 把各台复制的 JSON 中的 ID 和证书合并到远端 `agent.json` 的同一个 `controllerCertificates` 对象中。保留原 `agentId`、`password` 和 `controllers`。每个身份必须恰好有一张对应的公钥证书。不要把其他控制端的条目覆盖掉。
+3. 已使用 HTTPS 的节点沿用有效的服务器证书和私钥。原 HTTP 节点请先[配置服务器证书](#为节点生成证书)，把桌面端地址改为 HTTPS 并绑定服务器证书，建议同时轮换曾明文传输的口令。保存桌面端节点。
+4. 更新 Agent 并重启，逐台测试连接。SSH 一键更新和重启会先检查远端 TLS 配置及本机证书绑定，缺失时会停止操作。原地更新不会改写 `agent.json`，请勿用覆盖部署代替迁移。
+
+客户端证书有效期为三年。私钥由桌面端加密保存在本机，配置中只有公钥证书。证书到期后再次点击「复制客户端证书配置」会签发新证书。更换电脑或移除节点后重新登记时，也需更新该 ID 的证书并重启 Agent，随后保存节点以重新连接。要撤销某个控制端，请在服务器上同时删除对应的身份凭据和证书并重启。仅从桌面端删除节点不会更改服务器配置。
+
 ## 构建与配置
 
 可从与控制端同版本的 GitHub Release 下载 `buildstudio-agent-` 开头的对应平台包。选择 Agent 所在机器的系统和 CPU 架构。也可在仓库根目录用 Go 独立构建 Agent。
@@ -74,15 +85,18 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 
 ### 分步配置或添加已有节点
 
-1. 配置新 Agent 时，在桌面端「远程 Agent」点击「创建节点」，复制包含固定 `agentId` 和随机 `password` 的 JSON 模板。生成模板只准备配置。已有 Agent 直接使用原配置。
+1. 在桌面端「远程 Agent」点击「创建节点」，复制包含固定 `agentId`、随机 `password` 和 `controllerCertificates` 的 JSON 模板。生成模板时会在本机保存客户端身份。已有节点按上方迁移步骤操作。
 2. 在远程机器保存模板为 `agent.json`。`listen` 默认是 `0.0.0.0:18765`，监听所有 IPv4 网卡。只供本机访问时可改为 `127.0.0.1:18765`。默认数据目录位于运行用户配置目录的 `BuildStudioAgent` 下，也可用 `--home` 指定绝对路径。
-3. 启动 `buildstudio-agent --home <绝对路径>`。回到桌面端点击「添加节点」，填写 Agent 地址（例如 `http://192.168.1.10:18765`）、原节点 ID 和口令，保存后点击「测试连接」。HTTP 和 WebSocket 共用监听端口与 Basic 凭据。把明文 HTTP 连接部署在受信内网或 VPN 中。
+3. [准备服务器证书和私钥](#为节点生成证书)，填写两个文件的绝对路径。启动 `buildstudio-agent --home <绝对路径>`。在生成模板的桌面端点击「添加节点」，填写 Agent 地址（例如 `https://192.168.1.10:18765`）、原节点 ID 和口令。使用自签名服务器证书时选择对应的 `server.crt`，保存并测试连接。
 
 ```json
 {
   "listen": "0.0.0.0:18765",
-  "tlsCertFile": "",
-  "tlsKeyFile": "",
+  "tlsCertFile": "/opt/buildstudio-agent/server.crt",
+  "tlsKeyFile": "/opt/buildstudio-agent/server.key",
+  "controllerCertificates": {
+    "0123456789abcdef0123456789abcdef": "从本机模板保留完整的 PEM 客户端公钥证书"
+  },
   "shell": { "enabled": false, "allowlistEnabled": false, "allowlist": {} },
   "agentId": "0123456789abcdef0123456789abcdef",
   "password": "从创建节点的 JSON 模板复制",
@@ -96,8 +110,6 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 ```
 
 `BUILD_STUDIO_AGENT_PASSWORD` 可覆盖配置文件中的口令。使用环境变量时可省略 `password` 字段。编辑现有节点时，口令留空沿用已保存值。更换口令时，在两端填写同一个新口令，沿用原节点 ID，并重启 Agent。
-
-从旧版升级时，等在途任务完成后更新两端。在原节点填写直连地址和口令，Agent 继续使用原数据目录与节点 ID。这样可保留标签配置、任务历史、已归档制品和托管工具。
 
 `workDir` 可设置任务工作区根目录的绝对路径。`authorizedDirectories` 是别名到绝对目录的映射，例如 `{"source":"D:/checkout"}`。`systemTools` 可补充需要通过节点 `PATH` 探测的工具名称。`redactEnv` 可列出用于日志脱敏的节点环境变量名称。控制端和 Agent 两侧并发限制同时生效。
 
@@ -165,7 +177,7 @@ Agent 以启动它的账户权限执行构建。长期运行时为该账户单�
 
 1. 在服务器上更新 Agent，把下面的字段合并到原有的 `agent.json`。保留原有身份、工作目录和其他配置。证书和私钥使用 PEM 格式，可按上面的步骤生成并绑定证书。
 2. 按服务器上的实际路径填写白名单。键是命令别名，值的第一项是程序绝对路径，其余项是各自独立的固定参数。Windows 可用 `"hostname": ["C:/Windows/System32/hostname.exe"]`。不要将口令写入别名或参数。
-3. 在空闲时重启 Agent。启用 TLS 后原端口只接受 HTTPS 和 WSS。所有控制端都要将节点地址改为 HTTPS，如 `https://builder.example.com:18765`。如果旧口令曾经通过明文网络传输，建议同时轮换口令。
+3. 确认已为所有控制端配置 `controllerCertificates`，在空闲时重启 Agent。所有控制端都要使用 HTTPS 地址，如 `https://builder.example.com:18765`。如果旧口令曾经通过明文网络传输，建议同时轮换口令。
 4. 在「Agent Shell」中点击可用节点的卡片，或从「远程 Agent」的节点详情直接进入。选择命令或输入别名，按 Enter 执行。Tab 补全唯一匹配项，上下方向键可查找本次页面内的历史命令。返回列表不会中止运行中的命令，重新打开该节点可继续查看输出。
 
 ```json
@@ -191,11 +203,17 @@ Agent 启用 Shell 时必须配置 TLS 证书对。连接使用 TLS 1.3 会话�
 
 节点 ID 按控制端登记的 Agent 节点分配，在「远程运维 → 远程 Agent」可查看。编辑节点或重连会沿用原 ID。移除后可用原 ID 重新添加，继续关联原执行历史。
 
-在每个控制端的「远程 Agent」点击「创建节点」，分别生成节点 ID 和连接口令。把各组 ID 和口令登记在 Agent 的 `controllers` 对象里。启动 Agent 后，在各控制端通过「添加节点」登记同一个 Agent 地址与各自的 ID 和口令。下例适用于新建 Agent，节点 ID 和口令使用各控制端实际生成的值。
+在每个控制端的「远程 Agent」点击「创建节点」，分别生成 ID、连接口令和客户端证书。把各组 ID 和口令登记在 `controllers`，并把各自模板中的证书条目合并到 `controllerCertificates`。启动 Agent 后，各控制端登记同一个 HTTPS 地址，验证相同的服务器证书，使用各自的身份。下例中的口令、证书和 ID 均需替换为各控制端生成的值。
 
 ```json
 {
   "listen": "192.168.1.10:18765",
+  "tlsCertFile": "/opt/buildstudio-agent/server.crt",
+  "tlsKeyFile": "/opt/buildstudio-agent/server.key",
+  "controllerCertificates": {
+    "0123456789abcdef0123456789abcdef": "第一台控制端的 PEM 客户端证书",
+    "fedcba9876543210fedcba9876543210": "第二台控制端的 PEM 客户端证书"
+  },
   "maxConcurrency": 2,
   "controllers": {
     "0123456789abcdef0123456789abcdef": "第一台控制端生成的口令",

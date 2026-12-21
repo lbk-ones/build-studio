@@ -183,23 +183,34 @@ func (s *Studio) GenerateAgentPassword() string {
 }
 
 func (s *Studio) CreateAgentConfig() (string, error) {
-	data, err := json.MarshalIndent(defaultAgentConfig(p.ID(), s.GenerateAgentPassword()), "", "  ")
+	config, err := s.defaultAgentConfig(p.ID(), s.GenerateAgentPassword())
+	if err != nil {
+		return "", err
+	}
+	data, err := json.MarshalIndent(config, "", "  ")
 	return string(data), err
 }
 
-func defaultAgentConfig(id, password string) agentruntime.Config {
-	return agentruntime.Config{
-		Listen:         "0.0.0.0:18765",
-		Shell:          agentruntime.ShellConfig{Allowlist: map[string][]string{}},
-		Database:       agentruntime.DatabaseConfig{MaxSessions: 6, IdleMinutes: 30, AllowedHosts: []string{}},
-		AgentID:        id,
-		Password:       password,
-		Controllers:    map[string]string{},
-		MaxConcurrency: 10,
-		Directories:    map[string]string{},
-		RedactEnv:      []string{},
-		SystemTools:    []string{},
+func (s *Studio) defaultAgentConfig(id, password string) (agentruntime.Config, error) {
+	cert, err := s.AgentControllerCertificate(id)
+	if err != nil {
+		return agentruntime.Config{}, err
 	}
+	return agentruntime.Config{
+		Listen:                 "0.0.0.0:18765",
+		TLSCertFile:            "server.crt",
+		TLSKeyFile:             "server.key",
+		ControllerCertificates: map[string]string{id: cert},
+		Shell:                  agentruntime.ShellConfig{Allowlist: map[string][]string{}},
+		Database:               agentruntime.DatabaseConfig{MaxSessions: 6, IdleMinutes: 30, AllowedHosts: []string{}},
+		AgentID:                id,
+		Password:               password,
+		Controllers:            map[string]string{},
+		MaxConcurrency:         10,
+		Directories:            map[string]string{},
+		RedactEnv:              []string{},
+		SystemTools:            []string{},
+	}, nil
 }
 
 func (s *Studio) AddAgent(request AgentNodeRequest) (AgentNode, error) {
@@ -375,6 +386,9 @@ func revokeAgent(tx gdb.TX, agentID, expectedAddress string) error {
 	if _, err := tx.Model("agent_connection").Where("agent_id", agentID).Delete(); err != nil {
 		return err
 	}
+	if _, err := tx.Model("agent_controller_identity").Where("agent_id", agentID).Delete(); err != nil {
+		return err
+	}
 	// Keep the user's connections and SQL favorites available for reassignment.
 	// A re-registered node must never inherit the original database passwords.
 	if _, err := tx.Exec("UPDATE agent_database_profile SET secret='', record=json_set(record,'$.hasPassword',json('false')) WHERE agent_id=?", agentID); err != nil {
@@ -424,7 +438,17 @@ func (g *agentConnections) reportConnection(nodeID string, link *agentLink, prob
 }
 
 func (g *agentConnections) connect(ctx context.Context, node AgentNode, link *agentLink) {
+	// 旧数据库可能保留 HTTP 地址，不能在自动重连时发送口令。
+	if _, err := agentwire.NormalizeAddress(node.Address); err != nil {
+		g.reportConnection(node.ID, link, err.Error())
+		return
+	}
 	certificate, err := node.TLSCertificate.forEndpoint(node.Address)
+	if err != nil {
+		g.reportConnection(node.ID, link, err.Error())
+		return
+	}
+	_, identity, err := g.studio.controllerIdentity(node.ID, false)
 	if err != nil {
 		g.reportConnection(node.ID, link, err.Error())
 		return
@@ -444,7 +468,7 @@ func (g *agentConnections) connect(ctx context.Context, node AgentNode, link *ag
 		g.reportConnection(node.ID, link, "无法读取 Agent 口令，请重新设置")
 		return
 	}
-	client := agentwire.NewClientWithCertificate(node.Address, node.ID, string(secret), certificate)
+	client := agentwire.NewClient(node.Address, node.ID, string(secret), certificate, identity)
 	clear(secret)
 	defer client.Close()
 	delay := time.Second

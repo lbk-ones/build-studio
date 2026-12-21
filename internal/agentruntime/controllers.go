@@ -12,7 +12,7 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
-// controller 保存一个通过 Basic 认证的节点身份及其独立的运行状态。
+// controller 保存一个通过双向 TLS 和 Basic 认证的节点身份及其独立的运行状态。
 // work 是任务工作目录，journal 存放任务和命令日志，incoming 存放接收中的文件。
 // transferMu 协调传输，tasks、running 和 operations 分别记录任务、取消函数和工具链操作进度。
 type controller struct {

@@ -174,7 +174,8 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 		var cfg agentruntime.Config
 		data, err := read("agent.json")
 		if err != nil || json.Unmarshal(data, &cfg) != nil || cfg.Listen != "0.0.0.0:"+port ||
-			cfg.TLSCertFile != "server.crt" || cfg.TLSKeyFile != "server.key" {
+			cfg.TLSCertFile != "server.crt" || cfg.TLSKeyFile != "server.key" ||
+			cfg.ControllerCertificates[cfg.AgentID] == "" || bytes.Contains(data, []byte("PRIVATE KEY")) {
 			return errors.New("unexpected configuration")
 		}
 		if initial && (cfg.Shell.Enabled != wantShell || cfg.Shell.AllowlistEnabled) {
@@ -716,6 +717,7 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 			bytes.Replace(original, []byte(node.ID), []byte(p.ID()), 1),
 			bytes.Replace(original, []byte("0.0.0.0:"+port), []byte("bad listen"), 1),
 			bytes.Replace(original, []byte("server.key"), nil, 1),
+			bytes.Replace(original, []byte("controllerCertificates"), []byte("missingCertificates"), 1),
 		} {
 			writeConfig(invalid)
 			if _, err := restart(); err == nil || !strings.Contains(err.Error(), "agent.json") || strings.Contains(err.Error(), node.Password) {

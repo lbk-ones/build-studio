@@ -15,7 +15,9 @@
     <dt><code>systemTools</code></dt>
     <dd>要从 Agent 的 <code>PATH</code> 额外检测的命令名。</dd>
     <dt><code>tlsCertFile</code> / <code>tlsKeyFile</code></dt>
-    <dd>服务器上的证书和私钥路径。手动部署建议用绝对路径，SSH 部署相对于 Agent 工作目录。两项都填写时启用 HTTPS。</dd>
+    <dd>必填。服务器证书和私钥路径，手动部署建议用绝对路径，SSH 部署相对于 Agent 工作目录。仅支持 HTTPS 和 WSS。</dd>
+    <dt><code>controllerCertificates</code></dt>
+    <dd>每个节点 ID 必须有一张对应的客户端公钥证书，包括顶层 agentId。私钥仅在各控制端本机加密保存。</dd>
     <dt><code>database.enabled</code></dt>
     <dd>通过 Agent 中转数据库操作。默认关闭，开启后需要 HTTPS 和 JDK 17+。可用 <code>database.java</code> 指定 Java 可执行文件的绝对路径。</dd>
     <dt><code>database.allowedHosts</code></dt>
@@ -32,7 +34,7 @@
   <p class="agent-controllers-hint">
     <strong><code>controllers</code>（额外控制端）</strong><br />
     控制端就是连接 Agent 的 Build Studio 桌面端。只有一个桌面端时保留 <code>{}</code>。
-    多个桌面端共用时，把其他桌面端生成的凭据填在这里，键填 <code>agentId</code>，值填 <code>password</code>。ID 和口令各自都不能重复。
+    多个桌面端共用时，把其他桌面端生成的凭据填在这里，键填 <code>agentId</code>，值填 <code>password</code>。同时将各自的证书条目合并到 <code>controllerCertificates</code>。ID、密钥和口令不能重复。
   </p>
 </template>
 

@@ -22,7 +22,7 @@ func TestGitPresetCheckout(t *testing.T) {
 		t.Skip("requires GitHub release and repository access")
 	}
 	id := p.ID()
-	agent, err := Open(filepath.Join(t.TempDir(), "git test"), "git-test", Config{Listen: "127.0.0.1:0", AgentID: id, Password: "git-test-password"})
+	agent, err := Open(filepath.Join(t.TempDir(), "git test"), "git-test", testAgentConfig(t, id, "git-test-password"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestCheckoutUsesApprovedCommit(t *testing.T) {
 	}
 	t.Setenv("GIT_SSL_CAINFO", ca)
 	agentID := p.ID()
-	agent, err := Open(root, "git-test", Config{Listen: "127.0.0.1:0", AgentID: agentID, Password: "git-test-password"})
+	agent, err := Open(root, "git-test", testAgentConfig(t, agentID, "git-test-password"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,6 +46,10 @@ export function AddToolVersion(name: string, version: string, path: string): $Ca
     return $Call.ByID(3732063747, name, version, path);
 }
 
+export function AgentControllerCertificate(id: string): $CancellablePromise<string> {
+    return $Call.ByID(3869769924, id);
+}
+
 export function AgentExecutions(id: string, page: number): $CancellablePromise<studio$0.AgentExecutionPage> {
     return $Call.ByID(547089610, id, page);
 }

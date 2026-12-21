@@ -2,6 +2,8 @@ package agentruntime
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -26,16 +28,18 @@ func TestLegacyTasksAndTransfersStayWithTheirController(t *testing.T) {
 	if _, err := createTaskJournal(legacyDir, storedTask{TaskRef: ref}); err != nil {
 		t.Fatal(err)
 	}
-	config := Config{Listen: "127.0.0.1:0", AgentID: first, Password: firstPassword,
-		Controllers: map[string]string{second: secondPassword}}
+	config := testAgentConfig(t, first, firstPassword)
+	config.Controllers = map[string]string{second: secondPassword}
+	registerTestController(t, &config, second)
 	agent, err := Open(root, "test", config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	agent.Close()
 
-	agent, err = Open(root, "test", Config{Listen: config.Listen,
-		Controllers: map[string]string{second: secondPassword, first: firstPassword}})
+	config.AgentID, config.Password = "", ""
+	config.Controllers[first] = firstPassword
+	agent, err = Open(root, "test", config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +61,11 @@ func TestLegacyTasksAndTransfersStayWithTheirController(t *testing.T) {
 	request := func(node, password, method, path, token string, body []byte) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, p.TransfersPath+path, bytes.NewReader(body))
+		cert, err := agentwire.ParseControllerCertificate(node, config.ControllerCertificates[node])
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}, VerifiedChains: [][]*x509.Certificate{{cert}}}
 		req.SetBasicAuth(node, password)
 		req.Header.Set(agentwire.TransferTokenHeader, token)
 		recorder := httptest.NewRecorder()

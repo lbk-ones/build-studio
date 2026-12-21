@@ -42,7 +42,7 @@ func TestMonitorHeartbeat(t *testing.T) {
 	}
 	defer s.Close()
 	node, err := s.AddAgent(AgentNodeRequest{ID: p.ID(), Name: "monitor", MaxConcurrency: 2, Enabled: true,
-		Address: "http://127.0.0.1:1", Password: s.GenerateAgentPassword()})
+		Address: "https://127.0.0.1:1", Password: s.GenerateAgentPassword()})
 	if err != nil {
 		t.Fatal(err)
 	}

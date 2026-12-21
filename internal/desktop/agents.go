@@ -27,6 +27,10 @@ func (s *Service) SaveAgent(request studio.AgentNodeRequest) (studio.AgentNode, 
 
 func (s *Service) CreateAgentConfig() (string, error) { return s.core.CreateAgentConfig() }
 
+func (s *Service) AgentControllerCertificate(id string) (string, error) {
+	return s.core.AgentControllerCertificate(id)
+}
+
 func (s *Service) DeleteAgent(id string) error { return s.core.DeleteAgent(id) }
 
 func (s *Service) TestAgent(ctx context.Context, id string) error { return s.core.TestAgent(ctx, id) }

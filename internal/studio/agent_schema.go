@@ -9,6 +9,12 @@ CREATE TABLE IF NOT EXISTS agent_connection (
 	agent_id TEXT PRIMARY KEY REFERENCES agent_node(id) ON DELETE CASCADE,
 	secret TEXT NOT NULL
 );
+-- 创建模板时还没有登记节点，客户端身份需要先于 agent_node 保存。
+CREATE TABLE IF NOT EXISTS agent_controller_identity (
+	agent_id TEXT PRIMARY KEY,
+	certificate TEXT NOT NULL,
+	secret TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agent_database_profile (
 	id TEXT PRIMARY KEY,
 	agent_id TEXT NOT NULL REFERENCES agent_node(id),

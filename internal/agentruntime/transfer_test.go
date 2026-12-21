@@ -3,6 +3,7 @@ package agentruntime
 import (
 	"bytes"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,12 +24,14 @@ func TestIncomingPackageResumesFromSavedChunk(t *testing.T) {
 	data := bytes.Repeat([]byte{'a'}, int(agentwire.ChunkSize)+19)
 	manifest := p.Transfer{ID: p.ID(), Token: p.ID(), FileName: "source.zip", Direction: "download",
 		Size: int64(len(data)), ChunkSize: agentwire.ChunkSize, SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+	cfg := Config{Listen: "127.0.0.1:0", AgentID: nodeID, Password: password, TLSCertFile: "server.crt", TLSKeyFile: "server.key"}
+	identity := registerTestController(t, &cfg, nodeID)
 	openServer := func() (*httptest.Server, func()) {
-		agent, err := Open(root, "test", Config{Listen: "127.0.0.1:0", AgentID: nodeID, Password: password})
+		agent, err := Open(root, "test", cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			owner := agent.authorized(r)
 			if owner == nil {
 				http.Error(w, "authentication required", http.StatusUnauthorized)
@@ -36,6 +39,9 @@ func TestIncomingPackageResumesFromSavedChunk(t *testing.T) {
 			}
 			owner.transferHTTP(w, r)
 		}))
+		server.TLS = agent.tlsConfig.Clone()
+		server.StartTLS()
+		server.Client().Transport.(*http.Transport).TLSClientConfig.Certificates = []tls.Certificate{identity}
 		close := sync.OnceFunc(func() { server.Close(); agent.Close() })
 		t.Cleanup(close)
 		return server, close
@@ -82,7 +88,7 @@ func TestIncomingPackageResumesFromSavedChunk(t *testing.T) {
 	if err := os.WriteFile(filename, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	client := agentwire.NewClient(restarted.URL, nodeID, password)
+	client := agentwire.NewClient(restarted.URL, nodeID, password, restarted.Certificate(), identity)
 	defer client.Close()
 	var progress []p.ToolInstallProgress
 	if err := client.Upload(t.Context(), manifest, filename, func(update p.ToolInstallProgress) { progress = append(progress, update) }); err != nil {

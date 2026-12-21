@@ -245,7 +245,7 @@ func openStore(root string) (gdb.DB, error) {
 		"app_setting", "project", "project_import_history", "project_order", "project_pipeline",
 		"pipeline", "pipeline_version", "pipeline_tag", "execution", "artifact",
 		"toolchain", "tool_version", "custom_tool", "credential", "global_variable",
-		"agent_node", "agent_connection", databaseProfiles, "agent_remote_task", "agent_command", "agent_transfer",
+		"agent_node", "agent_connection", "agent_controller_identity", databaseProfiles, "agent_remote_task", "agent_command", "agent_transfer",
 	} {
 		if _, err := db.TableFields(ctx, table); err != nil {
 			db.Close(ctx)

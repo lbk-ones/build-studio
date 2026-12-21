@@ -44,6 +44,7 @@ export interface AgentTemplate {
   listen: string
   tlsCertFile: string
   tlsKeyFile: string
+  controllerCertificates: Record<string, string>
   shell: { enabled: boolean; allowlistEnabled: boolean; allowlist: Record<string, string[]> }
   database?: DatabaseSetup
 }

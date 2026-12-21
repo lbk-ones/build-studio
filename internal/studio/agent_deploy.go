@@ -134,7 +134,10 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 		return result, err
 	}
 	port := deployPort(node.Address)
-	config := defaultAgentConfig(node.ID, node.Password)
+	config, err := s.defaultAgentConfig(node.ID, node.Password)
+	if err != nil {
+		return result, err
+	}
 	// 仅一键新装默认开启原生终端。手动配置和原地更新沿用各自的 Shell 策略。
 	config.Shell.Enabled = request.ShellEnabled == nil || *request.ShellEnabled
 	config.Shell.AllowlistEnabled = false
@@ -143,8 +146,6 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 		listen = "::"
 	}
 	config.Listen = net.JoinHostPort(listen, port)
-	// 两种启动方式都将工作目录固定在新建的 Agent 目录中。
-	config.TLSCertFile, config.TLSKeyFile = "server.crt", "server.key"
 	if policy := request.Database; policy != nil && policy.Enabled {
 		config.Database.Enabled = true
 		config.Database.FileAccess = policy.FileAccess
@@ -242,7 +243,7 @@ func (s *Studio) DeployAgent(ctx context.Context, request AgentDeployRequest, ce
 	}
 	// 断开 SSH 后再测试，确保 Agent 不依赖部署用的会话。
 	_ = client.Close()
-	report("登记节点并绑定 HTTPS 证书")
+	report("登记节点并验证双向 TLS 证书")
 	if _, err := s.saveAgent(node, true, request.CredentialID, replaced); err != nil {
 		return result, fmt.Errorf("Agent 已在 %s 启动，但节点登记失败，请保留配置并手动添加：%w", target.dir, err)
 	}

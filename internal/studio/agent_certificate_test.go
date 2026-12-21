@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -126,6 +127,16 @@ func TestAgentCertificateNodeTrust(t *testing.T) {
 	}
 	defer listener.Close()
 	config := agentruntime.Config{AgentID: p.ID(), Password: "test-password", Listen: listener.Addr().String(), TLSCertFile: cert.CertificatePath, TLSKeyFile: cert.KeyPath}
+	studio, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer studio.Close()
+	config.ControllerCertificates = map[string]string{config.AgentID: testClientCertificate(t, studio, config.AgentID)}
+	_, identity, err := studio.controllerIdentity(config.AgentID, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	agent, err := agentruntime.Open(t.TempDir(), "test", config)
 	if err != nil {
 		t.Fatal(err)
@@ -147,8 +158,8 @@ func TestAgentCertificateNodeTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, client := range []*agentwire.Client{
-		agentwire.NewClient(address, config.AgentID, config.Password),
-		agentwire.NewClientWithCertificate(address, config.AgentID, config.Password, wrong),
+		agentwire.NewClient(address, config.AgentID, config.Password, nil, identity),
+		agentwire.NewClient(address, config.AgentID, config.Password, wrong, identity),
 	} {
 		defer client.Close()
 		if ws, err := client.Dial(ctx); err == nil {
@@ -156,11 +167,32 @@ func TestAgentCertificateNodeTrust(t *testing.T) {
 			t.Fatal("untrusted agent accepted")
 		}
 	}
-	studio, err := Open(t.TempDir(), nil)
+	// 同一 ID 新签发的证书也不受信任。两种情形都应在 TLS 层失败，不能返回业务 HTTP 响应。
+	public, key, err := agentwire.GenerateControllerCertificate(config.AgentID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer studio.Close()
+	stranger, err := tls.X509KeyPair([]byte(public), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range []*http.Client{testAgentHTTP(t, cert), testAgentHTTP(t, cert, stranger)} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+p.WebSocketPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth(config.AgentID, config.Password)
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+			t.Fatalf("unregistered client reached HTTP: %s", resp.Status)
+		}
+	}
+	if resp, err := http.Get("http://" + config.Listen + p.WebSocketPath); err == nil {
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("plaintext reached HTTP handler: %s", resp.Status)
+		}
+	}
 	request := AgentNodeRequest{ID: config.AgentID, Name: "TLS test", MaxConcurrency: 1, Address: address, Password: config.Password, TLSCertificate: &cert.PEM, Enabled: true}
 	node, err := studio.AddAgent(request)
 	if err != nil {
@@ -189,6 +221,10 @@ func TestAgentCertificateNodeTrust(t *testing.T) {
 		t.Fatal("pinned certificate became plaintext")
 	}
 	request.TLSCertificate = new(string)
+	if _, err := studio.SaveAgent(request); err == nil {
+		t.Fatal("unbound plaintext node accepted")
+	}
+	request.Address = address
 	node, err = studio.SaveAgent(request)
 	if err != nil || node.TLSCertificate != nil {
 		t.Fatal("failed to clear certificate", err)
