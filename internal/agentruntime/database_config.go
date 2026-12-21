@@ -81,20 +81,27 @@ func (r *Runtime) databaseTarget(owner string, e agentwire.DatabaseEndpoint) (st
 	if e.Database == ":memory:" {
 		return e.Database, nil
 	}
+	if !p.ValidID(owner) {
+		return "", errors.New("无效的控制端标识")
+	}
+	return managedDatabaseFile(r.root, owner, e, d.ReadOnly || e.ReadOnly)
+}
+
+// A bare file name belongs to a private directory of the requesting controller
+// or to the desktop. The remote entry point never accepts an absolute path.
+func managedDatabaseFile(root, owner string, e agentwire.DatabaseEndpoint, readOnly bool) (string, error) {
 	file := e.Database
 	if e.Engine == "h2" {
 		file = dbdrivers.H2BaseName(file)
 	}
-	if !p.ValidID(owner) || !filepath.IsLocal(file) || file == "" || strings.HasPrefix(file, ".") ||
+	if !filepath.IsLocal(file) || file == "" || strings.HasPrefix(file, ".") ||
 		strings.ContainsAny(file, "/\\:;?%#&\x00\r\n") || strings.TrimSpace(file) != file || strings.HasSuffix(file, ".") || len(file) > 180 {
 		return "", errors.New("请填写独立数据库文件名，不含目录、分隔符或连接参数")
 	}
 	// The configured Agent root is trusted. Check each child before creating
 	// its descendants. Comparing absolute strings after EvalSymlinks rejects
 	// normal Windows paths with a different case or a redirected home directory.
-	dir := r.root
-	readOnly := d.ReadOnly || e.ReadOnly
-	missing := errors.New("只读连接需要 Agent 上已有的数据库文件")
+	dir := root
 	for _, segment := range []string{"database", "files", owner} {
 		dir = filepath.Join(dir, segment)
 		if !readOnly {
@@ -104,21 +111,26 @@ func (r *Runtime) databaseTarget(owner string, e agentwire.DatabaseEndpoint) (st
 		}
 		info, err := os.Lstat(dir)
 		if readOnly && os.IsNotExist(err) {
-			return "", missing
+			return "", errMissingDatabaseFile
 		}
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 			return "", errors.New("数据库文件目录不能经过符号链接")
 		}
 	}
-	path := filepath.Join(dir, file)
+	return checkDatabaseFile(filepath.Join(dir, file), e.Engine, readOnly)
+}
+
+var errMissingDatabaseFile = errors.New("只读连接需要已有的数据库文件")
+
+func checkDatabaseFile(path, engine string, readOnly bool) (string, error) {
 	required := path
-	if e.Engine == "h2" {
+	if engine == "h2" {
 		required += ".mv.db"
 	}
 	for _, suffix := range []string{"", ".mv.db", ".trace.db", ".lock.db", ".temp.db", "-journal", "-wal", "-shm"} {
 		fi, err := os.Lstat(path + suffix)
 		if readOnly && path+suffix == required && os.IsNotExist(err) {
-			return "", missing
+			return "", errMissingDatabaseFile
 		}
 		if err != nil && !os.IsNotExist(err) || err == nil && !fi.Mode().IsRegular() {
 			return "", errors.New("数据库路径必须是普通文件，不能是目录或符号链接")

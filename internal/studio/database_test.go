@@ -521,7 +521,7 @@ func verifyFileRoundTrip(t *testing.T, s *Studio, sid string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("streamed %d rows (%d bytes) in %s over Agent WSS", result.Rows, stat.Size(), elapsed.Round(time.Millisecond))
+	t.Logf("streamed %d rows (%d bytes) in %s", result.Rows, stat.Size(), elapsed.Round(time.Millisecond))
 	source, preview, err := PreviewDatabaseFile(path, opt)
 	if err != nil || len(preview.Rows) != 8 || *preview.Rows[0][0] != "1" {
 		t.Fatal("preview", err)
@@ -543,7 +543,7 @@ func verifyFileRoundTrip(t *testing.T, s *Studio, sid string) {
 	if err != nil || result.Rows != 50000 || result.InTransaction {
 		t.Fatalf("full import: %+v %v", result, err)
 	}
-	t.Logf("imported %d rows in %s over Agent WSS", result.Rows, time.Since(start).Round(time.Millisecond))
+	t.Logf("imported %d rows in %s", result.Rows, time.Since(start).Round(time.Millisecond))
 	check, err := s.DatabaseRun(ctx, sid, p.DBRequest{Action: "query", SQL: "SELECT COUNT(*),MIN(id),MAX(id),SUM(LENGTH(label)) FROM sample WHERE id>0"})
 	if err != nil || len(check.Rows) != 1 || *check.Rows[0][0] != "50000" || *check.Rows[0][1] != "1" ||
 		*check.Rows[0][2] != "50000" || *check.Rows[0][3] != "3600000" {

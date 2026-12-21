@@ -1,6 +1,6 @@
 import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { errorText } from '../studio'
-import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response } from './api'
+import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response, type Script } from './api'
 import { dialect, objectKey, sqlEngine, tableSQL } from './dialect'
 import { appendPage, dropCursor, makeResult, touch, trimResults, type Result } from './paging'
 import { splitSQL, type RunMode, type Statement } from './sqlScript'
@@ -30,6 +30,7 @@ export type Tab = {
   origin: string
   kind: 'query' | 'table' | 'object'
   sql: string
+  script?: Script
   table?: DBObject
   detail: Detail
   description?: Response
@@ -39,6 +40,10 @@ export type Tab = {
   filter: string
   order: string
   error: string
+}
+
+export function hasDraft(item: Tab) {
+  return item.kind === 'query' && (item.script ? item.sql !== item.script.sql : !!item.sql.trim())
 }
 
 export function objectRequest(table: DBObject) {
@@ -91,7 +96,7 @@ export function useWorkspace(session: Session) {
     else if (!tabs.value.includes(editor.value)) editor.value = tabs.value.find(t => t.kind === 'query') ?? item
     if (result.value) touch(result.value)
   }, { flush: 'sync' })
-  watch(() => tabs.value.some(t => t.kind === 'query' && t.sql.trim().length > 0),
+  watch(() => tabs.value.some(hasDraft),
     value => { session.drafts = value }, { flush: 'sync' })
 
   // Each connection owns a single JDBC session. Serialize metadata, cursor

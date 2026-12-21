@@ -253,7 +253,7 @@ async function start() {
         </div>
         <template v-if="retrySQL">
           <pre>{{ retrySQL }}</pre>
-          <p class="file-note caution"><AlertTriangle :size="14" />将通过 Agent 重新执行上方 SQL，按页导出全部返回行。数据变化可能导致结果与当前页不同。</p>
+          <p class="file-note caution"><AlertTriangle :size="14" />将使用当前连接重新执行上方 SQL，按页导出全部返回行。数据变化可能导致结果与当前页不同。</p>
           <el-checkbox v-model="confirmed" :disabled="busy">确认重新执行上方 SELECT 并导出</el-checkbox>
         </template>
         <p v-else class="file-note"><Check :size="14" />使用当前已读取的数据，不会重新执行 SQL。</p>

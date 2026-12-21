@@ -26,7 +26,7 @@ const server = await createServer({
       if (id === '@wailsio/runtime') return '\0mock:runtime'
     },
     load(id) {
-      if (id === '\0mock:api') return 'export const db = {}; export class DatabaseError extends Error {}'
+      if (id === '\0mock:api') return 'export const db = {}, localDatabaseID = "local"; export class DatabaseError extends Error {}'
       if (id === '\0mock:runtime') return 'export const Events = {}'
       if (id === '\0mock:studio') return 'export const api = {}, useStudio = () => ({}), copyText = () => {}, formatBytes = String;' +
         'export function errorText(error) { return error.message }'
@@ -55,6 +55,22 @@ function open(t, run, cancel) {
   t.after(() => scope.stop())
   return { session, ...scope.run(() => useWorkspace(session)) }
 }
+
+test('saved scripts open without executing and only unsaved edits require a close warning', t => {
+  const { session, newTab, tab } = open(t, () => assert.fail('script executed'))
+  const original = tab.value
+  const item = newTab('query', 'SELECT 1;\nSELECT 2;', undefined, 'report', 'shop')
+  assert.notEqual(original, item)
+  assert.equal(session.drafts, true)
+  item.script = { id: 'script1', sql: item.sql }
+  assert.equal(session.drafts, false)
+  item.sql = ''
+  assert.equal(session.drafts, true)
+  item.sql = item.script.sql
+  assert.equal(session.drafts, false)
+  original.sql = 'SELECT 3;'
+  assert.equal(session.drafts, true)
+})
 
 test('forward cursors allow previous/next without re-querying and release on close', async t => {
   const requests = []

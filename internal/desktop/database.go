@@ -52,3 +52,20 @@ func (s *Service) DatabaseNotes(id string) (string, error) { return s.core.Datab
 func (s *Service) DatabaseSaveNotes(ctx context.Context, id, notes string) error {
 	return s.core.DatabaseSaveNotes(ctx, id, notes)
 }
+
+func (s *Service) DatabaseScripts(profileID string) ([]studio.SQLScript, error) {
+	return s.core.DatabaseScripts(profileID)
+}
+func (s *Service) DatabaseReadScript(profileID, id string) (studio.SQLScript, error) {
+	return s.core.DatabaseReadScript(profileID, id)
+}
+func (s *Service) DatabaseStoreScript(ctx context.Context, script studio.SQLScript) (studio.SQLScript, error) {
+	return s.core.DatabaseStoreScript(ctx, script)
+}
+func (s *Service) DatabaseDeleteScript(ctx context.Context, profileID, id, revision string) error {
+	return s.core.DatabaseDeleteScript(ctx, profileID, id, revision)
+}
+
+func (s *Service) DatabasePickFile() (string, error) {
+	return s.app.Dialog.OpenFile().SetTitle("选择本机数据库文件").CanChooseFiles(true).CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection()
+}

@@ -92,6 +92,31 @@ func TestDatabaseFileTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestDatabaseLocalFileTargets(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(t.TempDir(), "report.db")
+	local := func(name string, readOnly bool) (string, error) {
+		return localDatabaseTarget(root, agentwire.DatabaseEndpoint{Engine: "sqlite", Database: name, ReadOnly: readOnly})
+	}
+	for _, invalid := range []string{"../other", "reports/db", file + "?mode=rw", file + ";other", root} {
+		if _, err := local(invalid, false); err == nil {
+			t.Errorf("invalid local path accepted: %q", invalid)
+		}
+	}
+	if _, err := local(file, true); err == nil {
+		t.Fatal("missing file accepted for read-only connection")
+	}
+	if target, err := local(file, false); err != nil || target != file {
+		t.Fatal(target, err)
+	}
+	r := &Runtime{root: root}
+	r.config.Database.FileAccess = true
+	if _, err := r.databaseTarget(p.ID(), agentwire.DatabaseEndpoint{Engine: "sqlite", Database: file}); err == nil {
+		t.Fatal("Agent gained access to absolute paths")
+	}
+}
+
 func TestDatabaseManagedJavaReservation(t *testing.T) {
 	r := &Runtime{root: t.TempDir(), inUse: make(map[p.ToolRef]int)}
 	add := func(version, release string) (p.ToolRef, string) {
@@ -121,8 +146,8 @@ func TestDatabaseManagedJavaReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.drivers = drivers
-	hub := databaseHub{runtime: r}
-	got, err := hub.execute(t.Context(), "", agentwire.DatabaseRequest{Operation: "drivers"})
+	hub := r.newDatabaseHub(t.Context(), p.ID(), nil, true)
+	got, err := hub.Execute(t.Context(), agentwire.DatabaseRequest{Operation: "drivers"}, nil)
 	if err != nil || len(got.Drivers) == 0 || len(r.inUse) != 0 {
 		t.Fatalf("list drivers: %v, held tools: %v", err, r.inUse)
 	}

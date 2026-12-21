@@ -17,7 +17,7 @@ final class Hive {
             int required = classFile.readUnsignedShort()-44;
             int actual = Runtime.version().feature();
             if (required>actual) throw new SQLException("当前 Hive 驱动需要 JDK "+required+
-                " 或更高版本，Agent 使用 JDK "+actual+"。请升级 Agent JDK 或切换到 Hive JDBC 4.1.0（JDK 17+）");
+                " 或更高版本，当前使用 JDK "+actual+"。请升级 JDK 或切换到 Hive JDBC 4.1.0（JDK 17+）");
         }
     }
 

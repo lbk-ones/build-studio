@@ -49,15 +49,8 @@ func H2BaseName(name string) string {
 	return name
 }
 
-// The caller controls which local paths the Agent may access. This additional
-// validation prevents file paths from introducing URI schemes or JDBC options.
-func fileURL(engine, database string) (string, error) {
-	if database == ":memory:" {
-		if engine == "h2" {
-			return "jdbc:h2:mem:buildstudio", nil
-		}
-		return "jdbc:sqlite::memory:", nil
-	}
+// ValidateFilePath prevents file paths from introducing URI schemes or JDBC options.
+func ValidateFilePath(database string) error {
 	volume := filepath.VolumeName(database)
 	path := database[len(volume):]
 	if !utf8.ValidString(database) || !filepath.IsAbs(database) ||
@@ -66,7 +59,20 @@ func fileURL(engine, database string) (string, error) {
 		strings.ContainsAny(path, `:;?#%&*|="`) || strings.IndexFunc(path, unicode.IsControl) >= 0 ||
 		strings.TrimSpace(database) != database || filepath.Clean(database) != filepath.FromSlash(database) ||
 		filepath.Dir(database) == filepath.Clean(database) || (filepath.Separator == '/' && strings.Contains(path, `\`)) {
-		return "", errors.New("仅支持 Agent 本地绝对路径或 :memory:，不能附带 JDBC 参数")
+		return errors.New("仅支持本地绝对路径或 :memory:，不能附带 JDBC 参数")
+	}
+	return nil
+}
+
+func fileURL(engine, database string) (string, error) {
+	if database == ":memory:" {
+		if engine == "h2" {
+			return "jdbc:h2:mem:buildstudio", nil
+		}
+		return "jdbc:sqlite::memory:", nil
+	}
+	if err := ValidateFilePath(database); err != nil {
+		return "", err
 	}
 	if engine == "sqlite" {
 		return "jdbc:sqlite:" + database, nil

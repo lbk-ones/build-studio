@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"build-studio/internal/agentruntime"
 	"build-studio/internal/agentwire"
 	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
@@ -22,6 +23,8 @@ type databaseHandle struct {
 }
 
 type databasePending struct {
+	local    *agentruntime.DatabaseExecutor
+	cancel   context.CancelFunc
 	transfer *databaseTransfer
 	response chan agentwire.DatabaseResult
 	progress func(agentwire.DatabaseDownload)
@@ -43,6 +46,9 @@ func (g *agentConnections) databaseBusy() bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.localDB != nil && g.localDB.databaseBusy() {
+		return true
+	}
 	for _, link := range g.sessions {
 		if link.databaseBusy() {
 			return true
@@ -90,12 +96,40 @@ func (g *agentConnections) databaseEvent(link *agentSession, msg p.Envelope) err
 }
 
 func (g *agentConnections) findDatabase(sessionID string) (string, *agentSession, *databaseHandle) {
+	if g.localDB != nil {
+		if session := g.localDB.databases[sessionID]; session != nil {
+			return agentruntime.LocalDatabaseID, g.localDB, session
+		}
+	}
 	for id, link := range g.sessions {
 		if session := link.databases[sessionID]; session != nil {
 			return id, link, session
 		}
 	}
 	return "", nil, nil
+}
+
+func (s *Studio) localDatabaseJava() (string, error) {
+	defaults, _, err := s.toolConfiguration()
+	if err != nil {
+		return "", err
+	}
+	path, err := resolveTool("java", "", nil, defaults)
+	if err != nil {
+		return "", errors.New("本机未找到 Java，请在工具链中配置 JDK 17 或更高版本")
+	}
+	return path, nil
+}
+
+func (g *agentConnections) localDatabaseExpired(id string) {
+	g.mu.Lock()
+	session := g.localDB.databases[id]
+	delete(g.localDB.databases, id)
+	notify := g.onDatabaseExpired
+	g.mu.Unlock()
+	if notify != nil && session != nil {
+		notify(id)
+	}
 }
 
 func (s *Studio) reserveDatabase(agentID, profileID, binding, id string, req agentwire.DatabaseRequest, work *databasePending) (*agentSession, error) {
@@ -115,19 +149,36 @@ func (s *Studio) reserveDatabase(agentID, profileID, binding, id string, req age
 			return nil, errDatabaseGone
 		}
 	}
+	if agentID == agentruntime.LocalDatabaseID {
+		if g.stopped {
+			return nil, errDatabaseGone
+		}
+		if g.localDB == nil {
+			executor, err := agentruntime.NewLocalDatabase(g.ctx, s.root, s.localDatabaseJava, g.localDatabaseExpired)
+			if err != nil {
+				return nil, err
+			}
+			g.localExecutor = executor
+			g.localDB = &agentSession{ctx: g.ctx}
+		}
+		link = g.localDB
+	} else {
+		switch {
+		case link == nil || !link.ready || link.ctx == nil || link.ctx.Err() != nil || time.Now().Unix()-link.last.Load() >= 45:
+			return nil, errors.New("Agent 离线，请检查节点连接")
+		case g.updating == agentID:
+			return nil, errors.New("Agent 正在更新或重启")
+		case link.client == nil || !link.client.Secure():
+			return nil, errors.New("数据库中转要求 Agent 使用 HTTPS 和受信任的证书")
+		case link.dbPolicy == nil:
+			return nil, errors.New("此 Agent 版本不支持数据库中转，请先升级")
+		case !link.dbPolicy.Enabled:
+			return nil, errors.New("请在 Agent 配置中开启 database.enabled 并重启 Agent")
+		case binding != "" && link.dbBinding != binding:
+			return nil, errors.New("Agent 连接已变更，请等待重连")
+		}
+	}
 	switch {
-	case link == nil || !link.ready || link.ctx == nil || link.ctx.Err() != nil || time.Now().Unix()-link.last.Load() >= 45:
-		return nil, errors.New("Agent 离线，请检查节点连接")
-	case g.updating == agentID:
-		return nil, errors.New("Agent 正在更新或重启")
-	case link.client == nil || !link.client.Secure():
-		return nil, errors.New("数据库中转要求 Agent 使用 HTTPS 和受信任的证书")
-	case link.dbPolicy == nil:
-		return nil, errors.New("此 Agent 版本不支持数据库中转，请先升级")
-	case !link.dbPolicy.Enabled:
-		return nil, errors.New("请在 Agent 配置中开启 database.enabled 并重启 Agent")
-	case binding != "" && link.dbBinding != binding:
-		return nil, errors.New("Agent 连接已变更，请等待重连")
 	case session != nil && session.transfer != work.transfer:
 		return nil, errors.New("数据库会话正在导入或导出，请先结束数据传输")
 	case session != nil && session.active != "" && req.Operation != "close":
@@ -147,6 +198,10 @@ func (s *Studio) reserveDatabase(agentID, profileID, binding, id string, req age
 		session.active = id
 	}
 	link.dbPending[id] = work
+	if link == g.localDB {
+		work.local = g.localExecutor
+		g.wg.Add(1)
+	}
 	return link, nil
 }
 
@@ -164,13 +219,19 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 	if len(msg.Payload) > p.DatabasePayloadLimit {
 		return result, errors.New("数据库请求过大，请缩短 SQL 或减少单批行数")
 	}
-	work := &databasePending{response: make(chan agentwire.DatabaseResult, 1), progress: progress}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	work := &databasePending{response: make(chan agentwire.DatabaseResult, 1), progress: progress, cancel: cancel}
 	work.transfer, _ = ctx.Value(databaseTransferKey{}).(*databaseTransfer)
 	link, err := s.reserveDatabase(agentID, profileID, binding, id, req, work)
 	if err != nil {
 		return result, err
 	}
 	g := s.agents
+	local := work.local != nil
+	if local {
+		defer g.wg.Done()
+	}
 	invalidate := false
 	defer func() {
 		g.mu.Lock()
@@ -192,6 +253,11 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 			expired(req.SessionID)
 		}
 	}()
+	if local {
+		stop := context.AfterFunc(link.ctx, cancel)
+		defer stop()
+		return work.local.Execute(ctx, req, progress)
+	}
 	if err = agentwire.Write(link.ctx, link.conn, msg); err != nil {
 		return result, err
 	}
@@ -292,6 +358,14 @@ func (s *Studio) DatabaseCancel(id string) error {
 		return nil
 	}
 	job := session.active
+	if link == g.localDB {
+		work := link.dbPending[job]
+		g.mu.Unlock()
+		if work != nil {
+			work.cancel()
+		}
+		return nil
+	}
 	g.mu.Unlock()
 	if err := agentwire.Send(link.ctx, link.conn, p.DatabaseCancel, job, struct{}{}); err != nil {
 		return fmt.Errorf("发送停止请求失败: %w", err)

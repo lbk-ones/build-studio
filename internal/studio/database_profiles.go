@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"build-studio/internal/agentruntime"
 	"build-studio/internal/agentwire"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/gogf/gf/v2/database/gdb"
@@ -59,8 +60,8 @@ func (v *DatabaseProfile) normalize() error {
 	v.Database = strings.TrimSpace(v.Database)
 	v.Group = strings.TrimSpace(v.Group)
 	v.User = strings.TrimSpace(v.User)
-	if !p.ValidID(v.AgentID) || v.ID != "" && !p.ValidID(v.ID) {
-		return errors.New("请选择 Agent 及有效的数据库连接")
+	if v.AgentID != agentruntime.LocalDatabaseID && !p.ValidID(v.AgentID) || v.ID != "" && !p.ValidID(v.ID) {
+		return errors.New("请选择有效的数据库连接和连接方式")
 	}
 	if v.Name == "" || len(v.Name) > 200 || len(v.Group) > 200 || len(v.Color) > 32 {
 		return errors.New("请填写连接名称，连接名或分组不能超过 200 字节")
@@ -75,7 +76,7 @@ func (v *DatabaseProfile) normalize() error {
 			return errors.New("请输入数据库文件名或 :memory:")
 		}
 	} else if v.Host == "" || len(v.Host) > 255 || strings.ContainsAny(v.Host, "\r\n\x00/?#@;\\ ") || v.Port < 1 || v.Port > 65535 {
-		return errors.New("请填写 Agent 可访问的数据库主机和 1 至 65535 的端口")
+		return errors.New("请填写可访问的数据库主机和 1 至 65535 的端口")
 	}
 	var err error
 	v.TrustedCertificate, err = agentwire.DatabaseCertificate(v.TrustedCertificate, v.SSL, v.Host)
@@ -94,7 +95,7 @@ func (s *Studio) encodeDatabaseSecret(key, value string) (string, error) {
 	defer clear(data)
 	ciphertext, err := s.sealSecret(key, data)
 	if err != nil {
-		return "", fmt.Errorf("无法加密数据库凭据或收藏: %w", err)
+		return "", fmt.Errorf("无法加密数据库凭据或 SQL 内容: %w", err)
 	}
 	return base64.StdEncoding.EncodeToString(ciphertext), nil
 }
@@ -142,15 +143,19 @@ func (s *Studio) databaseSettings(tx gdb.TX, input DatabaseSettings, load bool) 
 	if len(password) > 8192 || strings.IndexByte(password, 0) >= 0 || input.ClearPassword && password != "" {
 		return v, "", "", errors.New("数据库密码格式无效")
 	}
-	node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", v.AgentID), "record")
-	if err != nil || node.Management == agentRevoked {
-		return v, "", "", errors.New("Agent 不存在或已移除，请重新选择")
+	binding := agentruntime.LocalDatabaseID
+	if v.AgentID != agentruntime.LocalDatabaseID {
+		node, err := readJSON[AgentNode](tx.Model("agent_node").Where("id", v.AgentID), "record")
+		if err != nil || node.Management == agentRevoked {
+			return v, "", "", errors.New("Agent 不存在或已移除，请重新选择")
+		}
+		binding = databaseBinding(node)
 	}
-	binding := databaseBinding(node)
 	if !input.ClearPassword && password == "" && oldSecret != "" {
+		var err error
 		password, err = s.decodeDatabaseSecret(v.passwordKey(binding), oldSecret)
 		if err != nil {
-			return v, "", "", errors.New("数据库目标、驱动、Agent 地址或证书已变更，或无法解密原密码。请重新输入或清除密码")
+			return v, "", "", errors.New("数据库目标、驱动、连接方式或证书已变更，或无法解密原密码。请重新输入或清除密码")
 		}
 	}
 	v.HasPassword = password != ""
@@ -183,9 +188,13 @@ func (s *Studio) DatabaseSave(ctx context.Context, input DatabaseSettings) (Data
 			return err
 		}
 		// Preserve encrypted favorites on edits. REPLACE would delete them.
+		var nodeID any = v.AgentID
+		if v.AgentID == agentruntime.LocalDatabaseID {
+			nodeID = nil
+		}
 		_, err = tx.Exec(`INSERT INTO agent_database_profile(id,agent_id,record,secret) VALUES(?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET agent_id=excluded.agent_id,record=excluded.record,secret=excluded.secret`,
-			v.ID, v.AgentID, string(data), secret)
+			v.ID, nodeID, string(data), secret)
 		saved = v
 		return err
 	})
@@ -204,6 +213,13 @@ func (s *Studio) reserveDatabaseProfile(id string, edit bool) (func(), error) {
 		g := s.agents
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.localDB != nil {
+			for _, db := range g.localDB.databases {
+				if db.profileID == id {
+					return nil, errors.New("请先断开该数据库连接")
+				}
+			}
+		}
 		for _, link := range g.sessions {
 			for _, db := range link.databases {
 				if db.profileID == id {

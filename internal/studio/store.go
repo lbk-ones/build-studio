@@ -124,7 +124,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 13 {
+	if version.Int() > 14 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -205,6 +205,26 @@ func openStore(root string) (gdb.DB, error) {
 				return err
 			}
 		}
+		// 本机连接使用 NULL 外键，不创建虚拟 Agent。旧连接、加密凭据、收藏原样迁移。
+		if version.Int() < 14 {
+			required, err := tx.GetValue(`SELECT "notnull" FROM pragma_table_info('agent_database_profile') WHERE name='agent_id'`)
+			if err != nil {
+				return err
+			}
+			if required.Int() == 1 {
+				if _, err := tx.Exec(`
+					CREATE TABLE database_profile_v14 (
+						id TEXT PRIMARY KEY, agent_id TEXT REFERENCES agent_node(id),
+						record TEXT NOT NULL, secret TEXT NOT NULL, notes TEXT NOT NULL DEFAULT ''
+					);
+					INSERT INTO database_profile_v14 SELECT id,agent_id,record,secret,notes FROM agent_database_profile;
+					DROP TABLE agent_database_profile;
+					ALTER TABLE database_profile_v14 RENAME TO agent_database_profile;
+				`); err != nil {
+					return err
+				}
+			}
+		}
 		if _, err := tx.Exec(agentSchema); err != nil {
 			return err
 		}
@@ -245,7 +265,7 @@ func openStore(root string) (gdb.DB, error) {
 		"app_setting", "project", "project_import_history", "project_order", "project_pipeline",
 		"pipeline", "pipeline_version", "pipeline_tag", "execution", "artifact",
 		"toolchain", "tool_version", "custom_tool", "credential", "global_variable",
-		"agent_node", "agent_connection", "agent_controller_identity", "agent_controller_renewal", databaseProfiles, "agent_remote_task", "agent_command", "agent_transfer",
+		"agent_node", "agent_connection", "agent_controller_identity", "agent_controller_renewal", databaseProfiles, "database_script", "agent_remote_task", "agent_command", "agent_transfer",
 	} {
 		if _, err := db.TableFields(ctx, table); err != nil {
 			db.Close(ctx)

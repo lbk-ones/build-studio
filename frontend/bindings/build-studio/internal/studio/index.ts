@@ -41,6 +41,7 @@ export type {
     Project,
     ProjectImportSource,
     RunRequest,
+    SQLScript,
     SSHConnection,
     SSHDirectory,
     SSHEntry,

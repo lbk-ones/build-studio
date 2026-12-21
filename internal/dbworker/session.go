@@ -232,7 +232,7 @@ func (s *Session) exchange(ctx context.Context, id uint32, payload []byte) (p.DB
 	}
 	if err != nil {
 		s.stop()
-		return p.DBResponse{}, fmt.Errorf("%w（请检查 Agent JDK 17+、驱动和内存，大查询请按主键范围分批）: %v", errClosed, err)
+		return p.DBResponse{}, fmt.Errorf("%w（请检查 JDK 17+、驱动和内存，大查询请按主键范围分批）: %v", errClosed, err)
 	}
 	res.ElapsedMS = time.Since(started).Milliseconds()
 	if res.Error != "" {
