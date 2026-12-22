@@ -1,3 +1,12 @@
+<script lang="ts">
+// A structure tab unmounts the grid. Associate its view only with the live
+// page, so evicting or rerunning a result also releases the saved position.
+const gridViews = new WeakMap<Response, {
+  top: number; left: number; anchor: Point; focus: Point; widths: number[]; hidden: Set<number>; pin: number
+  sort: GridSort[]; draft: GridSort[]
+}>()
+</script>
+
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, ArrowUpDown, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns3, Copy, CopyPlus,
@@ -117,7 +126,8 @@ const listed = computed(() => {
 const jsonText = computed(() => prettyJSON(cell.value ?? ''))
 
 const dragging = ref(false)
-defineExpose({ editing: computed(() => !!(editing.value || transfer.value || inspecting.value || statsOpen.value ||
+defineExpose({ focusGrid: () => viewport.value?.focus({ preventScroll: true }),
+  editing: computed(() => !!(editing.value || transfer.value || inspecting.value || statsOpen.value ||
   menu.value || insertTarget.value !== undefined || dragging.value)) })
 let resizing: { index: number; origin: number; width: number } | undefined
 let searchTimer: ReturnType<typeof setTimeout>
@@ -135,6 +145,10 @@ function onOutside(e: Event) {
   if (!(e.target as Element)?.closest?.('.grid-menu, .copy-trigger')) menu.value = undefined
 }
 onMounted(() => {
+  if (savedView && viewport.value) {
+    viewport.value.scrollTop = savedView.top
+    viewport.value.scrollLeft = savedView.left
+  }
   measure()
   observer = new ResizeObserver(measure)
   if (viewport.value) observer.observe(viewport.value)
@@ -145,6 +159,10 @@ onMounted(() => {
   window.addEventListener('blur', stopDrag)
 })
 onBeforeUnmount(() => {
+  gridViews.set(props.result, {
+    top: pos.top, left: pos.left, anchor: anchor.value, focus: focus.value, widths: widths.value,
+    hidden: hidden.value, pin: pin.value, sort: pageSort.value, draft: draftSort.value,
+  })
   clearTimeout(searchTimer)
   observer?.disconnect()
   window.removeEventListener('pointermove', dragColumn)
@@ -258,6 +276,17 @@ watch([() => props.result, () => props.page], ([result, page], [previous, previo
   match.value = 0
   if (filter.value) void nextTick(() => find(0))
 }, { immediate: true })
+const savedView = gridViews.get(props.result)
+if (savedView) {
+  gridViews.delete(props.result)
+  widths.value = savedView.widths
+  hidden.value = savedView.hidden
+  pin.value = savedView.pin
+  pageSort.value = savedView.sort
+  draftSort.value = savedView.draft
+  place(savedView.anchor)
+  place(savedView.focus, true)
+}
 async function copy(format: CopyFormat = 'value', data?: string) {
   menu.value = undefined
   try {
@@ -322,7 +351,7 @@ function openMenu(event: MouseEvent, row?: number, col?: number) {
   viewport.value?.focus({ preventScroll: true })
 }
 function key(e: KeyboardEvent) {
-  if (e.isComposing) return
+  if (e.isComposing || (e.altKey && e.key === 'ArrowLeft')) return
   const ctrl = e.ctrlKey || e.metaKey
   const key = e.key.toLowerCase()
   const target = { ...focus.value }

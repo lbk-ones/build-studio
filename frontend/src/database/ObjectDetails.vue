@@ -5,10 +5,12 @@ import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject } from './api'
 import { objectKey, qualified, referencedTable, tableSQL } from './dialect'
 import type { Tab, Detail } from './workspace'
+import { alt } from './sqlShortcuts'
 import SqlEditor from './SqlEditor.vue'
 import { changeTargetIssue, needsStandardTemplate } from './tableDesigner'
 
-const props = defineProps<{ engine: string, tab: Tab, busy: boolean, readOnly: boolean, version?: string, sourceTitle?: string }>()
+const props = defineProps<{ engine: string, tab: Tab, busy: boolean, readOnly: boolean, version?: string, sourceTitle?: string, fromResult?: boolean }>()
+const backLabel = computed(() => props.fromResult ? '返回结果' : '返回脚本')
 const emit = defineEmits<{
   inspect: [detail: Detail, force?: boolean]
   browse: []
@@ -77,9 +79,9 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
 <template>
   <section class="object-detail">
     <div class="detail-title">
-      <button v-if="sourceTitle" class="db-btn return-script" :title="'返回「' + sourceTitle + '」 (Alt + ←)'"
-        :aria-label="'返回脚本 ' + sourceTitle" @click="$emit('back')">
-        <ArrowLeft :size="14" />返回<span class="truncate">{{ sourceTitle }}</span>
+      <button v-if="sourceTitle" class="db-btn return-script" :title="backLabel + '「' + sourceTitle + '」 (' + alt + ' + ←)'"
+        :aria-label="backLabel + ' ' + sourceTitle" @click="$emit('back')">
+        <ArrowLeft :size="14" />{{ backLabel }}<span class="truncate">{{ sourceTitle }}</span>
       </button>
       <Table2 :size="17" />
       <b class="truncate" :title="table.comment">{{ qualified(engine, table) }}</b>

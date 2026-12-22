@@ -30,6 +30,7 @@ import ObjectDetails from './ObjectDetails.vue'
 import SqlEditor from './SqlEditor.vue'
 import SqlCleanupButtons from './SqlCleanupButtons.vue'
 import ResultPane from './ResultPane.vue'
+import ResultTablePicker from './ResultTablePicker.vue'
 import ResizeHandle from './ResizeHandle.vue'
 import Notebook from './Notebook.vue'
 import ScriptLibrary from './ScriptLibrary.vue'
@@ -44,13 +45,14 @@ const {
   activateTab, navigationBlocked, waiting, engine, tabs, tab, current, editor, result, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
   jobs, mainBusy, currentJob, metadataLocked, metadataBlocked, pooled, parallel, transactionLost, transactionBlocked,
   inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
-  scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
+  scripts, closedScripts, sessionScripts, forgetScript, backTarget, goBack,
   issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns, runTableOperation,
   metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshing, refreshResult, resizeResult, invalidateFolder,
 } = useWorkspace(props.session)
 const profile = computed(() => props.session.profile)
 const templates = computed(() => templatesFor(engine.value))
 const sqlEditor = ref<InstanceType<typeof SqlEditor>>()
+const resultPane = ref<InstanceType<typeof ResultPane>>()
 const browser = ref<InstanceType<typeof ObjectBrowser>>()
 const strip = ref<HTMLElement>()
 const filterInput = ref<InstanceType<typeof ClauseInput>>()
@@ -445,17 +447,18 @@ function refresh(allFields = false) {
   }
   if (result.value?.sql) createQuery(result.value.sql)
 }
-async function showStructure(path?: string[], source: { catalog: string, schema: string } = contextFor(tab.value), locate = false) {
+async function showStructure(path?: string[], source: { catalog: string, schema: string } = contextFor(tab.value), action: 'editor' | 'result' | 'locate' = 'editor') {
   const origin = tab.value
   const entry = result.value
+  const fromResult = action === 'result' ? { fullscreen: fullscreen.value } : undefined
   if (!origin || navigationBlocked.value) return
   try {
     const table = origin.table ?? (path && await resolveTable(engine.value, {
       tables: () => objects.value, connection: () => source, lookup: browser.value?.lookup,
     }, path))
     if (!table || tab.value !== origin || !databaseActive.value) return
-    if (!locate) return await openObject(table, 'columns')
-    if (result.value !== entry) return
+    if (action !== 'editor' && result.value !== entry) return
+    if (action !== 'locate') return await openObject(table, 'columns', fromResult)
     searchSide.value = true
     await nextTick()
     await browser.value?.locate(table)
@@ -465,7 +468,7 @@ function locateResult(path?: string[]) {
   locating.value = undefined
   const refs = [...new Map((result.value?.references ?? []).map(p => [JSON.stringify(p), p])).values()]
   if (!path && !tab.value?.table && refs.length > 1) { locating.value = refs; return }
-  void showStructure(path ?? refs[0], result.value?.scope, true)
+  void showStructure(path ?? refs[0], result.value?.scope, 'locate')
 }
 function resetFilter() {
   if (tab.value?.kind !== 'table') return
@@ -522,18 +525,31 @@ function draftClause(field: 'order' | 'filter', clause: string) {
   })
   studio.tell('条件已填入，按 Enter 或点击应用后执行')
 }
-// Opening a structure unmounts the result toolbar and leaves focus on the
-// document. Listen only while this session owns the visible structure.
+function returnFromView() {
+  if (gridBusy.value) return
+  if (first.value && fullscreen.value) {
+    fullscreen.value = false
+    focus()
+    return
+  }
+  const target = goBack()
+  if (!target) return
+  if (target.kind === 'script') return focus()
+  fullscreen.value = target.origin.fullscreen
+  void nextTick(() => {
+    if (props.active && tab.value === target.tab) resultPane.value?.focusResult()
+  })
+}
+// A structure or result tab can have focus outside the session panel.
 watchEffect(cleanup => {
-  const source = sourceScript.value
-  if (!props.active || !source || tab.value?.kind !== 'object') return
+  if (!props.active || (!backTarget.value && !(first.value && fullscreen.value))) return
   const back = (event: KeyboardEvent) => {
     if (!event.altKey || event.key !== 'ArrowLeft' || event.isComposing || event.defaultPrevented || event.repeat ||
         event.ctrlKey || event.metaKey || event.shiftKey || contextMenu.value ||
         (event.target instanceof HTMLElement && event.target.closest('input, textarea, [contenteditable=true]')) ||
         document.querySelector('[role="dialog"]')) return
     event.preventDefault()
-    select(source)
+    returnFromView()
   }
   window.addEventListener('keydown', back)
   cleanup(() => window.removeEventListener('keydown', back))
@@ -568,10 +584,10 @@ function scrollTabs(event: WheelEvent) {
   strip.value.scrollLeft += event.deltaY * unit
   if (strip.value.scrollLeft !== previous) event.preventDefault()
 }
+watch(current, () => { fullscreen.value = false }, { flush: 'sync' })
+watch(() => result.value?.id, () => { locating.value = undefined })
 watch(current, () => {
-  fullscreen.value = false
   sortChoice.value = undefined
-  locating.value = undefined
   strip.value?.querySelector('[aria-selected=true]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
 }, { flush: 'post' })
 onMounted(focus)
@@ -762,18 +778,19 @@ watch(databaseActive, active => {
               <button v-else class="db-btn" @click="library = true"><BookOpen :size="14" />打开脚本库</button>
             </div>
           </div>
-          <ResultPane v-else-if="tab.kind !== 'object'" :tab="tab" :session="session" :busy="busy || metadataLocked" :grid-busy="gridBusy"
+          <ResultPane v-else-if="tab.kind !== 'object'" ref="resultPane" :tab="tab" :session="session" :busy="busy || metadataLocked" :grid-busy="gridBusy"
+            :editor-title="first && fullscreen ? tab.title : backTarget?.tab.title" @back="returnFromView"
             :running-label="currentJob?.label" :main-busy="mainBusy || transactionLost"
             :active="databaseActive" :cancelled="cancelled" :refreshing="refreshing" :refresh-result="refreshResult" @reload-columns="tab && reloadColumns(tab)" @mock="startMock(tab?.table)"
             @page-size="result && resizeResult(result, $event)" @all-fields="refresh(true)" @locate="locateResult"
             @table-menu="tab?.table && showMenu($event, tab.table)" @drop-view="tableAction('dropView', tab?.table)"
             :waiting="waiting === tab" :fullscreen="fullscreen" :collapsed="collapse" @fullscreen="fullscreen = !fullscreen; tab.resultsCollapsed = false"
-            @structure="path => showStructure(path, result?.scope)"
+            @structure="path => showStructure(path, result?.scope, 'result')"
             @collapse="tab.resultsCollapsed = !collapse; fullscreen = false" @close="closeResult(tab, $event)" @flip="flip" @refresh="refresh"
             @sort="draftClause('order', $event)" @filter="draftClause('filter', $event)"
             @sql="createQuery" @running="setGridBusy" @transaction="transactionChanged" />
           <ObjectDetails v-else :key="'object-' + engine" :engine="engine" :version="session.connection.version" :tab="tab" :busy="busy"
-            :source-title="sourceScript?.title" @back="sourceScript && select(sourceScript)"
+            :source-title="backTarget?.tab.title" :from-result="backTarget?.kind === 'result'" @back="returnFromView"
             :read-only="readOnly" @alter="tableAction('alter', tab?.table, $event)" @inspect="(detail, force) => tab && inspect(tab, detail, force)"
             @browse="openObject(tab.table!, 'data')" @query="createQuery" @reference="table => openObject(table, 'columns')" @error="issue = $event" />
         </div>
@@ -837,9 +854,7 @@ watch(databaseActive, active => {
       </div>
     </Teleport>
     <SortChoice v-if="sortChoice && active" :names="sortChoice.fields" @cancel="sortChoice = undefined" @apply="applySort" />
-    <Modal v-if="locating && active" title="定位结果关联的表" @close="locating = undefined">
-      <button v-for="path in locating" :key="JSON.stringify(path)" class="db-btn" @click="locateResult(path)">{{ path.join('.') }}</button>
-    </Modal>
+    <ResultTablePicker v-if="locating && active" :paths="locating" @select="locateResult" @close="locating = undefined" />
     <TableTools v-if="tableTool && databaseActive" v-bind="tableTool" :engine="engine" :session="session"
       :busy="!!session.busy || busy || !!metadataBusy" :request="metadata" :run="runTableOperation" @sql="createQuery" @stop="stop" @close="tableTool = undefined" />
     <Modal v-if="renameTarget && active" title="重命名脚本" :busy="saving" @open-auto-focus="selectScriptName" @close="renameTarget = undefined">

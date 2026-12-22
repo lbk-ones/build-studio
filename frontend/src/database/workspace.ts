@@ -36,6 +36,7 @@ export interface QueryLog {
 }
 export type Detail = 'columns' | 'indexes' | 'foreignKeys' | 'ddl'
 export type ConnectionMode = 'auto' | 'shared' | 'independent'
+type ResultOrigin = { tabId: number; resultId?: number; page?: number; fullscreen: boolean }
 export type Tab = {
   mode?: ConnectionMode
   transaction?: boolean
@@ -50,6 +51,7 @@ export type Tab = {
   split?: boolean
   resultsCollapsed?: boolean
   sourceScriptId?: number
+  sourceResult?: ResultOrigin
   table?: DBObject
   tableSessionId?: string
   detail: Detail
@@ -161,6 +163,43 @@ export function useWorkspace(session: Session) {
   }
   newTab('query')
   const editor = shallowRef<Tab | undefined>(tab.value)
+
+  // Table tabs can predate the current editor. Switching between them must
+  // keep the latest script, while a structure tab remembers its exact caller.
+  const backTarget = computed(() => {
+    const item = tab.value
+    if (!item || item.kind === 'query') return
+    const origin = item.sourceResult
+    if (origin) {
+      const source = tabs.value.find(t => t.id === origin.tabId)
+      const entry = source?.results.find(r => r.id === origin.resultId)
+      // A table can still be waiting for its first page when opened.
+      if (source && (entry || source.kind === 'table')) return { kind: 'result' as const, tab: source, entry, origin }
+    }
+    const script = item.kind === 'table' ? editor.value ?? sourceScript.value : sourceScript.value
+    if (script) return { kind: 'script' as const, tab: script }
+  })
+
+  function goBack() {
+    const target = backTarget.value
+    if (!target || gridBusy.value) return
+    if (target.kind === 'script') {
+      void activateTab(target.tab)
+    } else {
+      // Use the saved result ID rather than its mutable index. Avoid browse()
+      // here: back navigation must never submit SQL or move a JDBC cursor.
+      const { tab: source, entry, origin } = target
+      if (entry) {
+        source.selected = source.results.indexOf(entry)
+        const pageIndex = entry.pages.findIndex(p => p.number === origin.page)
+        if (pageIndex >= 0) entry.page = pageIndex
+      }
+      source.resultsCollapsed = false
+      waiting.value = undefined
+      current.value = source.id
+    }
+    return target
+  }
 
   watch(tab, item => {
     if (item?.kind === 'query') editor.value = item
@@ -695,13 +734,21 @@ export function useWorkspace(session: Session) {
     if (navigationBlocked.value || current.value !== next.id) waiting.value = undefined
     else if (!busy.value && !mainBusy.value) void activateTab(next)
   })
-  async function openObject(table: DBObject, target: Detail | 'data') {
+  async function openObject(table: DBObject, target: Detail | 'data', fromResult?: { fullscreen: boolean }) {
     if (navigationBlocked.value) return
-    const source = tab.value?.kind === 'query' ? tab.value.id : tab.value?.sourceScriptId
+    const previous = tab.value
+    const source = previous?.kind === 'query' ? previous.id :
+      previous?.kind === 'table' ? editor.value?.id ?? previous.sourceScriptId : previous?.sourceScriptId
     const kind = target === 'data' ? 'table' : 'object'
+    // Capture before newTab changes the current tab. Follow foreign keys
+    // back to the original result, without retaining the cached rows here.
+    const sourceResult = previous && (fromResult || previous.kind === 'table')
+      ? { tabId: previous.id, resultId: result.value?.id, page: page.value?.number, fullscreen: !!fromResult?.fullscreen }
+      : previous?.sourceResult
     const existing = tabs.value.find(t => t.kind === kind && t.table && objectKey(t.table) === objectKey(table))
     const item = existing ?? newTab(kind, '', table)
-    if (source !== undefined) item.sourceScriptId = source
+    item.sourceScriptId = source
+    item.sourceResult = kind === 'object' ? sourceResult : undefined
     if (target !== 'data') item.detail = target
     await activateTab(item)
   }
@@ -838,7 +885,7 @@ export function useWorkspace(session: Session) {
     jobs, mainBusy, currentJob, metadataLocked, metadataBlocked, pooled, parallel, transactionLost, transactionBlocked,
     inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
     scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
-    activateTab, navigationBlocked, waiting, refreshing, runTableOperation,
+    activateTab, backTarget, goBack, navigationBlocked, waiting, refreshing, runTableOperation,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns,
     metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, resizeResult, invalidateFolder }
 }

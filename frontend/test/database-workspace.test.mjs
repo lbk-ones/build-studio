@@ -1311,6 +1311,97 @@ test('structure return follows the latest source, even for an existing object an
   assert.equal(ws.closedScripts.value.length, 0)
 })
 
+test('structure back restores the exact SQL result and cached page without replay, editor navigation resets that target', async t => {
+  const requests = []
+  const ws = pooled(t, async (_, req) => {
+    requests.push(req.action)
+    return response({ rows: [[req.sql || 'next']], more: req.action === 'query', cursor: req.action === 'query' ? req.sql : '' })
+  })
+  const script = ws.tab.value
+  await ws.execute(script, splitSQL('SELECT 1; SELECT 2; SELECT 3'), 'script')
+  script.selected = 1
+  await ws.flip(1)
+  const original = ws.result.value
+  const secondPage = ws.page.value
+  await ws.openObject(table, 'columns', { fullscreen: true })
+  const structure = ws.tab.value
+  assert.equal(ws.backTarget.value.kind, 'result')
+  // Changing indexes or the script's visible result while the structure is
+  // open must not change where the back button points.
+  ws.closeResult(script, 0)
+  script.selected = 1
+  script.results[0].page = 0
+  script.resultsCollapsed = true
+  const before = requests.length
+  assert.equal(ws.goBack().origin.fullscreen, true)
+  assert.equal(ws.tab.value, script)
+  assert.equal(script.resultsCollapsed, false)
+  assert.equal(ws.result.value, original)
+  assert.equal(ws.page.value, secondPage)
+  assert.equal(requests.length, before)
+  await ws.openObject(table, 'columns')
+  assert.equal(ws.tab.value, structure)
+  assert.equal(ws.backTarget.value.kind, 'script')
+  ws.goBack()
+  assert.equal(ws.tab.value, script)
+})
+
+test('browsing many tables keeps the latest editor even when revisiting earlier table tabs', async t => {
+  const ws = pooled(t, async () => response())
+  await ws.openObject(table, 'data')
+  const books = ws.tab.value
+  const editor = ws.newTab('query', 'SELECT draft')
+  for (const name of ['a', 'b', 'c']) await ws.openObject({ ...table, name }, 'data')
+  assert.equal(ws.backTarget.value.tab, editor)
+  await ws.activateTab(books)
+  await ws.openObject(table, 'columns')
+  await ws.openObject({ ...table, name: 'authors' }, 'columns')
+  assert.equal(ws.backTarget.value.kind, 'result')
+  ws.goBack()
+  assert.equal(ws.tab.value, books)
+  ws.goBack()
+  assert.equal(ws.tab.value, editor)
+  assert.equal(ws.tab.value.sql, 'SELECT draft')
+  assert.equal(ws.backTarget.value, undefined)
+})
+
+test('returning from a structure during first-page loading never submits a second browse', async t => {
+  let resolvePage
+  let reads = 0
+  const ws = pooled(t, async (_, req) => {
+    if (req.action !== 'browse') return response()
+    reads++
+    return new Promise(resolve => { resolvePage = resolve })
+  })
+  const loading = ws.openObject(table, 'data')
+  await new Promise(resolve => setImmediate(resolve))
+  const data = ws.tab.value
+  assert.equal(ws.result.value, undefined)
+  await ws.openObject(table, 'columns', { fullscreen: false })
+  assert.equal(ws.goBack().kind, 'result')
+  assert.equal(ws.tab.value, data)
+  resolvePage(response())
+  await loading
+  assert.equal(reads, 1)
+  assert.equal(ws.page.value.response.rows[0][0], '1')
+})
+
+test('closed table results fall back to the script and forgotten scripts are never resurrected', async t => {
+  const ws = pooled(t, async () => response())
+  const script = ws.tab.value
+  await ws.openObject(table, 'data')
+  const data = ws.tab.value
+  await ws.openObject(table, 'columns')
+  assert.equal(ws.backTarget.value.tab, data)
+  ws.closeTab(data)
+  assert.equal(ws.backTarget.value.tab, script)
+  ws.closeTab(script)
+  ws.forgetScript(script)
+  assert.equal(ws.backTarget.value, undefined)
+  assert.equal(ws.goBack(), undefined)
+  assert.equal(ws.tabs.value.length, 1)
+})
+
 test('WHERE autocompletion looks beyond the visible page, ranks fields and inserts names unchanged', async () => {
   const tables = []
   const completion = metadataSource('mysql', {

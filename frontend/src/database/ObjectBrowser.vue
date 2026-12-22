@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
   Check, ChevronLeft, ChevronRight, Copy, DatabaseZap, FileCode2, Folder, FolderOpen, ListTree, LoaderCircle, Code2,
-  LocateFixed, MousePointer2, RefreshCw, Search, SquareSigma, Table2, TableProperties, View, X,
+  FoldVertical, LocateFixed, MousePointer2, RefreshCw, Search, SquareSigma, Table2, TableProperties, View, X,
 } from 'lucide-vue-next'
 import { copyText, errorText } from '../studio'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
@@ -64,6 +64,7 @@ const isRelation = computed(() => folders.some(f => f.relation && selected.value
 const search = ref('')
 const exactName = ref('')
 const loading = computed(() => folders.some(f => f.loading))
+const canCollapse = computed(() => folders.some(f => f.open))
 const designing = ref(false)
 const pageSize = 100
 const hints = new Map<string, DBObject>()
@@ -157,6 +158,13 @@ async function loadOpen() {
 function toggle(folder: FolderState) {
   folder.open = !folder.open
   if (folder.open && !folder.loaded) void load(folder)
+}
+function collapseAll() {
+  // Supersede pending location requests without discarding folder pages or SQL hints.
+  selectionSerial++
+  hover.value = undefined
+  for (const folder of folders) folder.open = false
+  if (list.value) list.value.scrollTop = 0
 }
 async function reloadFolder(folder: FolderState) {
   if (props.busy || folder.loading) return
@@ -307,7 +315,9 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
   <aside class="db-objects" aria-label="对象浏览器">
     <div class="object-top">
       <div class="object-head">
-        <ListTree :size="15" /><b>对象浏览器</b>
+        <ListTree :size="15" /><b class="truncate">对象浏览器</b>
+        <button title="折叠所有文件夹" aria-label="折叠所有文件夹" class="db-btn"
+          :disabled="!canCollapse" @click="collapseAll"><FoldVertical :size="14" /></button>
         <button title="定位当前结果表" aria-label="定位当前结果表" class="db-btn"
           :disabled="!canLocate || disabled || busy" @click="emit('locate')"><LocateFixed :size="14" /></button>
         <button v-if="!session.connection.readOnly && !session.profile.readOnly" title="新建表，生成 SQL 预览" aria-label="新建表" class="db-btn" :disabled="disabled" @click="designing = true">
@@ -416,7 +426,9 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
 .db-objects { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #fbfcff; }
 .object-top { padding: 4px 10px 10px; display: grid; gap: 7px; }
 .object-head, .object-row, .objects-count, .object-identity { display: flex; align-items: center; gap: 6px; }
-.object-head { height: 30px; color: #454b68; }
+.object-head { height: 30px; gap: 2px; color: #454b68; }
+.object-head b { margin-left: 4px; }
+.object-head .db-btn { width: 24px; padding: 0; }
 .object-head b, .object-identity b, .objects-count span { flex: 1; min-width: 0; }
 .namespace { display: grid; gap: 5px; }
 .scope-note { font-size: 11px; color: #8a621a; line-height: 1.4; overflow-wrap: anywhere; }

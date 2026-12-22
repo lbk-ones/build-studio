@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, DatabaseZap, ListTree, LoaderCircle, LocateFixed, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
+import { ArrowLeft, CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, DatabaseZap, ListTree, LoaderCircle, LocateFixed, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { Session, Tab } from './workspace'
 import { baseTable, sqlEngine } from './dialect'
 import { touch, type Result } from './paging'
-import { mod } from './sqlShortcuts'
+import { alt, mod } from './sqlShortcuts'
 import RefreshControl from './RefreshControl.vue'
 import DataGrid from './DataGrid.vue'
 
 const props = defineProps<{
   tab: Tab
+  editorTitle?: string
   session: Session
   busy: boolean
   gridBusy: boolean
@@ -25,6 +26,7 @@ const props = defineProps<{
   refreshResult?: (entry: Result, signal: AbortSignal, editing: () => boolean) => Promise<boolean>
 }>()
 const emit = defineEmits<{
+  back: []
   close: [index: number]
   flip: [step: 1 | -1]
   refresh: []
@@ -34,7 +36,7 @@ const emit = defineEmits<{
   sort: [clause: string]
   pageSize: [size: number]
   allFields: []
-  locate: [path?: string[]]
+  locate: []
   dropView: []
   tableMenu: [event: MouseEvent]
   filter: [clause: string]
@@ -46,6 +48,7 @@ const emit = defineEmits<{
 }>()
 const strip = ref<HTMLElement>()
 const grid = ref<InstanceType<typeof DataGrid>>()
+defineExpose({ focusResult: () => grid.value?.focusGrid() })
 const result = computed(() => props.tab.results[props.tab.selected])
 const page = computed(() => result.value?.pages[result.value.page])
 const data = computed(() => page.value?.response)
@@ -77,6 +80,9 @@ watch(() => result.value?.id, () => {
 <template>
   <section class="results" :class="{ contracted: collapsed }">
     <div class="result-head">
+      <button v-if="editorTitle" class="db-btn back-editor" :disabled="gridBusy"
+        :title="'返回编辑器「' + editorTitle + '」 (' + alt + ' + ←)'" :aria-label="'返回编辑器 ' + editorTitle"
+        @click="emit('back')"><ArrowLeft :size="14" />返回编辑器</button>
       <div v-if="result" ref="strip" class="result-strip" role="tablist" aria-label="执行结果">
         <div v-for="(item, i) in tab.results" :key="item.id" role="tab" tabindex="0"
           :class="{ failed: item.error }" :title="item.sql.slice(0, 600)" :aria-selected="i === tab.selected"
@@ -99,16 +105,8 @@ watch(() => result.value?.id, () => {
       </el-dropdown>
       <button v-else-if="tab.table || references.length" class="db-btn" :disabled="blocked" title="查看结构"
         @click="emit('structure', references[0])"><ListTree :size="14" />查看结构</button>
-      <el-dropdown v-if="references.length > 1" trigger="click" :disabled="blocked || busy">
-        <button class="db-btn" title="在对象浏览器中定位" aria-label="定位结果表" :disabled="blocked || busy"><LocateFixed :size="14" /></button>
-        <template #dropdown>
-          <el-dropdown-menu>
-            <el-dropdown-item v-for="path in references" :key="JSON.stringify(path)" @click="emit('locate', path)">{{ path.join('.') }}</el-dropdown-item>
-          </el-dropdown-menu>
-        </template>
-      </el-dropdown>
-      <button v-else-if="tab.table || references.length" class="db-btn" :disabled="blocked || busy" title="在对象浏览器中定位" aria-label="定位结果表"
-        @click="emit('locate', references[0])"><LocateFixed :size="14" /></button>
+      <button v-if="tab.table || references.length" class="db-btn" :disabled="blocked || busy" title="在对象浏览器中定位" aria-label="定位结果表"
+        @click="emit('locate')"><LocateFixed :size="14" /></button>
       <span class="fill" />
       <div v-if="result" class="timing">
         <span v-if="result.pages[0]?.number > 1" title="较早的结果页已从缓存中清理">缓存自第 {{ result.pages[0].number }} 页</span>
@@ -182,6 +180,7 @@ watch(() => result.value?.id, () => {
 .result-label, .timing, .result-strip, .result-strip > div { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .result-label, .result-strip { min-width: 0; }
 .result-strip { min-width: 56px; }
+.result-head .back-editor { background: #efecfe; color: var(--accent-dark); height: 24px; margin-right: 2px; }
 .fill { flex: 1; }
 .result-head { overflow-x: auto; scrollbar-width: none; }
 .result-head > :not(.result-strip, .fill) { flex: none; }
