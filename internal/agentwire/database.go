@@ -14,16 +14,17 @@ import (
 // DatabaseEndpoint is deliberately narrower than a JDBC URL. The Agent
 // constructs the URL and resolves the class path using its own catalog.
 type DatabaseEndpoint struct {
-	Engine             string `json:"engine"`
-	DriverID           string `json:"driverId"`
-	Host               string `json:"host"`
-	Database           string `json:"database"`
-	User               string `json:"user"`
-	Password           string `json:"password"`
-	Port               int    `json:"port"`
-	SSL                bool   `json:"ssl"`
-	TrustedCertificate string `json:"trustedCertificate,omitempty"`
-	ReadOnly           bool   `json:"readOnly"`
+	Engine             string            `json:"engine"`
+	DriverID           string            `json:"driverId"`
+	Host               string            `json:"host"`
+	Database           string            `json:"database"`
+	User               string            `json:"user"`
+	Password           string            `json:"password"`
+	Port               int               `json:"port"`
+	SSL                bool              `json:"ssl"`
+	TrustedCertificate string            `json:"trustedCertificate,omitempty"`
+	ReadOnly           bool              `json:"readOnly"`
+	Options            map[string]string `json:"options,omitempty"`
 }
 
 // Only accept a single public X.509 trust anchor. Never relay a key, a JKS

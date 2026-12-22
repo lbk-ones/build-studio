@@ -67,7 +67,7 @@ const writable = computed(() => baseTable(props.table)
 const metadata = computed(() => props.description?.columns ?? [])
 const ready = computed(() => !!writable.value && metadata.value.length > 0 && !props.description?.truncated)
 const byName = computed(() => new Map(metadata.value.map(col => [col.name, col])))
-const engine = computed(() => sqlEngine(props.profile.engine, props.result.compatibility))
+const engine = computed(() => sqlEngine(props.profile, props.result.compatibility))
 const blocked = computed(() => editBlock(engine.value, metadata.value, props.result, focus.value.row))
 const hitList = computed(() => searchRows(props.result.rows, layout.value.fields, filter.value))
 const namedColumns = computed(() => {

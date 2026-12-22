@@ -365,6 +365,7 @@ export interface DatabaseProfile {
     "trustedCertificate"?: string;
     "readOnly": boolean;
     "hasPassword": boolean;
+    "options"?: { [_ in string]?: string } | null;
 }
 
 export interface DatabaseSettings {

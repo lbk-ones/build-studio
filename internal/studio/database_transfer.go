@@ -8,10 +8,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
+	"build-studio/internal/dbdrivers"
 	"build-studio/internal/dbfile"
 	p "build-studio/pkg/agentprotocol"
 )
@@ -245,19 +245,16 @@ func (s *Studio) DatabaseExport(ctx context.Context, path string, req DatabaseEx
 }
 
 func databaseTargetName(engine, compatibility string, table p.DBObject) (string, func(string) string) {
-	catalogName := slices.Contains([]string{"mysql", "mariadb", "sqlite", "doris", "starrocks", "clickhouse", "oceanbase", "tidb", "hive"}, engine)
-	backticks := catalogName || (engine == "opengauss" || engine == "gaussdb") && compatibility == "B"
+	namespace, start := dbdrivers.Identifiers(engine, compatibility)
+	end := start
+	if start == "[" {
+		end = "]"
+	}
 	quote := func(s string) string {
-		start, end := "\"", "\""
-		if backticks {
-			start, end = "\x60", "\x60"
-		} else if engine == "sqlserver" {
-			start, end = "[", "]"
-		}
 		return start + strings.ReplaceAll(s, end, end+end) + end
 	}
 	name := quote(table.Name)
-	if catalogName {
+	if namespace == "catalog" {
 		catalog := table.Catalog
 		if catalog == "" {
 			catalog = table.Schema
@@ -269,7 +266,7 @@ func databaseTargetName(engine, compatibility string, table p.DBObject) (string,
 		if table.Schema != "" {
 			name = quote(table.Schema) + "." + name
 		}
-		if engine == "sqlserver" && table.Catalog != "" {
+		if namespace == "both" && table.Catalog != "" {
 			if table.Schema == "" {
 				name = "." + name
 			}
@@ -367,7 +364,7 @@ func (s *Studio) DatabaseImport(ctx context.Context, src *DatabaseSource, req Da
 		return result, err
 	}
 	checks := databaseImportChecks(t.session.engine, describe.Columns, req.Mapping)
-	direct := slices.Contains([]string{"doris", "starrocks", "clickhouse", "hive"}, t.session.engine)
+	direct := dbdrivers.Analytical(t.session.engine)
 	t.progress.InTransaction = describe.InTransaction
 	switch req.Mode {
 	case "current":

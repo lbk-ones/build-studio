@@ -46,13 +46,18 @@
 
 ## 安装、校验与离线扩展
 
-- [catalog.go](catalog.go) 列出驱动类和版本，依赖列表明确锁定 MySQL 与 StarRocks 的 Protobuf、ClickHouse 的 `all` 构建及 SLF4J。每个 JAR 的实际字节数与 SHA-256 在 [artifacts.json](artifacts.json) 中固定，随桌面端和 Agent 编译。构建清单时从 Maven Central 经 HTTPS 获取构件、比对仓库提供的校验文件并计算 SHA-256。Agent 不解析远程 POM，不执行安装脚本。
+- [templates.json](templates.json) 中的 `engines[].drivers` 列出驱动类、协议前缀和版本。[catalog.go](catalog.go) 解析构件和依赖，包括 MySQL 与 StarRocks 的 Protobuf、ClickHouse 的 `all` 构建及 SLF4J。每个 JAR 的实际字节数与 SHA-256 在 [artifacts.json](artifacts.json) 中固定，随桌面端和 Agent 编译。构建清单时从 Maven Central 经 HTTPS 获取构件、比对仓库提供的校验文件并计算 SHA-256。Agent 不解析远程 POM，不执行安装脚本。
 - PostgreSQL 首选 [42.7.15](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.7.15)，备用 [42.5.7](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.5.7) 同步了相同安全修复。两版 Maven Central JAR 均与 [pgJDBC 官网分发包](https://jdbc.postgresql.org/download/) 的 SHA-256 一致。按 [42.7.15 POM](https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.7.15/postgresql-42.7.15.pom) 和 [42.5.7 POM](https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.5.7/postgresql-42.5.7.pom)，分别锁定 `checker-qual` 3.55.1 和 3.5.0。内置方案使用数据库账号认证，未包含 Windows 集成认证可选依赖 `waffle-jna`。
 - Hive 遵循 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。IRIS 的[官方下载说明](https://github.com/intersystems-community/iris-driver-distribution/blob/main/java.md)指向 Maven Central。两版 IRIS 驱动的 [3.11.1 POM](https://repo.maven.apache.org/maven2/com/intersystems/intersystems-jdbc/3.11.1/intersystems-jdbc-3.11.1.pom) 与 [3.11.0 POM](https://repo.maven.apache.org/maven2/com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.pom) 均无额外运行依赖。下载或使用前请确认有权接受 [InterSystems 外部仓库条款](https://www.intersystems.com/IERTU/)，运行社区版服务器另受[社区版许可](https://www.intersystems.com/IRIS_Community_EULSA)约束。安装包只含驱动目录和校验信息，JAR 由运行 JDBC 的主机按需下载。
 - 运行 JDBC 的主机先请求 [Maven Central](https://repo.maven.apache.org/maven2/)，失败时尝试[阿里云 Central 镜像](https://maven.aliyun.com/repository/central/)。两者采用相同的大小和 SHA-256 校验，不跟随重定向。支持 Agent 进程的 `HTTPS_PROXY` 和 `NO_PROXY`。单个 JAR 上限 128 MiB，每个来源单次请求最长 3 分钟，调用方取消可提前中止。
 - 建连超时 10 秒，发送请求后等待响应头最多 25 秒。两个仓库均未成功时，Agent 等待 500 毫秒，仅对首个出现网络超时、传输中断、HTTP 408 或 5xx 的仓库再试一次。每个 JAR 最多尝试 3 次。返回 `Retry-After`、HTTP 429、404 或校验失败的来源不会被重复请求。本地缓存写入失败会直接停止。等待期间可立即取消，下载进度不会因重试倒退。
-- 缓存目录为 `<Agent 数据目录>/database/drivers/`，按 `<sha256>.jar` 命名，同一文件在引擎和版本之间复用。在同一 Agent 中并发安装相同依赖会合并下载。校验成功后才替换缓存，连接前重新读取所有依赖并校验。离线部署可提前将锁定版本及其依赖按哈希名放入该目录。
-- 若厂商仅私下提供某版本，由 **Agent 管理员** 核验来源、许可和哈希，在驱动目录内放置 JAR 与 `local.json`，再重启 Agent。此目录属于可执行代码的信任边界，需限制写入权限。配置仅允许继承内置协议，禁止任意下载地址、自定义 JDBC 参数、绝对路径和子目录。
+- 缓存目录为运行 JDBC 的主机上的 `<数据目录>/database/drivers/`，按 `<sha256>.jar` 命名，同一文件在引擎和版本之间复用。在同一 Agent 中并发安装相同依赖会合并下载。校验成功后才替换缓存，连接前重新读取所有依赖并校验。离线部署可提前将锁定版本及其依赖按哈希名放入该目录。
+
+## 注册本地 JAR
+
+直连时在桌面端数据目录下的 `database/drivers/` 配置。通过 Agent 连接时，由管理员在对应 Agent 数据目录下的 `database/drivers/` 配置。核验厂商来源、许可和哈希后，将 JAR 和 `local.json` 放在同一驱动目录，重启对应的桌面端或 Agent。已有清单请向原 JSON 数组追加条目。JAR 会在本机运行，需限制目录写入权限。清单不接受下载地址、任意 JDBC 参数、绝对路径和子目录。
+
+### 继承已有驱动
 
 例如，现有某个基于 SQLI 的 GBase 8s 补丁驱动。先用 `Get-FileHash -Algorithm SHA256 -LiteralPath vendor.jar` 或 `sha256sum vendor.jar` 计算并与厂商公布值比对，再将示例中占位内容替换为实际值。
 
@@ -72,12 +77,55 @@
 ]
 ```
 
-`displayName`、`port`、`class` 和 `requiredJava` 均可省略。`requiredJava` 是本地驱动所需的最低 JDK 主版本，默认 17，请根据实际 JAR 填写。可用不同的 `version` 并行配置多个兼容产品，继承协议和 SQL 方言不变。显示名至多 80 个字符。网络驱动可指定 1 到 65535 的默认端口，文件驱动不得指定端口。依赖 JAR 也须逐项列出，顺序即 classpath 顺序。版本不能覆盖既有 ID。每个驱动最多 16 个 JAR，每份清单最多 64 个驱动。管理员配置有误时应修正 Agent 启动日志指出的配置项。
+继承内置驱动时，`displayName`、`port`、`class` 和 `requiredJava` 均可省略。协议和 SQL 方言沿用原驱动，不可指定 `urlPrefix`。文件驱动不得指定端口。
+
+### 注册通用 JDBC 网络驱动
+
+如果厂商提供的驱动采用独立的单主机协议，可用 `"extends": "generic"` 注册。下例使用虚构的 Demo 驱动，请按厂商文档替换协议、类名、端口、版本和 JAR 信息。
+
+```json
+[
+  {
+    "extends": "generic",
+    "version": "demo.1",
+    "displayName": "Demo JDBC",
+    "class": "example.demo.Driver",
+    "urlPrefix": "jdbc:demo://",
+    "port": 5432,
+    "jars": [
+      {"file": "demo.jar", "sha256": "<替换为实际的 64 位十六进制 SHA-256>"}
+    ]
+  }
+]
+```
+
+`generic` 是标准 SQL 模板，本身不含 JAR，不能直接用作驱动。每项必须提供 `class`、`urlPrefix`、`port`、`version` 和 `jars`。上例注册后的驱动 ID 为 `generic@demo.1`。在“标准通用 JDBC”下选择该驱动，可填写 `jdbc:demo://db.example:5432/books`，账号和密码单独填写。通过 Agent 连接时，主机和端口仍受该 Agent 的访问策略限制。
+
+`urlPrefix` 仅填 `jdbc:协议名://`，不得包含主机、路径、参数或控制字符。协议名以英文字母开头，最多 64 个字符，可包含英文字母、数字、点、加号和短横线。文件库和内置协议保留给专用驱动。通用网络驱动仅构建 `jdbc:协议名://主机:端口/数据库名`，不支持 TLS 开关和额外参数。在“标准通用 JDBC”下选择已有内置驱动时，仍应用该驱动原有的地址、TLS、参数和文件访问规则。
+
+### 清单限制
+
+每份清单最多 64 个驱动，每个驱动最多 16 个 JAR。所有依赖 JAR 也须逐项列出，顺序即 classpath 顺序。版本不能覆盖既有 ID。显示名至多 80 个字符。网络驱动的默认端口范围为 1 到 65535。`requiredJava` 是本地驱动所需的最低 JDK 主版本，默认 17，请根据实际 JAR 填写。管理员配置有误时应修正启动日志指出的配置项。
 
 ## 增加内置驱动
 
+[templates.json](templates.json) 是 Go 和前端共同使用的构建期配置。新增兼容产品可以参考其中的 TiDB 配置。它复用 MySQL 连接协议和补全解析器，单独配置端口、模板、关键字、字段类型和内置函数。配置更新后需要重新构建桌面端和 Agent。只更换 JDBC 驱动包时，可直接使用前面的本机清单。
+
+| 模板字段 | 用途 |
+| --- | --- |
+| `id`、`name`、`aliases` | 引擎 ID、名称和搜索词。已发布的 ID 用于保存的连接，请保持稳定 |
+| `protocol`、`drivers` | 按协议复用连接校验、TLS、文件策略和参数列表。单个驱动可覆盖协议，如 Doris 的 Flight SQL |
+| `database`、`user`、`label`、`placeholder` | 连接表单默认值及数据库输入提示 |
+| `dialect`、`parser` | 语句切分、引号、命名空间及格式化。补全和高亮默认跟随方言，也可单独指定解析器 |
+| `keywords`、`types`、`builtin`、`backslashEscapes` | 扩展解析器的关键字、类型、内置函数和转义行为。各组词用空格分隔 |
+| `snippets`、`folders` | 复用 SQL 片段和对象浏览器的目录分组 |
+| `compatibility` | 覆盖某种会话兼容模式的方言、解析器及片段，参见 openGauss 的 B 模式 |
+| `worker`、`analytical` | 可复用兼容数据库的 Java 执行逻辑。分析型数据库可关闭无法保证回滚的操作 |
+
+标准 SQL 引擎可使用 `"dialect": "sql"`、`"snippets": "generic"`、`"folders": "generic"` 和 `"worker": "generic"`。若复用其他引擎的执行逻辑，请验证模板的命名空间、引号、分页、只读和事务能力与执行端一致。
+
 1. 在 Maven Central 核实发布组织、版本、协议、Java 版本和依赖，获取主 JAR 及运行时需要的依赖。把 `group:artifact:version[:classifier]`、字节数和 SHA-256 加入 `artifacts.json`。
-2. 在 `catalog.go` 的引擎定义中添加版本或协议。新引擎还需补全 `url.go` 的 URL 构造、TLS 行为和字段校验，以及 Agent 工作进程中的方言、元数据和 DDL、界面的对应能力。
+2. 在 [templates.json](templates.json) 的 `engines[].drivers` 中添加版本或驱动。按需更新 [catalog.go](catalog.go) 的依赖列表。兼容现有引擎时可复用其 `protocol` 和 `dialect`，也可用 `worker` 指定现有引擎的 JDBC 工作进程语法适配。全新协议或方言还需补全 `url.go` 的 URL 构造、TLS 行为和字段校验、工作进程的元数据和 DDL 支持，以及界面的对应能力。
 3. 运行下方离线校验和联网探针。使用专属临时实例通过 Agent 测试后再标记为真库验证通过。
 
 ## 验证方法

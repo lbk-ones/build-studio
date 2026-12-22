@@ -23,6 +23,16 @@ import (
 
 func databaseTestAgent(t *testing.T, cfg agentruntime.DatabaseConfig) (*Studio, string, string) {
 	t.Helper()
+	root := t.TempDir()
+	if cache := os.Getenv("BUILD_STUDIO_DATABASE_TEST_CACHE"); cfg.Enabled && cache != "" {
+		seedDatabaseTestDrivers(t, cache, root)
+	}
+	return databaseTestAgentAt(t, cfg, root)
+}
+
+// A locally authorized JDBC extension must already exist when the Agent starts.
+func databaseTestAgentAt(t *testing.T, cfg agentruntime.DatabaseConfig, root string) (*Studio, string, string) {
+	t.Helper()
 	// The Agent must outlive cleanup calls that explicitly disconnect JDBC.
 	ctx, stop := context.WithCancel(context.Background())
 	t.Cleanup(stop)
@@ -36,10 +46,6 @@ func databaseTestAgent(t *testing.T, cfg agentruntime.DatabaseConfig) (*Studio, 
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	agentCfg := agentruntime.Config{AgentID: p.ID(), Password: "database-test-only", Listen: listener.Addr().String(), TLSCertFile: cert.CertificatePath, TLSKeyFile: cert.KeyPath, Database: cfg}
-	root := t.TempDir()
-	if cache := os.Getenv("BUILD_STUDIO_DATABASE_TEST_CACHE"); cfg.Enabled && cache != "" {
-		seedDatabaseTestDrivers(t, cache, root)
-	}
 	s, err := Open(t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -157,8 +163,9 @@ func connectTestDatabase(t *testing.T, s *Studio, agentID string, cfg databaseSe
 	if err != nil {
 		t.Fatal(err)
 	}
+	engine := dbdrivers.ProfileEngine(cfg.Engine, cfg.DriverID)
 	index := slices.IndexFunc(drivers, func(drv dbdrivers.Driver) bool {
-		return drv.Engine == cfg.Engine && (cfg.DriverID == "" || drv.ID == cfg.DriverID)
+		return drv.Engine == engine && (cfg.DriverID == "" || drv.ID == cfg.DriverID)
 	})
 	if index < 0 {
 		t.Fatalf("no driver for %s", cfg.Engine)

@@ -27,7 +27,7 @@ const emit = defineEmits<{
   refresh: []
   error: [message: string]
 }>()
-const engine = sqlEngine(props.session.profile.engine, props.session.connection.compatibility)
+const engine = sqlEngine(props.session.profile, props.session.connection.compatibility)
 const { namespace } = dialect(engine)
 const hasCatalog = namespace !== 'schema'
 const hasSchema = namespace !== 'catalog'
@@ -39,6 +39,14 @@ const folders = reactive(objectFolders(engine).map(folder => ({
 })))
 type FolderState = typeof folders[number]
 const selected = shallowRef<DBObject>()
+const hover = shallowRef<{ item: DBObject, left: number, top: number }>()
+function preview(event: Event, item: DBObject) {
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  hover.value = {
+    item, left: Math.max(8, Math.min(box.right + 8, window.innerWidth - 330)),
+    top: Math.max(8, Math.min(box.top, window.innerHeight - 144)),
+  }
+}
 const isRelation = computed(() => folders.some(f => f.relation && selected.value && f.entries.includes(selected.value)))
 const search = ref('')
 const loading = computed(() => folders.some(f => f.loading))
@@ -136,6 +144,7 @@ function toggle(folder: FolderState) {
 }
 function resetFolders() {
   serial++
+  hover.value = undefined
   selected.value = undefined
   for (const folder of folders) {
     folder.entries = []
@@ -215,7 +224,7 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
         <button v-if="search" class="db-btn" aria-label="清空搜索" @click="search = ''"><X :size="12" /></button>
       </label>
     </div>
-    <div class="object-list" :aria-label="title" :aria-busy="loading">
+    <div class="object-list" :aria-label="title" :aria-busy="loading" @scroll="hover = undefined" @keydown.esc="hover = undefined">
       <section v-for="folder in folders" :key="folder.kind">
         <button class="folder" :aria-expanded="folder.open" @click="toggle(folder)">
           <ChevronRight :size="13" class="caret" /><component :is="folder.open ? FolderOpen : Folder" :size="15" />
@@ -229,7 +238,9 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
           </div>
           <div role="listbox" :aria-label="folder.label">
             <div v-for="(item, i) in folder.entries" :key="objectKey(item) + i" class="object-row" role="option"
-              :title="[qualified(engine, item), item.type, item.comment].filter(Boolean).join('\n')"
+              :aria-label="[item.name, item.comment].filter(Boolean).join(' · ')"
+              @mouseenter="preview($event, item)" @mouseleave="hover = undefined"
+              @focus.self="preview($event, item)" @blur.capture="hover = undefined" @pointerdown="hover = undefined"
               :tabindex="selected === item || (i === 0 && (!selected || !folder.entries.includes(selected))) ? 0 : -1"
               :aria-selected="selected === item" @click="selected = item"
               @dblclick="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
@@ -255,6 +266,10 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
           </div>
         </template>
       </section>
+    </div>
+    <div v-if="hover" role="tooltip" class="object-preview" :style="{ left: hover.left + 'px', top: hover.top + 'px' }">
+      <strong>{{ hover.item.comment?.trim() || hover.item.name }}</strong>
+      <small>{{ hover.item.type }} · {{ qualified(engine, hover.item) }}</small>
     </div>
     <div v-if="selected" class="selected-object">
       <div class="object-identity">
@@ -296,6 +311,11 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
 .object-row:hover { background: #eff1f9; }
 .object-row[aria-selected=true] { color: #4b3db3; background: #eae7fd; font-weight: 600; }
 .object-row span { flex: 1; padding-left: 4px; }
+.object-preview { position: fixed; z-index: 20; pointer-events: none; max-width: min(320px, 92vw); padding: 9px 12px; color: #383758;
+  background: white; border: 1px solid #dcdfef; border-radius: 7px; box-shadow: 0 4px 18px #27304d20; line-height: 1.55; overflow-wrap: anywhere; }
+.object-preview strong, .object-preview small { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.object-preview strong { white-space: pre-line; font-weight: 600; -webkit-line-clamp: 4; }
+.object-preview small { margin-top: 3px; -webkit-line-clamp: 2; color: var(--muted); font: 11px/1.5 Consolas, monospace; }
 .table-icon { color: #397cb7; }
 .view-icon { color: #27866f; }
 .object-row:not(:hover, :focus-within, [aria-selected=true]) .quick { display: none; }

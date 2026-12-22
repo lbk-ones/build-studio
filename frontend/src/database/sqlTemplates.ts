@@ -1,3 +1,5 @@
+import { engineTemplate } from './engineTemplate.ts'
+
 // The toolbar and completion popup use the same CodeMirror snippets. The
 // first placeholder is selected after insertion. Tab advances to the next one.
 export type SQLTemplate = { label: string; detail: string; text: string }
@@ -148,9 +150,10 @@ const dm = [
     '  "created_at" DATETIME DEFAULT CURRENT_TIMESTAMP,\n  PRIMARY KEY ("id")\n);' },
 ]
 const native: Record<string, SQLTemplate[]> = {
-  mysql, mariadb: mysql, oceanbase: mysql, tidb, starrocks, doris, postgresql: pg, postgres: pg,
+  generic: [{ label: 'firstrows', detail: '查询前 100 行', text: 'SELECT * FROM ${table_name} FETCH FIRST 100 ROWS ONLY;' }],
+  mysql, tidb, starrocks, doris, postgresql: pg,
   opengauss: gauss, 'opengauss-b': dolphin, gaussdb, 'gaussdb-b': [...gaussdb, ...dolphinFunctions],
-  kingbase: pgInfo, vastbase: pgInfo, hive, iris, oracle, dm,
+  pgInfo, hive, iris, oracle, dm,
   clickhouse: [showDDL,
     { label: 'chparts', detail: '活跃数据分片', text: "SELECT partition, sum(rows) AS row_count\nFROM system.parts\nWHERE active AND database = currentDatabase() AND table = '${table_name}'\nGROUP BY partition;" },
     { label: 'chmerge', detail: 'MergeTree 表', text: 'CREATE TABLE ${events} (\n  event_id UInt64,\n  payload String\n)\nENGINE = MergeTree()\nORDER BY event_id;' }],
@@ -162,6 +165,7 @@ const native: Record<string, SQLTemplate[]> = {
   shenzhou: [{ label: 'allrows', detail: '按字段排序', text: 'SELECT * FROM ${table_name} ORDER BY ${id} DESC;' }],
 }
 export function templatesFor(engine: string) {
-  const general = ['hive', 'clickhouse'].includes(engine) ? common.filter(t => t.label !== 'upd') : common
-  return [...(native[engine] ?? []), ...general]
+  const { snippets, omitUpdate } = engineTemplate(engine)
+  const general = omitUpdate ? common.filter(t => t.label !== 'upd') : common
+  return [...(native[snippets] ?? []), ...general]
 }

@@ -97,6 +97,7 @@ export const useStudio = defineStore('studio', () => {
   const error = ref('')
   const revision = ref(0)
   const importOpen = ref(false)
+  const closeRequest = ref<'window' | 'quit'>()
   const runRequest = ref<RunRequest>()
   const groupExecutions = ref(true)
   const executionProject = ref('')
@@ -143,7 +144,7 @@ export const useStudio = defineStore('studio', () => {
   }
 
   return {
-    info, overview, notice, error, revision, importOpen, runRequest,
+    info, overview, notice, error, revision, importOpen, closeRequest, runRequest,
     groupExecutions, executionProject, executionPage, executionStatus, executionSearch, executionCounts,
     groupArtifacts, artifactProject, artifactSearch, projectSearch, groupProjectsByTag, projectTagFilter, groupPipelinesByTag, pipelineTagFilter,
     tell, refresh, run, runPipeline, runWorkflow,

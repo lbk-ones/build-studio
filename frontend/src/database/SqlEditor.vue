@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, snippet, snippetCompletion, startCompletion, type CompletionContext } from '@codemirror/autocomplete'
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+import { defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { keywordCompletionSource } from '@codemirror/lang-sql'
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search'
-import { EditorState, EditorSelection, type Extension } from '@codemirror/state'
+import { EditorState, EditorSelection, type Extension, type Transaction } from '@codemirror/state'
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder, rectangularSelection } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import type { Column, DBObject } from './api'
-import { dialect } from './dialect'
+import { dialect, viewKind } from './dialect'
+import ResizeHandle from './ResizeHandle.vue'
+import { useSqlHover } from './sqlHover'
+import { sqlFontSize, zoomSqlFont } from './sqlFont'
+import { lineBelow, mirrorEdits, primaryHistory, sharedHistory } from './sqlSplit'
 import { codeOnly, expandStar, irisCompletion, metadataSource, parserFor, type Hints } from './sqlCompletion'
 import { formatSQL } from './sqlFormat'
 import { templatesFor } from './sqlTemplates'
@@ -19,6 +23,7 @@ type Document = { sql: string }
 const props = defineProps<{
   doc: Document
   engine: string
+  split?: boolean
   connection?: { catalog: string, schema: string }
   readonly?: boolean
   tables?: DBObject[]
@@ -35,9 +40,18 @@ const emit = defineEmits<{
 }>()
 
 const host = ref<HTMLElement>()
+const peerHost = ref<HTMLElement>()
+const ratio = ref(50)
 const { language } = dialect(props.engine)
 const parser = parserFor(props.engine)
-const states = new WeakMap<Document, { state: EditorState, left: number, top: number }>()
+type Snapshot = { state: EditorState, scroll: ReturnType<EditorView['scrollSnapshot']> }
+const states = new WeakMap<Document, { left: Snapshot, right?: Snapshot, activeRight: boolean, ratio: number }>()
+// Browsers report zero scroll offsets when a result or structure tab
+// hides this editor. Keep the last visible anchor for a later tab switch.
+const lastScroll = new WeakMap<EditorView, Snapshot['scroll']>()
+let primary: EditorView
+let secondary: EditorView | undefined
+// All toolbar actions and emitted positions follow the last active pane.
 let view: EditorView | undefined
 const snippets = templatesFor(props.engine).map(({ label, text, detail }) =>
   snippetCompletion(text, { label, detail, type: 'text' }))
@@ -64,6 +78,7 @@ const hints: Hints = {
   describe: tables => props.describe?.(tables) ?? Promise.resolve(new Map()),
 }
 const metadata = metadataSource(props.engine, hints)
+const { tip, events: hoverEvents, clear: clearHover } = useSqlHover(props.engine, hints)
 
 async function expand(target: EditorView) {
   const { state } = target
@@ -79,8 +94,16 @@ async function expand(target: EditorView) {
 }
 
 const sqlMouse = EditorView.domEventHandlers({
+  scroll(_, target) {
+    if (target.dom.getClientRects().length) lastScroll.set(target, target.scrollSnapshot())
+  },
+  focus(_, target) {
+    view = target
+    position(target.state)
+  },
   mousedown(event, target) {
     if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.cm-content')) return false
+    view = target
     const jump = (event.ctrlKey || event.metaKey) && !!props.lookup
     if (!jump && event.detail !== 2) return false
     const pos = target.posAtCoords({ x: event.clientX, y: event.clientY })
@@ -160,18 +183,20 @@ const phrases = EditorState.phrases.of({
   'match case': '区分大小写', 'regexp': '正则', 'by word': '全词', 'replace': '替换',
   'replace all': '全部替换', 'close': '关闭', 'Fold line': '折叠行', 'Unfold line': '展开行',
 })
-function createState(doc: string) {
+function createState(doc: string | EditorState['doc'], peer = false) {
   const extensions: Extension[] = [
     phrases, sqlMouse, lineNumbers(), foldGutter(), drawSelection(), bracketMatching(), rectangularSelection(),
     parser.extension, syntaxHighlighting(theme), search({ top: true }),
-    EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': props.readonly ? '对象 DDL' : 'SQL 编辑器' }),
+    EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': props.readonly ? '对象 DDL' : peer ? 'SQL 编辑器右侧' : 'SQL 编辑器' }),
     EditorView.updateListener.of(update => {
-      if (update.docChanged && !props.readonly) emit('change', update.state.doc.toString())
-      if (update.docChanged || update.selectionSet) position(update.state)
+      if (update.docChanged) clearHover()
+      if (update.docChanged && !props.readonly && !peer) emit('change', update.state.doc.toString())
+      if (update.view === view && (update.docChanged || update.selectionSet)) position(update.state)
     }),
   ]
   if (!props.readonly) extensions.push(
-    EditorState.allowMultipleSelections.of(true), history(), highlightActiveLine(), highlightActiveLineGutter(),
+    EditorState.allowMultipleSelections.of(true), peer ? sharedHistory(() => primary) : primaryHistory,
+    props.describe ? hoverEvents : [], highlightActiveLine(), highlightActiveLineGutter(),
     highlightSelectionMatches(), indentOnInput(), closeBrackets(),
     placeholder('编写 SQL，按 Ctrl + 空格 或 Alt + / 补全'),
     autocompletion({
@@ -180,13 +205,14 @@ function createState(doc: string) {
       maxRenderedOptions: 40, activateOnTypingDelay: 180, defaultKeymap: false,
     }),
     keymap.of([
+      lineBelow,
       { key: 'Alt-Enter', run: target => { void expand(target); return true } },
       { key: 'Mod-Enter', run: () => { run(); return true } },
       { key: 'Mod-Shift-Enter', run: () => { run('script'); return true } },
       { key: 'Mod-Shift-f', run: () => { void format(); return true } },
       { key: 'Mod-s', run: () => { emit('save'); return true } },
       { key: 'Alt-/', run: startCompletion },
-      ...completionKeymap, ...closeBracketsKeymap, ...historyKeymap, { key: 'Tab', run: acceptCompletion }, indentWithTab,
+      ...completionKeymap, ...closeBracketsKeymap, ...(peer ? [] : historyKeymap), { key: 'Tab', run: acceptCompletion }, indentWithTab,
     ]),
   )
   else extensions.push(EditorState.readOnly.of(true))
@@ -194,36 +220,122 @@ function createState(doc: string) {
   return EditorState.create({ doc, extensions })
 }
 
+function dispatchTransactions(transactions: readonly Transaction[], source: EditorView) {
+  source.update(transactions)
+  const peer = source === primary ? secondary : primary
+  if (!peer || !transactions.some(t => t.docChanged)) return
+  // Calling update directly avoids dispatching the same edit back to its origin.
+  peer.update(mirrorEdits(peer.state, transactions))
+}
+function snapshot(target: EditorView): Snapshot {
+  const cached = !target.dom.getClientRects().length && lastScroll.get(target)
+  return { state: target.state, scroll: cached || target.scrollSnapshot() }
+}
+function restore(target: EditorView, saved?: Snapshot) {
+  if (saved) lastScroll.set(target, saved.scroll)
+  else lastScroll.delete(target)
+  target.dispatch({ effects: saved?.scroll ?? EditorView.scrollIntoView(0, { x: 'start', y: 'start' }) })
+}
+function openPeer(saved?: Snapshot) {
+  const state = saved?.state ?? createState(primary.state.doc, true)
+  if (secondary) secondary.setState(state)
+  else secondary = new EditorView({ state, parent: peerHost.value, dispatchTransactions })
+}
+function closePeer() {
+  secondary?.destroy()
+  secondary = undefined
+  view = primary
+}
 onMounted(() => {
-  view = new EditorView({ state: createState(props.doc.sql), parent: host.value })
+  primary = view = new EditorView({ state: createState(props.doc.sql), parent: host.value, dispatchTransactions })
+  if (props.split) openPeer()
   position(view.state)
 })
-watch(() => props.doc, (doc, old) => {
+watch([() => props.doc, () => props.split], ([doc, split], [old]) => {
   if (!view) return
-  const { state, scrollDOM: { scrollLeft: left, scrollTop: top } } = view
-  if (old && !props.readonly) states.set(old, { state, left, top })
-  const saved = states.get(doc)
-  view.setState(saved?.state ?? createState(doc.sql))
+  clearHover()
+  if (doc !== old) {
+    if (!props.readonly) states.set(old, { left: snapshot(primary), right: secondary && snapshot(secondary),
+      activeRight: view === secondary, ratio: ratio.value })
+    const saved = states.get(doc)
+    primary.setState(saved?.left.state ?? createState(doc.sql))
+    ratio.value = saved?.ratio ?? 50
+    if (split) openPeer(saved?.right)
+    else closePeer()
+    view = saved?.activeRight && secondary ? secondary : primary
+    void nextTick(() => {
+      if (!view || props.doc !== doc) return
+      restore(primary, saved?.left)
+      if (secondary) restore(secondary, saved?.right)
+    })
+  } else if (split) openPeer()
+  else {
+    // Collapsing the split keeps the active editor's cursor and scroll.
+    if (view === secondary) {
+      primary.dispatch({ selection: view.state.selection, effects: view.scrollSnapshot() })
+    }
+    closePeer()
+  }
   position(view.state)
-  void nextTick(() => {
-    if (!view || props.doc !== doc) return
-    view.scrollDOM.scrollTop = saved?.top ?? 0
-    view.scrollDOM.scrollLeft = saved?.left ?? 0
-    view.requestMeasure()
-  })
 })
-onBeforeUnmount(() => { view?.destroy(); view = undefined })
-defineExpose({ run, insert, insertTemplate, selected, format, find, focus: () => view?.focus() })
+function focus() {
+  view?.requestMeasure()
+  view?.focus()
+}
+watch(sqlFontSize, () => {
+  clearHover()
+  primary.requestMeasure()
+  secondary?.requestMeasure()
+}, { flush: 'post' })
+onBeforeUnmount(() => { secondary?.destroy(); primary?.destroy(); view = undefined })
+defineExpose({ run, insert, insertTemplate, selected, format, find, focus })
 </script>
 
 <template>
-  <div ref="host" class="sql-editor" />
+  <div class="sql-editor" :style="{ '--sql-font-size': sqlFontSize + 'px', gridTemplateColumns: split ? ratio + '% 4px minmax(0,1fr)' : 'minmax(0,1fr)' }"
+    @wheel.capture="zoomSqlFont" @mouseleave="clearHover">
+    <div ref="host" class="sql-pane" />
+    <ResizeHandle v-if="split" v-model="ratio" percentage :min="20" :max="80" :reset="50" aria-label="调整编辑窗口宽度" />
+    <div v-show="split" ref="peerHost" class="sql-pane" />
+    <div v-if="tip" class="sql-hover-tip" role="tooltip" :class="{ above: tip.above }" :style="{ left: tip.left + 'px', top: tip.top + 'px' }">
+      <div class="tip-heading">
+        <span>{{ tip.column ? '字段' : viewKind(tip.table) || '表' }}</span>
+        <b>{{ tip.column?.name || tip.table.name }}</b>
+      </div>
+      <div class="tip-path">{{ [tip.table.catalog, tip.table.schema, tip.table.name].filter(Boolean).join('.') }}</div>
+      <div v-if="tip.column" class="tip-info">
+        <strong>{{ tip.column.type }}</strong>
+        <span v-if="tip.column.primaryKey">主键</span>
+        <span v-if="tip.column.autoIncrement">自增</span>
+        <span v-if="tip.column.generated">生成列</span>
+        <span>{{ tip.column.nullable ? '可为空' : '非空' }}</span>
+      </div>
+      <p v-if="tip.column ? tip.column.comment : tip.table.comment">{{ tip.column ? tip.column.comment : tip.table.comment }}</p>
+      <small v-if="tip.clickable">单击查看结构</small>
+    </div>
+  </div>
 </template>
 
 <style scoped>
-.sql-editor { min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: #fff; }
+.sql-editor { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: #fff; }
+.sql-pane { min-width: 0; min-height: 0; overflow: hidden; }
+.sql-hover-tip {
+  position: fixed; z-index: 50; pointer-events: none; background: white; border: 1px solid #dcdfee;
+  border-radius: 8px; padding: 10px 12px; max-width: min(330px, calc(100vw - 16px)); color: #363852;
+  box-shadow: 0 6px 22px #23284922; overflow-wrap: anywhere; font: 12px/1.5 Inter, "Segoe UI", sans-serif;
+}
+.sql-hover-tip.above { transform: translateY(-100%); }
+.tip-heading, .tip-info { display: flex; align-items: center; gap: 7px; }
+.tip-heading b { font-size: 13px; }
+.tip-heading > span { white-space: nowrap; font-size: 11px; color: #5144ba; background: #f1efff; border-radius: 4px; padding: 1px 5px; }
+.tip-path, .sql-hover-tip p { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.tip-path { margin-top: 3px; color: #6e7691; -webkit-line-clamp: 1; }
+.tip-info { margin-top: 5px; color: #515c74; }
+.tip-info strong { color: #147e75; }
+.sql-hover-tip p { margin: 7px 0 0; padding-top: 6px; border-top: 1px solid #eceef6; -webkit-line-clamp: 3; }
+.sql-hover-tip small { display: block; margin-top: 5px; color: var(--accent); }
 .sql-editor :deep(.cm-editor) { height: 100%; outline: none; }
-.sql-editor :deep(.cm-scroller) { font: 13px/1.72 "Cascadia Mono", "SF Mono", Consolas, monospace; }
+.sql-editor :deep(.cm-scroller) { font: var(--sql-font-size)/1.72 "Cascadia Mono", "SF Mono", Consolas, monospace; }
 .sql-editor :deep(.cm-content) { padding-block: 10px; }
 .sql-editor :deep(.cm-line) { padding-inline: 12px; }
 .sql-editor :deep(.cm-gutters) { background: #fafbfe; color: #8790a7; border-right: 1px solid #eceef5; }

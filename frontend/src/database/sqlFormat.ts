@@ -56,10 +56,8 @@ function olapLayout(engine: string, text: string) {
 }
 
 export async function formatSQL(engine: string, input: string) {
-  const { language } = dialect(engine)
+  const { language, formatter } = dialect(engine)
   const { format } = await import('sql-formatter')
-  const formatter = language === 'doris' || language === 'starrocks' || language === 'opengauss-b' ? 'mysql'
-    : language === 'iris' ? 'sql' : language === 'opengauss' ? 'postgresql' : language === 'dm' ? 'plsql' : language
   for (const keywordCase of ['upper', 'preserve'] as const) {
     const formatted = format(input, { language: formatter, keywordCase, tabWidth: 2,
       // IRIS %ID and %Dictionary.ClassDefinition are single identifiers.

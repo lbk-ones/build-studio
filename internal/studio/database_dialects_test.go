@@ -8,8 +8,27 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
+func verifyMySQLComments(t *testing.T, d *nativeDatabase) {
+	t.Helper()
+	prefix := "bs_note_" + p.ID()[:8]
+	for _, suffix := range []string{"a", "b"} {
+		name := prefix + suffix
+		d.create("CREATE TABLE "+name+" (id INT PRIMARY KEY, title VARCHAR(32) COMMENT '书名') COMMENT='图书"+suffix+"'", "DROP TABLE "+name)
+	}
+	req := p.DBRequest{Action: "tables", Catalog: d.reader.Catalog, ObjectType: "TABLE", Search: prefix, Limit: 1, Offset: 1}
+	r := d.call(d.reader.SessionID, req)
+	if r.More || len(r.Objects) != 1 || r.Objects[0].Name != prefix+"b" || r.Objects[0].Comment != "图书b" {
+		t.Fatalf("paged table comments: %+v", r.Objects)
+	}
+	desc := d.call(d.reader.SessionID, p.DBRequest{Action: "describe", Catalog: d.reader.Catalog, Table: prefix + "b"})
+	if len(desc.Columns) != 2 || desc.Columns[1].Comment != "书名" {
+		t.Fatalf("column comments: %+v", desc.Columns)
+	}
+}
+
 func TestDatabaseMySQLNative(t *testing.T) {
 	d, cfg := openNativeDatabase(t, "mysql")
+	verifyMySQLComments(t, d)
 	table := "bs_my_" + p.ID()[:8]
 	if cfg.SSL && cellAt(d.read("SHOW STATUS LIKE 'Ssl_cipher'"), 0, 1) == "" {
 		t.Fatal("MySQL session did not negotiate TLS")
@@ -29,7 +48,11 @@ func TestDatabaseMySQLNative(t *testing.T) {
 	// The editor removes client DELIMITER commands. Keep both body
 	// semicolons and the literal semicolon on the wire.
 	proc := table + "_proc"
-	d.create("CREATE PROCEDURE "+proc+"() BEGIN DECLARE n INT DEFAULT 2; SELECT CONCAT('x;y',n); END", "DROP PROCEDURE "+proc)
+	d.create("CREATE PROCEDURE "+proc+"() COMMENT '图书查询' BEGIN DECLARE n INT DEFAULT 2; SELECT CONCAT('x;y',n); END", "DROP PROCEDURE "+proc)
+	folder := d.call(d.reader.SessionID, p.DBRequest{Action: "objects", Catalog: d.reader.Catalog, ObjectType: "PROCEDURE", Search: proc})
+	if len(folder.Objects) != 1 || folder.Objects[0].Comment != "图书查询" {
+		t.Fatalf("procedure comment: %+v", folder.Objects)
+	}
 	if !strings.Contains(cellAt(d.read("SHOW CREATE PROCEDURE "+proc), 0, 2), "x;y") {
 		t.Fatal("procedure body missing")
 	}
@@ -42,6 +65,7 @@ func TestDatabaseMySQLNative(t *testing.T) {
 
 func TestDatabaseMariaDBNative(t *testing.T) {
 	d, _ := openNativeDatabase(t, "mariadb")
+	verifyMySQLComments(t, d)
 	table := "bs_ma_" + p.ID()[:8]
 	seq := table + "_seq"
 	d.create("CREATE TABLE "+table+" (id INT PRIMARY KEY,val VARCHAR(64)) WITH SYSTEM VERSIONING", "DROP TABLE "+table)

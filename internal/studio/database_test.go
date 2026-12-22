@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,7 +77,7 @@ func TestDatabaseColdStartDuringAgentReconnect(t *testing.T) {
 	waitAgent(t, ctx, func() bool { return pool.Stats().WaitCount > waits })
 	s := &Studio{db: db}
 	got, _, _, err := s.databaseSettings(tx, DatabaseSettings{Profile: DatabaseProfile{ID: profile.ID}}, true)
-	if err != nil || got != profile {
+	if err != nil || !reflect.DeepEqual(got, profile) {
 		t.Fatalf("read saved profile during reconnect: %+v, %v", got, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -117,7 +118,7 @@ func TestDatabaseProfileVaultAndAgentIdentity(t *testing.T) {
 			t.Errorf("secret in %s", key)
 		}
 	}
-	for _, field := range []string{"agent", "engine", "driver", "host", "port", "database", "user", "tls"} {
+	for _, field := range []string{"agent", "engine", "driver", "host", "port", "database", "user", "tls", "options"} {
 		v := profile
 		switch field {
 		case "agent":
@@ -136,6 +137,8 @@ func TestDatabaseProfileVaultAndAgentIdentity(t *testing.T) {
 			v.User = "other"
 		case "tls":
 			v.SSL = false
+		case "options":
+			v.Options = map[string]string{"serverTimezone": "Asia/Shanghai"}
 		}
 		if _, err = s.DatabaseSave(ctx, DatabaseSettings{Profile: v}); err == nil {
 			t.Errorf("reused saved password after %s change", field)
@@ -144,6 +147,21 @@ func TestDatabaseProfileVaultAndAgentIdentity(t *testing.T) {
 	profile.Name, profile.Group, profile.ReadOnly = "renamed", "prod", true
 	if profile, err = s.DatabaseSave(ctx, DatabaseSettings{Profile: profile}); err != nil || !profile.HasPassword {
 		t.Fatal("lost password on rename", err)
+	}
+	profile.Options = map[string]string{"password": "not-a-preference"}
+	if _, err = s.DatabaseSave(ctx, DatabaseSettings{Profile: profile, Password: password}); err == nil {
+		t.Fatal("saved credentials as JDBC options")
+	}
+	profile.Options = map[string]string{"serverTimezone": "Asia/Shanghai", "useUnicode": "true"}
+	if profile, err = s.DatabaseSave(ctx, DatabaseSettings{Profile: profile, Password: password}); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := s.DatabaseProfiles()
+	if err != nil || len(profiles) != 1 || !reflect.DeepEqual(profiles[0].Options, profile.Options) {
+		t.Fatal("saved JDBC options lost", err)
+	}
+	if _, err = s.DatabaseSave(ctx, DatabaseSettings{Profile: profiles[0]}); err != nil {
+		t.Fatal("cannot reuse password bound to options", err)
 	}
 	if value, err := s.DatabaseNotes(profile.ID); err != nil || value != note {
 		t.Fatal("lost notes", err)
@@ -340,13 +358,17 @@ func TestDatabaseRelayLifecycle(t *testing.T) {
 	if *check.Rows[0][0] != "1" {
 		t.Fatal("cancel or duplicate left data committed")
 	}
-	second, err := s.DatabaseSave(ctx, DatabaseSettings{Profile: DatabaseProfile{Name: "second", AgentID: id, Engine: "h2", Database: ":memory:", User: "sa", DriverID: profile.DriverID, ReadOnly: true}})
+	second, err := s.DatabaseSave(ctx, DatabaseSettings{Profile: DatabaseProfile{Name: "second", AgentID: id, Engine: "h2", Database: ":memory:", User: "sa", DriverID: profile.DriverID, ReadOnly: true, Options: map[string]string{"MODE": "MySQL"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	other, err := s.DatabaseOpen(ctx, second.ID)
 	if err != nil || !other.ReadOnly {
 		t.Fatal("read only", err)
+	}
+	mode, err := s.DatabaseRun(ctx, other.SessionID, p.DBRequest{Action: "query", SQL: "SELECT SETTING_VALUE FROM INFORMATION_SCHEMA.SETTINGS WHERE SETTING_NAME='MODE'"})
+	if err != nil || cellAt(mode, 0, 0) != "MySQL" {
+		t.Fatal("Agent JDBC options did not reach the driver", err)
 	}
 	if _, err := s.DatabaseOpen(ctx, second.ID); err == nil {
 		t.Fatal("Agent session limit ignored")
@@ -631,6 +653,18 @@ func TestDatabasePolicyIsolation(t *testing.T) {
 	g := s.agents
 	g.mu.Lock()
 	link := g.sessions[id]
+	policy := *link.dbPolicy
+	policy.JDBCOptions = false
+	link.dbPolicy = &policy
+	g.mu.Unlock()
+	_, err = s.DatabaseTest(t.Context(), DatabaseSettings{Profile: DatabaseProfile{
+		AgentID: id, Name: "options", Engine: "sqlserver", Host: "localhost", Port: 1433,
+		DriverID: "sqlserver@13.6.3.jre11", Options: map[string]string{"applicationName": "Build Studio"},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "升级 Agent") {
+		t.Fatal("Agent without support for JDBC options must reject the connection", err)
+	}
+	g.mu.Lock()
 	link.dbPolicy = nil
 	g.mu.Unlock()
 	if _, err = s.DatabaseDrivers(t.Context(), id); err == nil {

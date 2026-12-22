@@ -2,8 +2,9 @@ import type { Completion, CompletionContext, CompletionSource } from '@codemirro
 import { syntaxTree } from '@codemirror/language'
 import { MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLDialect, SQLite, StandardSQL, schemaCompletionSource, type SQLNamespace } from '@codemirror/lang-sql'
 import type { Column, DBObject } from './api'
+import { engineTemplate } from './engineTemplate.ts'
 import { dialect, objectKey, quote } from './dialect'
-import { sqlContext } from './sqlScript'
+import { identifierAt, sqlContext } from './sqlScript'
 
 // Use native language tokens for both highlighting and keyword completion.
 // In Doris -- begins a comment even when no whitespace follows the dashes.
@@ -32,13 +33,6 @@ const starrocks = SQLDialect.define({
     ' random refresh rollup routine storage tablet tablets verbose async sync broker catalogs colocate inverted',
   types: MySQL.spec.types + ' bitmap hll json largeint map percentile string struct',
   builtin: MySQL.spec.builtin + ' bitmap_union bitmap_union_count date_trunc explode hll_union to_bitmap unnest',
-})
-const tidb = SQLDialect.define({
-  ...MySQL.spec, backslashEscapes: true,
-  keywords: MySQL.spec.keywords + ' admin auto_random backup clustered nonclustered placement regions restore' +
-    ' scatter split stats_meta stats_histograms tidb tiflash tikv ttl',
-  types: MySQL.spec.types + ' json vector',
-  builtin: MySQL.spec.builtin + ' tidb_version tidb_decode_key tidb_parse_tso',
 })
 const gauss = SQLDialect.define({
   ...PostgreSQL.spec,
@@ -107,13 +101,25 @@ const clickhouse = SQLDialect.define({
   builtin: 'arrayjoin countif currentdatabase grouparray now quantile sumif todate toyyyymm uniq uniqexact',
 })
 
+const parsers = new Map<string, SQLDialect>(Object.entries({
+  mysql: MySQL, mariadb: MariaSQL, sqlite: SQLite, doris, starrocks, opengauss: gauss, 'opengauss-b': dolphin,
+  gaussdb, 'gaussdb-b': gaussdbB, hive, iris, clickhouse, postgresql: PostgreSQL, plsql: PLSQL, dm, transactsql: MSSQL,
+}))
+const extensions = new Map<string, SQLDialect>()
+
 export function parserFor(engine: string) {
-  if (engine === 'gaussdb') return gaussdb
-  if (engine === 'gaussdb-b') return gaussdbB
-  return ({
-    mysql: MySQL, mariadb: MariaSQL, tidb, sqlite: SQLite, doris, starrocks, opengauss: gauss, 'opengauss-b': dolphin, hive, iris, clickhouse,
-    postgresql: PostgreSQL, plsql: PLSQL, dm, transactsql: MSSQL,
-  } as Record<string, typeof StandardSQL>)[dialect(engine).language] ?? StandardSQL
+  const base = parsers.get(dialect(engine).parser) ?? StandardSQL
+  const { keywords, types, builtin, backslashEscapes } = engineTemplate(engine)
+  if (!keywords && !types && !builtin && backslashEscapes === undefined) return base
+  let parser = extensions.get(engine)
+  if (!parser) {
+    const add = (current = '', extra = '') => (current + ' ' + extra).trim()
+    parser = SQLDialect.define({ ...base.spec, backslashEscapes: backslashEscapes ?? base.spec.backslashEscapes,
+      keywords: add(base.spec.keywords, keywords),
+      types: add(base.spec.types, types), builtin: add(base.spec.builtin, builtin) })
+    extensions.set(engine, parser)
+  }
+  return parser
 }
 
 // The stock schema provider accepts explicit requests inside strings and
@@ -186,6 +192,42 @@ export async function resolveTable(engine: string, hints: Hints, ref: string[]) 
   const { full, same } = naming(engine).target(ref, hints.connection?.())
   const match = hints.tables()?.find(same) ?? (await hints.lookup?.(full, true))?.find(same)
   if (!match) throw new Error('未找到表或视图「' + ref.join('.') + '」，请核对名称和默认范围')
+  return match
+}
+
+export type IdentifierInfo = { from: number, to: number, table: DBObject, column?: Column, clickable: boolean }
+
+export async function identifierInfo(engine: string, hints: Hints, text: string, pos: number): Promise<IdentifierInfo | undefined> {
+  const { language, comparable } = naming(engine)
+  const token = identifierAt(text, language, pos)
+  if (!token) return
+  const { from, to } = token
+  if ('table' in token) {
+    const table = await resolveTable(engine, hints, token.table)
+    return { from, to, table, clickable: token.clickable }
+  }
+  const { owner, sources, column } = token
+  const matches = owner.length ? sources.filter(({ ref, alias }) => {
+    const parts = alias ? [alias] : ref
+    return owner.length <= parts.length && owner.every((name, i) =>
+      comparable(name) === comparable(parts[parts.length - owner.length + i]))
+  }) : sources
+  // Bound speculative requests. A missing table or duplicate field makes
+  // inferring the owner of a bare name unsafe.
+  if (!matches.length || matches.length > 4 || (owner.length && matches.length !== 1)) return
+  const tables = await Promise.all(matches.map(({ ref }) => resolveTable(engine, hints, ref)))
+  if (!column) return { from, to, table: tables[0], clickable: false }
+  const columns = await hints.describe?.(tables)
+  let match: IdentifierInfo | undefined
+  for (const table of tables) {
+    const fields = columns?.get(objectKey(table))
+    if (!fields?.length) return
+    const field = fields.find(c => comparable(c.name) === comparable(column))
+    if (field) {
+      if (match) return
+      match = { from, to, table, column: field, clickable: false }
+    }
+  }
   return match
 }
 

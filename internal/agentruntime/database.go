@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -258,7 +259,7 @@ func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.Data
 	if err != nil {
 		return empty, err
 	}
-	url, err := dbdrivers.JDBCURL(driver.Driver, e.Host, e.Port, database, e.SSL)
+	url, properties, err := dbdrivers.JDBCConnection(driver.Driver, e.Host, e.Port, database, e.SSL, e.Options)
 	if err != nil {
 		return empty, err
 	}
@@ -272,10 +273,16 @@ func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.Data
 		}
 	}()
 	readOnly := h.policy.ReadOnly || e.ReadOnly
+	fileOptions := databaseFileOptions(e.Engine, database, readOnly)
+	if properties == nil {
+		properties = fileOptions
+	} else {
+		maps.Copy(properties, fileOptions)
+	}
 	worker, res, err := dbworker.Open(ctx, dbworker.Config{
 		Java: java, CacheDir: filepath.Join(h.root, "database", "worker"), Jars: driver.Jars,
-		Engine: e.Engine, URL: url, Database: e.Database, Class: driver.Class, User: e.User, Password: e.Password, ReadOnly: readOnly,
-		TrustedCertificate: cert, Properties: databaseFileOptions(e.Engine, database, readOnly),
+		Engine: dbdrivers.WorkerEngine(e.Engine), URL: url, Database: e.Database, Class: driver.Class, User: e.User, Password: e.Password, ReadOnly: readOnly,
+		TrustedCertificate: cert, Properties: properties,
 	})
 	res.ReadOnly = readOnly
 	if err != nil {

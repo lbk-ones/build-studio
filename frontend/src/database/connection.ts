@@ -1,29 +1,25 @@
-import type { Driver } from './api'
-
-export const engineNames: Record<string, string> = {
-  mysql: 'MySQL', postgresql: 'PostgreSQL', mariadb: 'MariaDB', h2: 'H2', sqlite: 'SQLite', oracle: 'Oracle', db2: 'IBM Db2',
-  sqlserver: 'SQL Server', doris: 'Apache Doris', starrocks: 'StarRocks', opengauss: 'openGauss',
-  clickhouse: 'ClickHouse', dm: '达梦 DM', kingbase: '人大金仓', gbase: '南大通用 GBase 8s',
-  shenzhou: '神舟通用 Oscar', vastbase: '海量 Vastbase', oceanbase: 'OceanBase', gaussdb: 'GaussDB', tidb: 'TiDB',
-  hive: 'Apache Hive', iris: 'InterSystems IRIS',
-}
-const aliases: Record<string, string> = {
-  postgresql: 'pg pgsql postgres pgjdbc', opengauss: 'openguass', shenzhou: '神通 shentong',
-  sqlserver: 'sql server mssql', vastbase: '海量数据', kingbase: 'kingbasees',
-  hive: 'hiveserver2 hs2', iris: 'intersystems irisdb',
-}
+import type { Driver, Profile } from './api'
+import { connectionTemplate, engineNames, engineTemplate, profileEngine } from './engineTemplate.ts'
+export { engineNames }
 
 export function engineMatches(engine: string, text: string) {
-  return [engine, engineNames[engine], aliases[engine]].join(' ').toLowerCase().includes(text.trim().toLowerCase())
+  return [engine, engineNames[engine], engineTemplate(engine).aliases].join(' ').toLowerCase().includes(text.trim().toLowerCase())
+}
+
+export function connectionEngineName(profile: Profile) {
+  const id = profileEngine(profile)
+  if (profile.engine === 'generic' && id !== 'generic') return '通用 JDBC · ' + (engineNames[id] || id)
+  return engineNames[id] || id
+}
+
+export function connectionMatches(profile: Profile, text: string) {
+  return engineMatches(profile.engine, text) || (profile.engine === 'generic' &&
+    (engineMatches(profileEngine(profile), text) || profile.driverId?.toLowerCase().includes(text.toLowerCase())))
 }
 
 export function connectionDefaults(engine: string, port?: number) {
-  const defaults: Record<string, [number, string, string]> = {
-    h2: [0, ':memory:', 'sa'], sqlite: [0, ':memory:', ''],
-    postgresql: [5432, 'postgres', ''], hive: [10000, 'default', 'hive'], iris: [1972, 'USER', ''],
-  }
-  const [fallback, database, user] = defaults[engine] ?? [0, '', '']
-  return { port: port ?? fallback, database, user }
+  const template = connectionTemplate(engine)
+  return { port: port ?? template.port, database: template.database ?? '', user: template.user ?? '' }
 }
 
 function major(value?: number) {
@@ -31,21 +27,27 @@ function major(value?: number) {
 }
 
 export function requiredJava(driver: Driver) {
-  // Older catalogs have no version fields. Keep the known Hive requirement
-  // specific to this built-in artifact, not custom drivers for the same engine.
-  return major(driver.requiredJava) ?? (driver.id === 'hive@4.2.1' && driver.kind !== 'custom' ? 21 : 17)
+  // Older catalogs can omit Java requirements. Local builds have their own bytecode target.
+  const version = driver.version ?? driver.id.split('@')[1]
+  const minimum = driver.kind === 'custom' ? undefined : connectionTemplate(driver.engine, driver).requiredJava?.[version]
+  return major(driver.requiredJava) ?? minimum ?? 17
 }
 
 export function driverOptions(catalog: Driver[], engine: string, selectedId = '') {
   // database.java can refer to a different runtime than the Java toolchain.
   const java = major(catalog.find(d => major(d.agentJava))?.agentJava)
-  const drivers = catalog.filter(d => d.engine === engine)
-  const builtIn = drivers.filter(d => d.kind !== 'custom')
+  const generic = engine === 'generic'
+  const drivers = generic ? [...catalog].sort((a, b) => Number(b.engine === 'generic') - Number(a.engine === 'generic')) :
+    catalog.filter(d => d.engine === engine)
+  const selected = drivers.find(d => d.id === selectedId)
+  const candidates = selected ? drivers.filter(d => d.engine === selected.engine && d.urlPrefix === selected.urlPrefix) : drivers
+  const builtIn = candidates.filter(d => d.kind !== 'custom')
   const supported = (d: Driver) => java === undefined || requiredJava(d) <= java
-  const recommended = builtIn.find(supported) ?? drivers.find(supported)
+  const preferred = generic && !selectedId ? candidates.find(d => d.engine === 'generic' && supported(d)) : undefined
+  const recommended = preferred ?? builtIn.find(supported) ?? candidates.find(supported)
   // Keep the Agent's preference order. An explicit version remains selected
   // even when a refresh no longer lists it, until the user picks another one.
-  const driver = selectedId ? drivers.find(d => d.id === selectedId) : recommended ?? builtIn[0] ?? drivers[0]
+  const driver = selectedId ? selected : recommended ?? builtIn[0] ?? drivers[0]
   const incompatible = !!driver && !supported(driver)
   return { drivers, driver, java, incompatible, alternative: incompatible ? recommended : undefined }
 }

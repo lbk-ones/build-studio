@@ -19,6 +19,7 @@ func testCatalogDefinition(t *testing.T, cfg Config, classes string) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("compile catalog fixtures: %v %s", err, output)
 	}
+	t.Run("sqlserver-comments", func(t *testing.T) { testSQLServerComments(t, cfg) })
 	for _, engine := range []string{"kingbase", "gbase", "shenzhou"} {
 		t.Run(engine, func(t *testing.T) {
 			cfg.Engine = engine
@@ -146,5 +147,50 @@ func testCatalogDefinition(t *testing.T, cfg Config, classes string) {
 				t.Fatal("DDL lookup committed user data")
 			}
 		})
+	}
+}
+
+func testSQLServerComments(t *testing.T, cfg Config) {
+	cfg.Engine = "sqlserver"
+	cfg.URL = "jdbc:h2:mem:comments;MODE=MSSQLServer;NON_KEYWORDS=VALUE"
+	s, info, err := Open(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	query := func(sql string) { t.Helper(); run(t, s, p.DBRequest{Action: "query", SQL: sql}) }
+	query("CREATE TABLE QA_A (ID INT PRIMARY KEY)")
+	query("CREATE TABLE QA_B (ID INT PRIMARY KEY)")
+	query("CREATE VIEW QA_V AS SELECT ID FROM QA_B")
+	query("CREATE SCHEMA SYS")
+	query("CREATE TABLE SYS.SCHEMAS (schema_id INT, name VARCHAR)")
+	query("CREATE TABLE SYS.OBJECTS (schema_id INT, object_id INT, name VARCHAR)")
+	query("CREATE TABLE SYS.COLUMNS (object_id INT, column_id INT, name VARCHAR)")
+	query("CREATE TABLE SYS.EXTENDED_PROPERTIES (class INT, major_id INT, minor_id INT, name VARCHAR, value VARCHAR)")
+	query("INSERT INTO SYS.SCHEMAS VALUES (1,'PUBLIC'),(2,'other')")
+	query("INSERT INTO SYS.OBJECTS VALUES (1,1,'QA_A'),(1,2,'QA_B'),(1,3,'QA_V'),(2,4,'QA_B')")
+	query("INSERT INTO SYS.COLUMNS VALUES (2,1,'ID'),(4,1,'ID')")
+	query("INSERT INTO SYS.EXTENDED_PROPERTIES VALUES (1,2,0,'MS_Description','图书资料'),(1,2,1,'MS_Description','编号')," +
+		"(1,3,0,'MS_Description','图书视图'),(1,4,0,'MS_Description','other'),(1,4,1,'MS_Description','other')," +
+		"(2,2,0,'MS_Description','other'),(1,2,0,'another','other')")
+	page := p.DBRequest{Action: "tables", Catalog: info.Catalog, Schema: info.Schema, Search: "QA_", ObjectType: "TABLE", Limit: 1, Offset: 1}
+	first := run(t, s, page)
+	if first.More || len(first.Objects) != 1 || first.Objects[0].Name != "QA_B" || first.Objects[0].Comment != "图书资料" {
+		t.Fatalf("paged table comments: %+v", first.Objects)
+	}
+	page.ObjectType, page.Offset = "VIEW", 0
+	if v := run(t, s, page); len(v.Objects) != 1 || v.Objects[0].Comment != "图书视图" {
+		t.Fatalf("view comments: %+v", v.Objects)
+	}
+	description := p.DBRequest{Action: "describe", Catalog: info.Catalog, Schema: info.Schema, Table: "QA_B"}
+	if cols := run(t, s, description).Columns; len(cols) != 1 || cols[0].Comment != "编号" {
+		t.Fatalf("column comments: %+v", cols)
+	}
+	query("DROP TABLE SYS.EXTENDED_PROPERTIES")
+	if v := run(t, s, page); len(v.Objects) != 1 || v.Objects[0].Name != "QA_V" {
+		t.Fatal("unavailable comments must not hide objects")
+	}
+	if cols := run(t, s, description).Columns; len(cols) != 1 || cols[0].Name != "ID" {
+		t.Fatal("unavailable comments must not hide columns")
 	}
 }

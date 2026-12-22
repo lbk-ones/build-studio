@@ -24,6 +24,10 @@
   display: flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap;
 }
 .database-studio .db-header { height: 46px; padding: 0 12px; background: #fff; border-bottom: 1px solid var(--line); }
+.platform-mac .database-expanded .db-header { padding-left: 88px; }
+.db-window-controls { display: flex; align-items: center; gap: 2px; border-left: 1px solid var(--line); padding-left: 7px; --wails-draggable: no-drag; }
+.db-window-controls .db-btn { width: 34px; height: 28px; }
+.db-window-controls .db-btn.quit:hover:not(:disabled) { background: #d03047; color: white; }
 .database-studio .db-home {
   border: 0; border-radius: 6px; padding: 0 11px; height: 30px; color: #49516b;
   font-size: 13px; font-weight: 660; background: transparent;

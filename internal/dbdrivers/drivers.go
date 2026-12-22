@@ -17,19 +17,20 @@ import (
 // Driver describes a single choice in the database driver picker. It does not
 // include installation paths, download locations or credentials.
 type Driver struct {
-	ID           string `json:"id"`
-	Engine       string `json:"engine"`
-	Name         string `json:"name"`
-	Version      string `json:"version"`
-	Class        string `json:"class"`
-	URLPrefix    string `json:"urlPrefix"`
-	Kind         string `json:"kind"`
-	Port         int    `json:"port"`
-	Installed    bool   `json:"installed"`
-	Size         int64  `json:"size"`
-	Detail       string `json:"detail"`
-	RequiredJava int    `json:"requiredJava,omitempty"`
-	AgentJava    int    `json:"agentJava,omitempty"`
+	ID           string   `json:"id"`
+	Engine       string   `json:"engine"`
+	Name         string   `json:"name"`
+	Version      string   `json:"version"`
+	Class        string   `json:"class"`
+	URLPrefix    string   `json:"urlPrefix"`
+	Kind         string   `json:"kind"`
+	Port         int      `json:"port"`
+	Installed    bool     `json:"installed"`
+	Size         int64    `json:"size"`
+	Detail       string   `json:"detail"`
+	RequiredJava int      `json:"requiredJava,omitempty"`
+	AgentJava    int      `json:"agentJava,omitempty"`
+	OptionNames  []string `json:"optionNames,omitempty"`
 }
 
 // Resolved contains local, verified classpath entries, in loading order.
@@ -90,6 +91,7 @@ func (m *Manager) List() []Driver {
 	seen := make(map[string]bool)
 	for i, e := range m.entries {
 		d := e.Driver
+		d.OptionNames = optionNames(d)
 		d.Installed = err == nil
 		for _, file := range e.files {
 			if !d.Installed {

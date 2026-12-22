@@ -87,39 +87,42 @@ func fileURL(engine, database string) (string, error) {
 // JDBCURL builds a connection string from discrete fields. It never accepts
 // user-specified JDBC properties, connection strings, credentials or SQL.
 func JDBCURL(driver Driver, host string, port int, database string, ssl bool) (string, error) {
-	prefix := ""
+	if driver.Engine == "generic" {
+		return genericURL(driver, host, port, database, ssl)
+	}
+	prefix, protocolID := "", ""
 	for _, f := range families {
-		if f.engine == driver.Engine && (driver.URLPrefix == "" || driver.URLPrefix == f.prefix) {
-			prefix = f.prefix
+		if f.engine == driver.Engine && (driver.URLPrefix == "" || driver.URLPrefix == f.Prefix) {
+			prefix, protocolID = f.Prefix, f.Protocol
 			break
 		}
 	}
 	if prefix == "" {
 		return "", errors.New("未支持的 JDBC 驱动协议")
 	}
-	if driver.Engine == "h2" || driver.Engine == "sqlite" {
+	policy := templates.Protocols[protocolID]
+	if policy.File {
 		if ssl {
 			return "", errors.New("本地文件数据库不支持 TLS 连接")
 		}
-		return fileURL(driver.Engine, database)
+		return fileURL(protocolID, database)
 	}
 	addr, err := endpoint(host, port)
 	if err != nil {
 		return "", err
 	}
-	irisSystem := driver.Engine == "iris" && strings.EqualFold(database, "%SYS")
+	irisSystem := protocolID == "iris" && strings.EqualFold(database, "%SYS")
 	if len(database) > 512 || (database != "" && !irisSystem && (!databaseName.MatchString(database) || database == "." || database == "..")) {
 		return "", errors.New("数据库名只允许字母、数字、点、下划线、短横线和美元符号")
 	}
-	if database == "" {
-		switch driver.Engine {
-		case "oracle", "db2", "gbase":
-			return "", errors.New("该驱动需要填写数据库名或服务名")
-		}
+	if database == "" && policy.RequiredDatabase {
+		return "", errors.New("该驱动需要填写数据库名或服务名")
 	}
 	base := prefix + addr
-	unsupportedTLS := errors.New("该驱动未配置可验证的 TLS 连接，请使用支持 TLS 的驱动")
-	switch driver.Engine {
+	if ssl && !policy.TLS {
+		return "", errors.New("该驱动未配置可验证的 TLS 连接，请使用支持 TLS 的驱动")
+	}
+	switch protocolID {
 	case "hive":
 		if database == "" {
 			database = "default"
@@ -135,14 +138,11 @@ func JDBCURL(driver Driver, host string, port int, database string, ssl bool) (s
 		if ssl {
 			return base + "/" + database + "/:::true", nil
 		}
-	case "doris":
-		if prefix == "jdbc:arrow-flight-sql://" {
-			// Flight SQL selects the database using USE on the worker connection.
-			return base + "?useEncryption=" + strconv.FormatBool(ssl) + "&disableCertificateVerification=false", nil
-		}
-		fallthrough
-	case "mysql", "tidb", "starrocks":
-		if driver.Engine == "starrocks" && database != "" {
+	case "flight":
+		// Flight SQL selects the database using USE on the worker connection.
+		return base + "?useEncryption=" + strconv.FormatBool(ssl) + "&disableCertificateVerification=false", nil
+	case "mysql":
+		if WorkerEngine(driver.Engine) == "starrocks" && database != "" {
 			if !strings.Contains(database, ".") {
 				database = "default_catalog." + database
 			}
@@ -175,7 +175,7 @@ func JDBCURL(driver Driver, host string, port int, database string, ssl bool) (s
 			base += ";databaseName=" + database
 		}
 		return base + ";encrypt=" + strconv.FormatBool(ssl) + ";trustServerCertificate=false", nil
-	case "postgresql", "opengauss", "gaussdb", "kingbase", "vastbase":
+	case "postgresql":
 		mode := "disable"
 		if ssl {
 			mode = "verify-full"
@@ -188,22 +188,13 @@ func JDBCURL(driver Driver, host string, port int, database string, ssl bool) (s
 			return "jdbc:clickhouse:https://" + addr + "/" + database + "?ssl=true&sslmode=strict", nil
 		}
 	case "dm":
-		if ssl {
-			return "", unsupportedTLS
-		}
 		if database != "" {
 			base += "?schema=" + database
 		}
 		return base, nil
-	case "gbase", "shenzhou":
-		if ssl {
-			return "", unsupportedTLS
-		}
-		if driver.Engine == "gbase" {
-			// Generated SQL quotes GBase 8s owners and identifiers with double
-			// quotes. SQLI requires DELIMIDENT for that interpretation.
-			return base + "/" + database + ":DELIMIDENT=Y", nil
-		}
+	case "gbase":
+		// SQLI requires DELIMIDENT for double-quoted identifiers.
+		return base + "/" + database + ":DELIMIDENT=Y", nil
 	}
 	return base + "/" + database, nil
 }

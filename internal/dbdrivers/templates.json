@@ -1,0 +1,669 @@
+{
+  "protocols": {
+    "mysql": {
+      "tls": true,
+      "options": ["serverTimezone", "characterEncoding", "useUnicode", "connectTimeout", "socketTimeout", "tcpKeepAlive", "tinyInt1isBit", "useServerPrepStmts", "rewriteBatchedStatements"]
+    },
+    "mariadb": {
+      "tls": true,
+      "options": ["connectTimeout", "socketTimeout", "tcpKeepAlive", "tinyInt1isBit", "useServerPrepStmts", "connectionTimeZone"]
+    },
+    "postgresql": {
+      "tls": true,
+      "options": ["ApplicationName", "currentSchema", "connectTimeout", "loginTimeout", "socketTimeout", "tcpKeepAlive", "stringtype", "prepareThreshold"]
+    },
+    "h2": {
+      "file": true,
+      "options": ["MODE", "LOCK_TIMEOUT", "QUERY_TIMEOUT"]
+    },
+    "sqlite": {
+      "file": true,
+      "options": ["busy_timeout", "foreign_keys"]
+    },
+    "oracle": {
+      "tls": true,
+      "requiredDatabase": true,
+      "options": ["oracle.net.CONNECT_TIMEOUT", "oracle.jdbc.ReadTimeout", "defaultRowPrefetch"]
+    },
+    "db2": {
+      "tls": true,
+      "requiredDatabase": true,
+      "options": ["currentSchema", "clientProgramName", "loginTimeout", "blockingReadConnectionTimeout"]
+    },
+    "sqlserver": {
+      "tls": true,
+      "options": ["applicationName", "loginTimeout", "socketTimeout", "queryTimeout", "lockTimeout", "sendStringParametersAsUnicode", "selectMethod", "datetimeParameterType"]
+    },
+    "flight": {
+      "tls": true,
+      "options": ["threadPoolSize"]
+    },
+    "clickhouse": {
+      "tls": true,
+      "options": ["connection_timeout", "socket_timeout", "compress"]
+    },
+    "hive": {
+      "tls": true,
+      "options": ["fetchSize"]
+    },
+    "iris": {
+      "tls": true
+    },
+    "dm": {
+      "options": ["connectTimeout", "socketTimeout", "appName"]
+    },
+    "gbase": {
+      "requiredDatabase": true,
+      "options": ["CLIENT_LOCALE", "DB_LOCALE"]
+    },
+    "shenzhou": {},
+    "oceanbase": {
+      "tls": true,
+      "optionsFrom": "mysql"
+    },
+    "generic": {}
+  },
+  "dialects": {
+    "sql": {
+      "namespace": "schema",
+      "quote": "\""
+    },
+    "mysql": {
+      "namespace": "catalog",
+      "quote": "`"
+    },
+    "mariadb": {
+      "namespace": "catalog",
+      "quote": "`"
+    },
+    "tidb": {
+      "namespace": "catalog",
+      "quote": "`"
+    },
+    "doris": {
+      "namespace": "catalog",
+      "quote": "`",
+      "formatter": "mysql"
+    },
+    "starrocks": {
+      "namespace": "catalog",
+      "quote": "`",
+      "formatter": "mysql"
+    },
+    "clickhouse": {
+      "namespace": "catalog",
+      "quote": "`"
+    },
+    "hive": {
+      "namespace": "catalog",
+      "quote": "`"
+    },
+    "sqlite": {
+      "namespace": "catalog",
+      "quote": "`"
+    },
+    "postgresql": {
+      "namespace": "schema",
+      "quote": "\""
+    },
+    "opengauss": {
+      "namespace": "schema",
+      "quote": "\"",
+      "formatter": "postgresql"
+    },
+    "opengauss-b": {
+      "namespace": "schema",
+      "quote": "`",
+      "formatter": "mysql"
+    },
+    "plsql": {
+      "namespace": "schema",
+      "quote": "\""
+    },
+    "dm": {
+      "namespace": "schema",
+      "quote": "\"",
+      "formatter": "plsql"
+    },
+    "iris": {
+      "namespace": "schema",
+      "quote": "\"",
+      "formatter": "sql"
+    },
+    "transactsql": {
+      "namespace": "both",
+      "quote": "["
+    },
+    "db2": {
+      "namespace": "schema",
+      "quote": "\""
+    }
+  },
+  "folders": {
+    "generic": ["FUNCTION", "PROCEDURE"],
+    "routines": ["FUNCTION", "PROCEDURE", "TRIGGER"],
+    "pg": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
+    "postgresql": ["FOREIGN TABLE", "MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX"],
+    "mysql": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT"],
+    "mariadb": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "SEQUENCE"],
+    "tidb": ["SEQUENCE"],
+    "sqlite": ["INDEX", "TRIGGER"],
+    "h2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX"],
+    "oracle": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "SEQUENCE", "SYNONYM", "TYPE", "INDEX"],
+    "sqlserver": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "SYNONYM"],
+    "db2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
+    "analytical": ["MATERIALIZED VIEW", "FUNCTION"]
+  },
+  "engines": [
+    {
+      "id": "generic",
+      "name": "标准通用 JDBC",
+      "aliases": "通用数据库 standard ansi universal custom 自定义",
+      "protocol": "generic",
+      "dialect": "sql",
+      "folders": "generic",
+      "snippets": "generic",
+      "drivers": []
+    },
+    {
+      "id": "mysql",
+      "name": "MySQL",
+      "protocol": "mysql",
+      "dialect": "mysql",
+      "folders": "mysql",
+      "snippets": "mysql",
+      "drivers": [
+        {
+          "name": "MySQL Connector/J",
+          "class": "com.mysql.cj.jdbc.Driver",
+          "prefix": "jdbc:mysql://",
+          "port": 3306,
+          "kind": "native",
+          "detail": "MySQL 官方 JDBC 驱动",
+          "coordinate": "com.mysql:mysql-connector-j",
+          "versions": ["9.7.0", "8.4.0", "26.10.0"]
+        }
+      ]
+    },
+    {
+      "id": "mariadb",
+      "name": "MariaDB",
+      "protocol": "mariadb",
+      "dialect": "mariadb",
+      "folders": "mariadb",
+      "snippets": "mysql",
+      "drivers": [
+        {
+          "name": "MariaDB Connector/J",
+          "class": "org.mariadb.jdbc.Driver",
+          "prefix": "jdbc:mariadb://",
+          "port": 3306,
+          "kind": "native",
+          "detail": "MariaDB 官方 JDBC 驱动",
+          "coordinate": "org.mariadb.jdbc:mariadb-java-client",
+          "versions": ["3.5.11", "4.0.0"]
+        }
+      ]
+    },
+    {
+      "id": "postgresql",
+      "name": "PostgreSQL",
+      "aliases": "pg pgsql postgres pgjdbc",
+      "protocol": "postgresql",
+      "dialect": "postgresql",
+      "folders": "postgresql",
+      "snippets": "postgresql",
+      "database": "postgres",
+      "placeholder": "留空时使用与用户名同名的数据库",
+      "drivers": [
+        {
+          "name": "PostgreSQL · pgJDBC",
+          "class": "org.postgresql.Driver",
+          "prefix": "jdbc:postgresql://",
+          "port": 5432,
+          "kind": "native",
+          "detail": "PostgreSQL 官方 JDBC 驱动，数据库名留空时默认与用户名相同",
+          "coordinate": "org.postgresql:postgresql",
+          "versions": ["42.7.15", "42.5.7"]
+        }
+      ]
+    },
+    {
+      "id": "h2",
+      "name": "H2",
+      "protocol": "h2",
+      "dialect": "sql",
+      "folders": "h2",
+      "snippets": "h2",
+      "database": ":memory:",
+      "user": "sa",
+      "drivers": [
+        {
+          "name": "H2 JDBC",
+          "class": "org.h2.Driver",
+          "prefix": "jdbc:h2:",
+          "port": 0,
+          "kind": "native",
+          "detail": "本地文件（库名可省略 .mv.db）或 :memory:",
+          "coordinate": "com.h2database:h2",
+          "versions": ["2.5.252", "2.4.240", "2.3.232"]
+        }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "name": "SQLite",
+      "protocol": "sqlite",
+      "dialect": "sqlite",
+      "folders": "sqlite",
+      "snippets": "sqlite",
+      "database": ":memory:",
+      "drivers": [
+        {
+          "name": "SQLite JDBC",
+          "class": "org.sqlite.JDBC",
+          "prefix": "jdbc:sqlite:",
+          "port": 0,
+          "kind": "native",
+          "detail": "Xerial SQLite JDBC，含原生库，支持本地文件或 :memory:",
+          "coordinate": "org.xerial:sqlite-jdbc",
+          "versions": ["3.55.0.0", "3.53.4.0"]
+        }
+      ]
+    },
+    {
+      "id": "oracle",
+      "name": "Oracle",
+      "protocol": "oracle",
+      "dialect": "plsql",
+      "folders": "oracle",
+      "snippets": "oracle",
+      "label": "服务名",
+      "drivers": [
+        {
+          "name": "Oracle JDBC Thin",
+          "class": "oracle.jdbc.OracleDriver",
+          "prefix": "jdbc:oracle:thin:@//",
+          "port": 1521,
+          "kind": "native",
+          "detail": "Oracle Thin，数据库填写服务名（Service Name）",
+          "coordinate": "com.oracle.database.jdbc:ojdbc11",
+          "versions": ["23.26.4.0.0", "21.24.0.0"]
+        }
+      ]
+    },
+    {
+      "id": "db2",
+      "name": "IBM Db2",
+      "protocol": "db2",
+      "dialect": "db2",
+      "folders": "db2",
+      "snippets": "db2",
+      "drivers": [
+        {
+          "name": "IBM Data Server Driver",
+          "class": "com.ibm.db2.jcc.DB2Driver",
+          "prefix": "jdbc:db2://",
+          "port": 50000,
+          "kind": "native",
+          "detail": "IBM JCC Type 4，适用于 Db2 LUW",
+          "coordinate": "com.ibm.db2:jcc",
+          "versions": ["12.1.5.0", "11.5.9.0"]
+        }
+      ]
+    },
+    {
+      "id": "sqlserver",
+      "name": "SQL Server",
+      "aliases": "sql server mssql",
+      "protocol": "sqlserver",
+      "dialect": "transactsql",
+      "folders": "sqlserver",
+      "snippets": "sqlserver",
+      "drivers": [
+        {
+          "name": "Microsoft JDBC Driver",
+          "class": "com.microsoft.sqlserver.jdbc.SQLServerDriver",
+          "prefix": "jdbc:sqlserver://",
+          "port": 1433,
+          "kind": "native",
+          "detail": "Microsoft SQL Server，使用实例 TCP 端口",
+          "coordinate": "com.microsoft.sqlserver:mssql-jdbc",
+          "versions": ["13.6.3.jre11", "12.10.2.jre11"]
+        }
+      ]
+    },
+    {
+      "id": "doris",
+      "name": "Apache Doris",
+      "protocol": "mysql",
+      "dialect": "doris",
+      "folders": "analytical",
+      "snippets": "doris",
+      "analytical": true,
+      "drivers": [
+        {
+          "name": "Doris · MySQL Connector/J",
+          "class": "com.mysql.cj.jdbc.Driver",
+          "prefix": "jdbc:mysql://",
+          "port": 9030,
+          "kind": "compatible",
+          "detail": "Doris 官方推荐的 FE MySQL 协议，适用于元数据浏览和日常操作",
+          "coordinate": "com.mysql:mysql-connector-j",
+          "versions": ["9.7.0", "8.4.0"]
+        },
+        {
+          "name": "Doris · Apache Arrow Flight SQL JDBC",
+          "class": "org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver",
+          "prefix": "jdbc:arrow-flight-sql://",
+          "port": 8070,
+          "kind": "native",
+          "detail": "Doris 原生 Flight SQL 协议。填写 FE 的 arrow_flight_sql_port，连接所在主机须能访问 FE 和 BE 公告的 Flight 地址及端口",
+          "coordinate": "org.apache.arrow:flight-sql-jdbc-driver",
+          "versions": ["20.0.0", "18.3.0"],
+          "protocol": "flight"
+        }
+      ]
+    },
+    {
+      "id": "starrocks",
+      "name": "StarRocks",
+      "protocol": "mysql",
+      "dialect": "starrocks",
+      "folders": "analytical",
+      "snippets": "starrocks",
+      "analytical": true,
+      "placeholder": "database 或 catalog.database",
+      "drivers": [
+        {
+          "name": "StarRocks Connector/J",
+          "class": "com.starrocks.cj.jdbc.Driver",
+          "prefix": "jdbc:starrocks://",
+          "port": 9030,
+          "kind": "native",
+          "detail": "StarRocks 官方驱动，支持 database 或 catalog.database",
+          "coordinate": "com.starrocks:starrocks-connector-j",
+          "versions": ["1.1.2", "1.1.1"]
+        }
+      ]
+    },
+    {
+      "id": "opengauss",
+      "name": "openGauss",
+      "aliases": "openguass",
+      "protocol": "postgresql",
+      "dialect": "opengauss",
+      "folders": "pg",
+      "snippets": "opengauss",
+      "compatibility": {
+        "B": {
+          "dialect": "opengauss-b",
+          "parser": "opengauss-b",
+          "snippets": "opengauss-b"
+        }
+      },
+      "drivers": [
+        {
+          "name": "openGauss JDBC",
+          "class": "org.opengauss.Driver",
+          "prefix": "jdbc:opengauss://",
+          "port": 5432,
+          "kind": "native",
+          "detail": "openGauss 官方 -og 构建，使用 org.opengauss 命名空间",
+          "coordinate": "org.opengauss:opengauss-jdbc",
+          "versions": ["7.0.0-og", "6.0.6-og"]
+        }
+      ]
+    },
+    {
+      "id": "clickhouse",
+      "name": "ClickHouse",
+      "protocol": "clickhouse",
+      "dialect": "clickhouse",
+      "folders": "analytical",
+      "snippets": "clickhouse",
+      "analytical": true,
+      "omitUpdate": true,
+      "drivers": [
+        {
+          "name": "ClickHouse JDBC",
+          "class": "com.clickhouse.jdbc.ClickHouseDriver",
+          "prefix": "jdbc:clickhouse://",
+          "port": 8123,
+          "kind": "native",
+          "detail": "ClickHouse 官方 HTTP 驱动，HTTPS 通常使用 8443 端口",
+          "coordinate": "com.clickhouse:clickhouse-jdbc",
+          "versions": ["0.11.3", "0.9.9"]
+        }
+      ]
+    },
+    {
+      "id": "hive",
+      "name": "Apache Hive",
+      "aliases": "hiveserver2 hs2",
+      "protocol": "hive",
+      "dialect": "hive",
+      "folders": "analytical",
+      "snippets": "hive",
+      "analytical": true,
+      "omitUpdate": true,
+      "database": "default",
+      "user": "hive",
+      "drivers": [
+        {
+          "name": "Apache Hive JDBC",
+          "class": "org.apache.hive.jdbc.HiveDriver",
+          "prefix": "jdbc:hive2://",
+          "port": 10000,
+          "kind": "native",
+          "detail": "HiveServer2 二进制协议，默认库 default。4.2.1 需要 JDK 21+，4.1.0 支持 JDK 17+",
+          "coordinate": "org.apache.hive:hive-jdbc",
+          "versions": ["4.2.1", "4.1.0"],
+          "requiredJava": {
+            "4.2.1": 21
+          }
+        }
+      ]
+    },
+    {
+      "id": "iris",
+      "name": "InterSystems IRIS",
+      "aliases": "intersystems irisdb",
+      "protocol": "iris",
+      "dialect": "iris",
+      "folders": "routines",
+      "snippets": "iris",
+      "database": "USER",
+      "label": "命名空间",
+      "placeholder": "例如 USER 或 %SYS",
+      "drivers": [
+        {
+          "name": "InterSystems IRIS JDBC",
+          "class": "com.intersystems.jdbc.IRISDriver",
+          "prefix": "jdbc:IRIS://",
+          "port": 1972,
+          "kind": "native",
+          "detail": "InterSystems 官方驱动，数据库字段填写命名空间，默认为 USER。下载或使用前请确认许可 https://www.intersystems.com/IERTU/",
+          "coordinate": "com.intersystems:intersystems-jdbc",
+          "versions": ["3.11.1", "3.11.0"]
+        }
+      ]
+    },
+    {
+      "id": "dm",
+      "name": "达梦 DM",
+      "protocol": "dm",
+      "dialect": "dm",
+      "folders": "oracle",
+      "snippets": "dm",
+      "drivers": [
+        {
+          "name": "DM JDBC",
+          "class": "dm.jdbc.driver.DmDriver",
+          "prefix": "jdbc:dm://",
+          "port": 5236,
+          "kind": "native",
+          "detail": "达梦 DmJdbcDriver18，数据库可填写默认模式名",
+          "coordinate": "com.dameng:DmJdbcDriver18",
+          "versions": ["8.1.3.140", "8.1.3.62"]
+        }
+      ]
+    },
+    {
+      "id": "kingbase",
+      "name": "人大金仓",
+      "aliases": "kingbasees",
+      "protocol": "postgresql",
+      "dialect": "postgresql",
+      "folders": "pg",
+      "snippets": "pgInfo",
+      "drivers": [
+        {
+          "name": "KingbaseES JDBC",
+          "class": "com.kingbase8.Driver",
+          "prefix": "jdbc:kingbase8://",
+          "port": 54321,
+          "kind": "native",
+          "detail": "人大金仓 KingbaseES 官方驱动",
+          "coordinate": "cn.com.kingbase:kingbase8",
+          "versions": ["9.0.1", "8.6.1"]
+        }
+      ]
+    },
+    {
+      "id": "gbase",
+      "name": "南大通用 GBase 8s",
+      "protocol": "gbase",
+      "dialect": "sql",
+      "folders": "routines",
+      "snippets": "gbase",
+      "drivers": [
+        {
+          "name": "GBase 8s JDBC",
+          "class": "com.gbasedbt.jdbc.Driver",
+          "prefix": "jdbc:gbasedbt-sqli://",
+          "port": 9088,
+          "kind": "native",
+          "detail": "南大通用 GBase 8s，使用 SQLI 协议",
+          "coordinate": "com.gbasedbt:jdbc",
+          "versions": ["3.6.5.218", "3.6.5.21"]
+        }
+      ]
+    },
+    {
+      "id": "shenzhou",
+      "name": "神舟通用 Oscar",
+      "aliases": "神通 shentong",
+      "protocol": "shenzhou",
+      "dialect": "sql",
+      "folders": "routines",
+      "snippets": "shenzhou",
+      "drivers": [
+        {
+          "name": "神通 Oscar JDBC",
+          "class": "com.oscar.Driver",
+          "prefix": "jdbc:oscar://",
+          "port": 2003,
+          "kind": "native",
+          "detail": "神舟通用官方 oscarJDBC8",
+          "coordinate": "com.shentongdata:oscarJDBC8",
+          "versions": ["4.1.152"]
+        }
+      ]
+    },
+    {
+      "id": "vastbase",
+      "name": "海量 Vastbase",
+      "aliases": "海量数据",
+      "protocol": "postgresql",
+      "dialect": "postgresql",
+      "folders": "pg",
+      "snippets": "pgInfo",
+      "drivers": [
+        {
+          "name": "Vastbase JDBC",
+          "class": "cn.com.vastbase.Driver",
+          "prefix": "jdbc:vastbase://",
+          "port": 5432,
+          "kind": "native",
+          "detail": "海量数据原生 Vastbase 命名空间（v 构建）",
+          "coordinate": "cn.com.vastdata:vastbase-jdbc",
+          "versions": ["2.16.1v", "2.15v"]
+        }
+      ]
+    },
+    {
+      "id": "oceanbase",
+      "name": "OceanBase",
+      "protocol": "oceanbase",
+      "dialect": "mysql",
+      "folders": "routines",
+      "snippets": "mysql",
+      "drivers": [
+        {
+          "name": "OceanBase Connector/J",
+          "class": "com.oceanbase.jdbc.Driver",
+          "prefix": "jdbc:oceanbase://",
+          "port": 2881,
+          "kind": "native",
+          "detail": "OceanBase 官方驱动，默认 MySQL 租户。ODP 通常使用 2883 端口",
+          "coordinate": "com.oceanbase:oceanbase-client",
+          "versions": ["2.4.19", "2.4.17"]
+        }
+      ]
+    },
+    {
+      "id": "gaussdb",
+      "name": "GaussDB",
+      "protocol": "postgresql",
+      "dialect": "opengauss",
+      "folders": "pg",
+      "snippets": "gaussdb",
+      "parser": "gaussdb",
+      "compatibility": {
+        "B": {
+          "dialect": "opengauss-b",
+          "parser": "gaussdb-b",
+          "snippets": "gaussdb-b"
+        }
+      },
+      "drivers": [
+        {
+          "name": "GaussDB JDBC",
+          "class": "com.huawei.gaussdb.jdbc.Driver",
+          "prefix": "jdbc:gaussdb://",
+          "port": 8000,
+          "kind": "native",
+          "detail": "华为云 GaussDB 官方 JDBC，标准构建需 Java 17+，另提供 JDK 7 兼容构建",
+          "coordinate": "com.huaweicloud.gaussdb:gaussdbjdbc",
+          "versions": ["506.0.0.b058", "506.0.0.b058-jdk7"]
+        }
+      ]
+    },
+    {
+      "id": "tidb",
+      "name": "TiDB",
+      "protocol": "mysql",
+      "dialect": "tidb",
+      "parser": "mysql",
+      "backslashEscapes": true,
+      "keywords": "admin auto_random backup clustered nonclustered placement regions restore scatter split stats_meta stats_histograms tidb tiflash tikv ttl",
+      "types": "json vector",
+      "builtin": "tidb_version tidb_decode_key tidb_parse_tso",
+      "folders": "tidb",
+      "snippets": "tidb",
+      "drivers": [
+        {
+          "name": "TiDB · MySQL Connector/J",
+          "class": "com.mysql.cj.jdbc.Driver",
+          "prefix": "jdbc:mysql://",
+          "port": 4000,
+          "kind": "compatible",
+          "detail": "PingCAP 官方文档推荐的 MySQL Connector/J",
+          "coordinate": "com.mysql:mysql-connector-j",
+          "versions": ["9.7.0", "8.4.0"]
+        }
+      ]
+    }
+  ]
+}

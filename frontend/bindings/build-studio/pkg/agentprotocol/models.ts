@@ -109,6 +109,7 @@ export interface DBResponse {
 }
 
 export interface DatabasePolicy {
+    "jdbcOptions"?: boolean;
     "enabled": boolean;
     "readOnly": boolean;
     "fileAccess": boolean;

@@ -9,12 +9,13 @@ export type Profile = {
   id: string; agentId: string; name: string; engine: string; driverId: string
   host: string; port: number; database: string; user: string; ssl: boolean
   readOnly: boolean; hasPassword: boolean; color: string; group: string; trustedCertificate?: string
+  options?: Partial<Record<string, string>> | null
 }
 export type Settings = { profile: Profile; password: string; clearPassword: boolean }
 export type Driver = {
   id: string; engine: string; name: string; version: string; class: string; urlPrefix: string
   kind: string; port: number; installed: boolean; size: number; detail: string
-  requiredJava?: number; agentJava?: number
+  requiredJava?: number; agentJava?: number; optionNames?: string[] | null
 }
 export type Cell = string | null
 export type Request = {

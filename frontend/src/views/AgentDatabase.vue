@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, markRaw, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { Window } from '@wailsio/runtime'
 import {
   ArrowRight, Cable, ChevronRight, CircleAlert, Database, FileCode2, FolderOpen, Laptop, LoaderCircle,
-  LockKeyhole, Maximize2, Minimize2, Pencil, Plus, PlugZap, RefreshCw, Search, Server, ShieldCheck, Trash2, X,
+  LockKeyhole, Maximize2, Minimize2, Minus, Pencil, Plus, PlugZap, RefreshCw, Search, Server, ShieldCheck, Trash2, X,
 } from 'lucide-vue-next'
 import { api, errorText, useStudio, type AgentNode } from '../studio'
 import { db, localDatabaseID, type Profile } from '../database/api'
 import ScriptLibrary from '../database/ScriptLibrary.vue'
-import { engineMatches, engineNames } from '../database/connection'
+import { connectionMatches, connectionEngineName } from '../database/connection'
 import type { Session } from '../database/workspace'
 import Modal from '../components/Modal.vue'
 import ConnectionDialog from '../database/ConnectionDialog.vue'
@@ -53,7 +54,7 @@ const groups = computed(() => {
   const needle = search.value.toLowerCase().trim()
   for (const item of profiles.value) {
     if (selectedAgent.value && item.agentId !== selectedAgent.value) continue
-    if (needle && !engineMatches(item.engine, needle) && ![item.name, item.database, item.user, item.group, item.host, item.agentId, agentName(item.agentId)]
+    if (needle && !connectionMatches(item, needle) && ![item.name, item.database, item.user, item.group, item.host, item.agentId, agentName(item.agentId)]
       .some(value => value?.toLowerCase().includes(needle))) continue
     const name = item.group || '未分组'
     if (!values.has(name)) values.set(name, [])
@@ -184,6 +185,10 @@ onBeforeUnmount(() => {
       <button class="db-btn" :title="expanded ? '退出全屏 (Esc)' : '全屏 (F11)'" :aria-label="expanded ? '退出全屏' : '全屏'" @click="expanded = !expanded">
         <Minimize2 v-if="expanded" :size="16" /><Maximize2 v-else :size="16" />
       </button>
+      <div v-if="expanded" class="db-window-controls">
+        <button class="db-btn" title="最小化" aria-label="最小化" @click="Window.Minimise()"><Minus :size="16" /></button>
+        <button class="db-btn quit" title="退出程序" aria-label="退出程序" @click="store.closeRequest = 'quit'"><X :size="16" /></button>
+      </div>
     </header>
     <div v-if="error" class="database-error" role="alert">
       <CircleAlert :size="16" /><span>{{ error }}</span><button class="db-btn" aria-label="关闭提示" @click="error = ''"><X :size="15" /></button>
@@ -214,7 +219,7 @@ onBeforeUnmount(() => {
                 <span class="profile-mark" :style="{ color: item.color || '#6959d0' }"><Database :size="22" /></span>
                 <button class="profile-name" :title="item.driverId" @click="open(item)">
                   <b class="truncate">{{ item.name }} <LockKeyhole v-if="item.readOnly" :size="12" aria-label="只读" /></b>
-                  <small class="truncate">{{ engineNames[item.engine] || item.engine }} · {{ item.database || item.host || '默认数据库' }}</small>
+                  <small class="truncate">{{ connectionEngineName(item) }} · {{ item.database || item.host || '默认数据库' }}</small>
                 </button>
                 <div class="profile-agent">
                   <span class="truncate"><Laptop v-if="local" :size="13" /><Server v-else :size="13" />{{ agentName(item.agentId) }}</span>
@@ -263,7 +268,7 @@ onBeforeUnmount(() => {
       <p class="db-warning" v-if="confirm.session">
         确定断开“{{ confirm.profile.name }}”？
         <template v-if="confirm.session.transaction">尚未提交的事务可能回滚。</template>
-        当前标签、查询草稿和执行历史将被清除。
+        当前连接的草稿、已关闭脚本的临时编辑记录和执行历史将被清除。脚本库中保存的内容会保留。
       </p>
       <p class="db-warning" v-else>确定删除“{{ confirm.profile.name }}”及本地保存的凭据、脚本和 SQL 收藏？数据库中的数据不受影响。</p>
       <template #footer>

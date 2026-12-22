@@ -24,7 +24,7 @@ const emit = defineEmits<{ running: [active: boolean], transaction: [active: boo
 const databaseActive = inject('databaseActive', ref(true))
 watch(() => props.sessionId, () => emit('close'))
 const store = useStudio()
-const engine = sqlEngine(props.profile.engine, props.result.compatibility)
+const engine = sqlEngine(props.profile, props.result.compatibility)
 const initial = { engine, mode: props.mode, columns: props.columns, table: props.table, row: props.row, result: props.result }
 const sessionId = props.sessionId
 const fields = ref(fieldsFor(initial))

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, watchEffect } from 'vue'
 import { Check, CircleAlert, GitBranch, List, LoaderCircle, Search, X } from 'lucide-vue-next'
-import { engineMatches, engineNames } from './connection'
+import { connectionMatches, connectionEngineName } from './connection'
 import type { Session } from './workspace'
 
 const props = defineProps<{
@@ -25,7 +25,7 @@ const listId = useId()
 const tabStop = computed(() => props.modelValue || props.sessions[0]?.profile.id)
 const matches = computed(() => {
   const needle = query.value.trim().toLowerCase()
-  return props.sessions.filter(({ profile: p }) => !needle || engineMatches(p.engine, needle) ||
+  return props.sessions.filter(({ profile: p }) => !needle || connectionMatches(p, needle) ||
     [p.name, p.database, p.host, props.agentName(p.agentId)].some(value => value?.toLowerCase().includes(needle)))
 })
 
@@ -166,7 +166,7 @@ function tabKey(e: KeyboardEvent, index: number) {
           <i class="session-dot" :style="{ backgroundColor: profile.color || '#159469' }" />
           <span class="identity">
             <b class="truncate">{{ profile.name }}</b>
-            <small class="truncate">{{ engineNames[profile.engine] || profile.engine }} · {{ agentName(profile.agentId) }}</small>
+            <small class="truncate">{{ connectionEngineName(profile) }} · {{ agentName(profile.agentId) }}</small>
           </span>
           <span v-if="closing">断开中</span>
           <span v-else-if="expired" class="expired"><CircleAlert :size="13" />已断开</span>

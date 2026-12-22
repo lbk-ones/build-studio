@@ -61,7 +61,7 @@ func (c *Config) ValidateDatabase() error {
 }
 
 func (d DatabaseConfig) policy() *p.DatabasePolicy {
-	return &p.DatabasePolicy{Enabled: d.Enabled, ReadOnly: d.ReadOnly, FileAccess: d.FileAccess,
+	return &p.DatabasePolicy{Enabled: d.Enabled, ReadOnly: d.ReadOnly, FileAccess: d.FileAccess, JDBCOptions: true,
 		MaxSessions: d.MaxSessions, IdleMinutes: d.IdleMinutes}
 }
 

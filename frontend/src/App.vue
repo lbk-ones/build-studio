@@ -38,7 +38,7 @@ function terminalShortcut(event: KeyboardEvent) {
   if (toggle) terminals.expanded = !terminals.expanded
   else void cycle(event.key === 'PageUp' ? -1 : 1)
 }
-const closeRequest = ref(false)
+const explicitQuit = computed(() => store.closeRequest === 'quit')
 const maximised = ref(false)
 const emptyValues = [undefined, null]
 const mac = computed(() => store.info ? store.info.platform === 'darwin' : /Mac/.test(navigator.userAgent))
@@ -113,7 +113,7 @@ onMounted(() => {
     clearTimeout(refreshTimer)
     refreshTimer = setTimeout(() => { void store.refresh() }, 150)
   }))
-  off.push(Events.On('studio:close-request', () => { closeRequest.value = true }))
+  off.push(Events.On('studio:close-request', () => { store.closeRequest ??= 'window' }))
   void api.Info().then(info => {
     store.info = info
     if (info.updatesEnabled && update.stage === 'idle') void update.check(false)
@@ -126,10 +126,10 @@ onUnmounted(() => {
   clearTimeout(refreshTimer)
 })
 
-async function quit(action: string) {
+async function quit(action: 'tray' | 'exit' | 'quit') {
   try {
     await api.Quit(action)
-    closeRequest.value = false
+    store.closeRequest = undefined
   } catch (reason) {
     store.tell(errorText(reason))
   }
@@ -213,13 +213,17 @@ async function quit(action: string) {
     <ImportDialog v-if="store.importOpen" />
     <RunDialog v-if="store.runRequest" />
     <UpdateDialog />
-    <Modal v-if="closeRequest" title="仍有任务在运行" @close="closeRequest = false">
-      <p v-if="closeToTray" class="muted">隐藏到托盘后，构建、工具安装和远程会话会继续运行。</p>
-      <p v-else class="muted">退出会取消本机构建和工具安装，停止白名单命令，并断开终端、文件传输和数据库会话。请先处理未提交的事务。远程构建会继续执行，Agent 重连后会同步日志与状态。</p>
+    <Modal v-if="store.closeRequest" :title="explicitQuit ? '退出 Build Studio' : '仍有任务在运行'" @close="store.closeRequest = undefined">
+      <p v-if="closeToTray && !explicitQuit" class="muted">隐藏到托盘后，构建、工具安装和远程会话会继续运行。</p>
+      <template v-else>
+        <p>未保存的 SQL 脚本（含已关闭的草稿）将丢失，未提交的事务可能回滚。</p>
+        <p class="muted">退出会取消本机构建和工具安装，停止白名单命令，并断开终端、文件传输和数据库会话。远程构建会继续执行，Agent 重连后会同步日志与状态。</p>
+      </template>
       <div class="dialog-actions">
-        <el-button @click="closeRequest = false">返回</el-button>
-        <el-button v-if="store.info?.tray" :type="closeToTray ? 'primary' : 'default'" @click="quit('tray')">隐藏到托盘</el-button>
-        <el-button v-if="!closeToTray" type="danger" plain @click="quit('exit')">取消任务并退出</el-button>
+        <el-button @click="store.closeRequest = undefined">返回</el-button>
+        <el-button v-if="store.info?.tray" :type="closeToTray && !explicitQuit ? 'primary' : 'default'" @click="quit('tray')">隐藏到托盘</el-button>
+        <el-button v-if="explicitQuit" type="danger" @click="quit('quit')">退出程序</el-button>
+        <el-button v-else-if="!closeToTray" type="danger" plain @click="quit('exit')">取消任务并退出</el-button>
       </div>
     </Modal>
   </el-config-provider>

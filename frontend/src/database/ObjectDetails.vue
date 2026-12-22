@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowUpRight, ChevronLeft, ChevronRight, Copy, FileCode2, KeyRound, ListTree, RefreshCw, Search, Table2, TableProperties } from 'lucide-vue-next'
+import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Copy, FileCode2, KeyRound, ListTree, RefreshCw, Search, Table2, TableProperties } from 'lucide-vue-next'
 import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject } from './api'
 import { objectKey, qualified, referencedTable, tableSQL } from './dialect'
@@ -9,10 +9,11 @@ import SqlEditor from './SqlEditor.vue'
 import AlterTable from './AlterTable.vue'
 import { changeIssue, type ChangeTarget } from './tableDesigner'
 
-const props = defineProps<{ engine: string, tab: Tab, busy: boolean, readOnly: boolean, version?: string }>()
+const props = defineProps<{ engine: string, tab: Tab, busy: boolean, readOnly: boolean, version?: string, sourceTitle?: string }>()
 const emit = defineEmits<{
   inspect: [detail: Detail, force?: boolean]
   browse: []
+  back: []
   reference: [table: DBObject]
   query: [sql: string]
   error: [message: string]
@@ -83,6 +84,10 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
 <template>
   <section class="object-detail">
     <div class="detail-title">
+      <button v-if="sourceTitle" class="db-btn return-script" :title="'返回「' + sourceTitle + '」 (Alt + ←)'"
+        :aria-label="'返回脚本 ' + sourceTitle" @click="$emit('back')">
+        <ArrowLeft :size="14" />返回<span class="truncate">{{ sourceTitle }}</span>
+      </button>
       <Table2 :size="17" />
       <b class="truncate" :title="table.comment">{{ qualified(engine, table) }}</b>
       <span>{{ table.type }}</span>
@@ -182,7 +187,9 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
 <style scoped>
 .object-detail { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .detail-title, .detail-tools { display: flex; gap: 7px; align-items: center; padding: 5px 10px; border-bottom: 1px solid var(--line); }
-.detail-title { padding-block: 9px; }
+.detail-title { padding-block: 9px; flex-wrap: wrap; }
+.detail-title .return-script { background: #efecfe; color: var(--accent-dark); }
+.detail-title .return-script span { max-width: min(13cqw, 130px); color: inherit; }
 .detail-title > svg { color: var(--accent); }
 .detail-title b { font-family: "Cascadia Mono", Consolas, monospace; font-size: 14px; }
 .detail-title small, .detail-title span { color: var(--muted); }

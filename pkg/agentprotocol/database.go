@@ -100,6 +100,7 @@ type DBForeignKey struct {
 }
 
 type DatabasePolicy struct {
+	JDBCOptions bool `json:"jdbcOptions,omitempty"`
 	Enabled     bool `json:"enabled"`
 	ReadOnly    bool `json:"readOnly"`
 	FileAccess  bool `json:"fileAccess"`

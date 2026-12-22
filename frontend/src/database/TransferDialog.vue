@@ -26,7 +26,7 @@ const emit = defineEmits<{ running: [active: boolean], transaction: [active: boo
 const databaseActive = inject('databaseActive', ref(true))
 const store = useStudio()
 const importing = props.mode === 'import'
-const engine = sqlEngine(props.profile.engine, props.result.compatibility)
+const engine = sqlEngine(props.profile, props.result.compatibility)
 const target = props.table ? qualified(engine, props.table) : '查询结果'
 const title = (importing ? '导入数据 · ' : '导出数据 · ') + target
 const options = ref<FileOptions>({ format: 'csv', delimiter: ',', header: true, protect: true })

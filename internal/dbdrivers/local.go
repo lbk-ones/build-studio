@@ -15,12 +15,13 @@ import (
 // JDBC URL construction to the controller. Only files next to local.json may
 // be selected. A different label or port cannot change the inherited protocol.
 type localDriver struct {
-	Extends      string `json:"extends"`
-	Version      string `json:"version"`
-	DisplayName  string `json:"displayName"`
-	Port         *int   `json:"port"`
-	Class        string `json:"class"`
-	RequiredJava int    `json:"requiredJava"`
+	Extends      string  `json:"extends"`
+	URLPrefix    *string `json:"urlPrefix"`
+	Version      string  `json:"version"`
+	DisplayName  string  `json:"displayName"`
+	Port         *int    `json:"port"`
+	Class        string  `json:"class"`
+	RequiredJava int     `json:"requiredJava"`
 	Jars         []struct {
 		File   string `json:"file"`
 		SHA256 string `json:"sha256"`
@@ -64,6 +65,17 @@ func (m *Manager) readLocal() error {
 	names := make(map[string]string)
 	for i, c := range configs {
 		e, ok := m.entry(c.Extends)
+		if c.Extends == "generic" {
+			if c.Class == "" || c.Port == nil || c.URLPrefix == nil || !validGenericPrefix(*c.URLPrefix) {
+				return fmt.Errorf("驱动 local.json 第 %d 项的通用 JDBC 驱动需指定 class、port 和独立网络协议前缀 jdbc:协议名://", i+1)
+			}
+			// This template has no JAR or ID of its own. Only the complete
+			// manifest entry below can become visible to a controller.
+			e = entry{Driver: Driver{Engine: "generic", Name: "通用 JDBC", URLPrefix: *c.URLPrefix, Port: *c.Port}}
+			ok = true
+		} else if c.URLPrefix != nil {
+			return fmt.Errorf("驱动 local.json 第 %d 项继承内置协议时不可指定 urlPrefix", i+1)
+		}
 		if !ok || e.Kind == "custom" || !versionPattern.MatchString(c.Version) ||
 			len(c.Jars) == 0 || len(c.Jars) > 16 {
 			return fmt.Errorf("驱动 local.json 第 %d 项的继承、版本或文件列表错误", i+1)
@@ -101,6 +113,9 @@ func (m *Manager) readLocal() error {
 			e.RequiredJava = c.RequiredJava
 		}
 		e.Detail = "本地配置的驱动，沿用 " + c.Extends + " 的连接协议"
+		if c.Extends == "generic" {
+			e.Detail = "通用 JDBC · 标准 SQL · " + e.URLPrefix + "主机:端口/数据库"
+		}
 		e.Size = 0
 		e.files = nil
 		for _, jar := range c.Jars {

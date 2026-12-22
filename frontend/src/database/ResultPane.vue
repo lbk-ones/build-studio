@@ -39,7 +39,7 @@ const blocked = computed(() => props.gridBusy || props.session.expired || props.
 // have become a string. Keep the cached rows, but do not rerun the old SQL.
 const changedDialect = computed(() => {
   const { profile, connection } = props.session
-  return data.value && sqlEngine(profile.engine, data.value.compatibility) !== sqlEngine(profile.engine, connection.compatibility)
+  return data.value && sqlEngine(profile, data.value.compatibility) !== sqlEngine(profile, connection.compatibility)
 })
 function activate(index: number) {
   if (props.gridBusy) return

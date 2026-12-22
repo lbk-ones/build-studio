@@ -10,6 +10,7 @@ import (
 
 	"build-studio/internal/agentruntime"
 	"build-studio/internal/agentwire"
+	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/gogf/gf/v2/database/gdb"
 )
@@ -17,21 +18,22 @@ import (
 const databaseProfiles = "agent_database_profile"
 
 type DatabaseProfile struct {
-	ID                 string `json:"id"`
-	AgentID            string `json:"agentId"`
-	Name               string `json:"name"`
-	Engine             string `json:"engine"`
-	DriverID           string `json:"driverId"`
-	Host               string `json:"host"`
-	Database           string `json:"database"`
-	User               string `json:"user"`
-	Color              string `json:"color"`
-	Group              string `json:"group"`
-	Port               int    `json:"port"`
-	SSL                bool   `json:"ssl"`
-	TrustedCertificate string `json:"trustedCertificate,omitempty"`
-	ReadOnly           bool   `json:"readOnly"`
-	HasPassword        bool   `json:"hasPassword"`
+	ID                 string            `json:"id"`
+	AgentID            string            `json:"agentId"`
+	Name               string            `json:"name"`
+	Engine             string            `json:"engine"`
+	DriverID           string            `json:"driverId"`
+	Host               string            `json:"host"`
+	Database           string            `json:"database"`
+	User               string            `json:"user"`
+	Color              string            `json:"color"`
+	Group              string            `json:"group"`
+	Port               int               `json:"port"`
+	SSL                bool              `json:"ssl"`
+	TrustedCertificate string            `json:"trustedCertificate,omitempty"`
+	ReadOnly           bool              `json:"readOnly"`
+	HasPassword        bool              `json:"hasPassword"`
+	Options            map[string]string `json:"options,omitempty"`
 }
 
 type DatabaseSettings struct {
@@ -50,7 +52,12 @@ func databaseBinding(node AgentNode) string {
 
 func (p DatabaseProfile) passwordKey(binding string) string {
 	// Keep mutable labels, group, color and read-only preferences out of the identity.
-	data, _ := json.Marshal([]any{p.AgentID, p.Engine, p.DriverID, p.Host, p.Port, p.Database, p.User, p.SSL, p.TrustedCertificate, binding})
+	identity := []any{p.AgentID, p.Engine, p.DriverID, p.Host, p.Port, p.Database, p.User, p.SSL, p.TrustedCertificate, binding}
+	// Keep the original binding for profiles saved before JDBC options existed.
+	if len(p.Options) > 0 {
+		identity = append(identity, p.Options)
+	}
+	data, _ := json.Marshal(identity)
 	return "database:" + p.ID + ":" + secretHash(string(data))
 }
 
@@ -70,13 +77,20 @@ func (v *DatabaseProfile) normalize() error {
 		strings.ContainsAny(v.DriverID+v.User+v.Database, "\x00\r\n") {
 		return errors.New("数据库类型、驱动、数据库名或用户名无效")
 	}
-	if v.Engine == "h2" || v.Engine == "sqlite" {
+	engine := dbdrivers.ProfileEngine(v.Engine, v.DriverID)
+	if engine == "" {
+		return errors.New("请选择有效的 JDBC 驱动")
+	}
+	if dbdrivers.FileEngine(engine) {
 		v.Host, v.Port, v.SSL = "", 0, false
 		if v.Database == "" {
 			return errors.New("请输入数据库文件名或 :memory:")
 		}
 	} else if v.Host == "" || len(v.Host) > 255 || strings.ContainsAny(v.Host, "\r\n\x00/?#@;\\ ") || v.Port < 1 || v.Port > 65535 {
 		return errors.New("请填写可访问的数据库主机和 1 至 65535 的端口")
+	}
+	if err := dbdrivers.ValidateOptions(dbdrivers.Driver{Engine: engine}, v.Options); err != nil {
+		return err
 	}
 	var err error
 	v.TrustedCertificate, err = agentwire.DatabaseCertificate(v.TrustedCertificate, v.SSL, v.Host)
@@ -292,8 +306,8 @@ func (s *Studio) databaseConnect(ctx context.Context, input DatabaseSettings, te
 		}
 		profile, binding = v, b
 		request = agentwire.DatabaseRequest{Operation: "open", SessionID: p.ID(), Endpoint: &agentwire.DatabaseEndpoint{
-			Engine: v.Engine, DriverID: v.DriverID, Host: v.Host, Port: v.Port, Database: v.Database, SSL: v.SSL,
-			User: v.User, Password: password, ReadOnly: v.ReadOnly, TrustedCertificate: v.TrustedCertificate,
+			Engine: dbdrivers.ProfileEngine(v.Engine, v.DriverID), DriverID: v.DriverID, Host: v.Host, Port: v.Port, Database: v.Database, SSL: v.SSL,
+			User: v.User, Password: password, ReadOnly: v.ReadOnly, TrustedCertificate: v.TrustedCertificate, Options: v.Options,
 		}}
 		if test {
 			request.Operation = "test"

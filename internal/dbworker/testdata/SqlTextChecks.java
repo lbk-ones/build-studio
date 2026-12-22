@@ -23,6 +23,11 @@ final class SqlTextChecks {
         if (!TableBrowse.pageSQL("sqlserver",browse,false,0,51).contains("ORDER BY (SELECT NULL)") ||
                 TableBrowse.pageSQL("sqlserver",browse+" ORDER BY x",true,0,51).contains("SELECT NULL"))
             throw new AssertionError("SQL Server needs exactly one order clause before OFFSET");
+        String generic = TableBrowse.pageSQL("generic",browse,false,37,51);
+        if (!generic.equals(browse+"\nOFFSET 37 ROWS FETCH NEXT 51 ROWS ONLY"))
+            throw new AssertionError("Unexpected generic JDBC paging: "+generic);
+        parse("generic",generic,true);
+        reject("generic",generic+"; DELETE FROM t",true);
         parse("dm","EXPLAIN SELECT 1 AS x FROM DUAL",true);
         parse("dm","EXPLAIN WITH t AS (SELECT 1 AS x FROM DUAL) SELECT * FROM t",true);
         parse("dm","EXPLAIN FOR SELECT 1 FROM DUAL",false);

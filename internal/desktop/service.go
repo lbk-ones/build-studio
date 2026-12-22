@@ -97,9 +97,11 @@ func (s *Service) PickFolder() (string, error) {
 }
 
 // Quit 根据前端提交的 action 处理关窗操作。tray 在启用托盘时隐藏窗口，后台任务继续运行。
-// exit 根据窗口关闭设置隐藏到托盘或退出程序。
+// exit 遵循窗口关闭设置。quit 对应用户明确确认的退出程序操作。
 func (s *Service) Quit(action string) error {
 	switch action {
+	case "quit":
+		s.quit()
 	case "tray":
 		if !s.tray {
 			return fmt.Errorf("当前平台未启用系统托盘")

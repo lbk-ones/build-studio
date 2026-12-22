@@ -31,6 +31,8 @@ export type Tab = {
   kind: 'query' | 'table' | 'object'
   sql: string
   script?: Script
+  split?: boolean
+  sourceScriptId?: number
   table?: DBObject
   detail: Detail
   description?: Response
@@ -46,7 +48,7 @@ export function hasDraft(item: Tab) {
   return item.kind === 'query' && (item.script ? item.sql !== item.script.sql : !!item.sql.trim())
 }
 
-export type CloseMode = 'current' | 'left' | 'right' | 'others' | 'all'
+export type CloseMode = 'current' | 'left' | 'right' | 'others' | 'nonScripts' | 'all'
 export function closeTargets(tabs: Tab[], item: Tab, mode: CloseMode) {
   const index = tabs.indexOf(item)
   if (index < 0) return []
@@ -55,6 +57,7 @@ export function closeTargets(tabs: Tab[], item: Tab, mode: CloseMode) {
     case 'left': return tabs.slice(0, index)
     case 'right': return tabs.slice(index + 1)
     case 'others': return tabs.filter(t => t !== item)
+    case 'nonScripts': return tabs.filter(t => t.kind !== 'query')
     case 'all': return tabs.slice()
   }
 }
@@ -69,10 +72,16 @@ export function sessionScope(session: Session) {
 }
 
 export function useWorkspace(session: Session) {
-  const engine = computed(() => sqlEngine(session.profile.engine, session.connection.compatibility))
+  const engine = computed(() => sqlEngine(session.profile, session.connection.compatibility))
   const tabs = ref<Tab[]>([])
+  // Keep the same document object so CodeMirror can restore selections, undo
+  // history and both scroll positions. Drafts never enter browser storage.
+  const closedScripts = ref<Tab[]>([])
+  const scripts = computed(() => tabs.value.filter(item => item.kind === 'query'))
+  const sessionScripts = computed(() => [...scripts.value, ...closedScripts.value])
   const current = ref(0)
   const tab = computed(() => tabs.value.find(item => item.id === current.value)!)
+  const sourceScript = computed(() => sessionScripts.value.find(item => item.id === tab.value.sourceScriptId))
   const result = computed(() => tab.value.results[tab.value.selected])
   const page = computed(() => result.value?.pages[result.value.page])
   const history = ref<QueryLog[]>([])
@@ -88,7 +97,7 @@ export function useWorkspace(session: Session) {
   const navigationBlocked = computed(() => gridBusy.value || session.closing || session.expired)
   const waiting = shallowRef<Tab>()
   const readOnly = computed(() => session.profile.readOnly || session.connection.readOnly)
-  const allResults = () => tabs.value.flatMap(item => item.results)
+  const allResults = () => [...tabs.value, ...closedScripts.value].flatMap(item => item.results)
   let nextID = 0, nextQuery = 0
   let disposed = false
   let queue: Promise<unknown> = Promise.resolve()
@@ -111,7 +120,7 @@ export function useWorkspace(session: Session) {
     else if (!tabs.value.includes(editor.value)) editor.value = tabs.value.find(t => t.kind === 'query') ?? item
     if (result.value) touch(result.value)
   }, { flush: 'sync' })
-  watch(() => tabs.value.some(hasDraft),
+  watch(() => sessionScripts.value.some(hasDraft),
     value => { session.drafts = value }, { flush: 'sync' })
 
   // Each connection owns a single JDBC session. Serialize metadata, cursor
@@ -190,10 +199,18 @@ export function useWorkspace(session: Session) {
     const index = tabs.value.indexOf(item)
     if (index < 0) return
     discard(item.results)
+    if (item.kind === 'query') {
+      for (const entry of item.results) dropCursor(entry, '脚本已重新打开，请重新执行以继续翻页')
+      closedScripts.value.unshift(item)
+    }
     if (tabs.value.length === 1) newTab('query')
     if (tab.value === item) current.value = (tabs.value[index + 1] ?? tabs.value[index - 1]).id
     tabs.value.splice(index, 1)
     if (editor.value === item) editor.value = tabs.value.find(t => t.kind === 'query') ?? tab.value
+  }
+  function forgetScript(item: Tab) {
+    const index = closedScripts.value.indexOf(item)
+    if (index >= 0) closedScripts.value.splice(index, 1)
   }
   function closeResult(item: Tab, index: number) {
     discard(item.results.splice(index, 1))
@@ -351,6 +368,11 @@ export function useWorkspace(session: Session) {
   // immediately and coalesce rapid clicks without cancelling SQL or a transaction.
   async function activateTab(item: Tab) {
     if (gridBusy.value) return
+    if (!tabs.value.includes(item)) {
+      if (!closedScripts.value.includes(item)) return
+      tabs.value.push(item)
+      forgetScript(item)
+    }
     current.value = item.id
     waiting.value = undefined
     if (navigationBlocked.value || item.kind === 'query') return
@@ -367,9 +389,11 @@ export function useWorkspace(session: Session) {
   })
   async function openObject(table: DBObject, target: Detail | 'data') {
     if (navigationBlocked.value) return
+    const source = tab.value.kind === 'query' ? tab.value.id : tab.value.sourceScriptId
     const kind = target === 'data' ? 'table' : 'object'
     const existing = tabs.value.find(t => t.kind === kind && t.table && objectKey(t.table) === objectKey(table))
     const item = existing ?? newTab(kind, '', table)
+    if (source !== undefined) item.sourceScriptId = source
     if (target !== 'data') item.detail = target
     await activateTab(item)
   }
@@ -427,6 +451,7 @@ export function useWorkspace(session: Session) {
   onScopeDispose(() => { disposed = true; cancelled.value = true })
 
   return { engine, tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
+    scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
     activateTab, navigationBlocked, waiting,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse,
     metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata }

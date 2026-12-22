@@ -27,7 +27,7 @@ final class TableBrowse implements PageSource {
 
     static String pageSQL(String engine, String sql, boolean ordered, long offset, int count) {
         return switch (engine) {
-            case "sqlserver","db2","oracle" -> sql +
+            case "generic","sqlserver","db2","oracle" -> sql +
                 (engine.equals("sqlserver") && !ordered ? "\nORDER BY (SELECT NULL)" : "") +
                 "\nOFFSET "+offset+" ROWS FETCH NEXT "+count+" ROWS ONLY";
             case "gbase" -> "SELECT SKIP "+offset+" FIRST "+count+sql.substring(6);

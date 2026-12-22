@@ -19,4 +19,5 @@ export interface Driver {
     "detail": string;
     "requiredJava"?: number;
     "agentJava"?: number;
+    "optionNames"?: string[] | null;
 }

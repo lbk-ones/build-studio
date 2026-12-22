@@ -32,7 +32,7 @@ function showCreateObject(token: string, language: EditorLanguage) {
 
 // Offsets use UTF-16, like CodeMirror. Statement delimiters are consumed locally,
 // never sent to JDBC. Preserve comments for optimizer hints and escaped literals.
-type Token = { from: number, to: number, depth: number, word: string, name?: string, path?: string[] }
+type Token = { from: number, to: number, depth: number, word: string, name?: string, path?: string[], aliasOf?: string[] }
 export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?: Token[]): Statement[] {
   const olap = language === 'doris' || language === 'starrocks'
   const dolphin = language === 'opengauss-b'
@@ -132,6 +132,7 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
       if (path?.length && !component && (quoted || !(endFrom.test(word) || joinKeyword.test(word)))) {
         aliases ??= []
         aliases.push({ name, path })
+        if (tokens) tokens[tokens.length - 1].aliasOf = path
       }
       path = undefined
     }
@@ -283,6 +284,50 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
 export function atCursor(statements: Statement[], pos: number) {
   return statements.find((stmt, index) => pos < stmt.end ||
     (pos === stmt.end && statements[index + 1]?.from !== pos)) ?? statements[statements.length - 1]
+}
+
+// Resolve only the query block containing the pointed character. Sibling
+// SELECTs and subqueries may use the same aliases for unrelated tables.
+export function identifierAt(text: string, language: EditorLanguage, pos: number) {
+  const tokens: Token[] = []
+  const statement = atCursor(splitSQL(text, language, tokens), pos)
+  if (!statement) return
+  const parts = tokens.filter(t => t.from >= statement.from && t.to <= statement.to)
+  const index = parts.findIndex(t => t.from <= pos && pos < t.to)
+  const token = parts[index]
+  if (!token?.name) return
+  if (text[token.from] === '"' && /^(mysql|mariadb|tidb|hive|doris|starrocks)$/.test(language)) return
+  const span = { from: token.from, to: token.to }
+  if (token.path || token.aliasOf)
+    return { ...span, table: token.path ?? token.aliasOf!, clickable: !!token.path }
+  if (parts[index - 1]?.word === 'AS' || parts[index + 1]?.word === '(' ||
+      endFrom.test(token.word) || joinKeyword.test(token.word) ||
+      /^(SELECT|FROM|INTO|INSERT|UPDATE|DELETE|AS|BY|AND|OR|NOT|IN|IS|NULL|TRUE|FALSE|CASE|WHEN|THEN|ELSE|END|DISTINCT|ALL|ASC|DESC|LIKE|BETWEEN|EXISTS)$/.test(token.word)) return
+  const path = [token.name]
+  for (let i = index; parts[i - 1]?.word === '.' && parts[i - 2]?.name; i -= 2)
+    path.unshift(parts[i - 2].name!)
+  const qualifier = parts[index + 1]?.word === '.'
+  if (qualifier) {
+    for (let i = index; parts[i + 1]?.word === '.' && parts[i + 2]?.name && parts[i + 3]?.word === '.'; i += 2)
+      path.push(parts[i + 2].name!)
+  }
+  const column = qualifier ? undefined : path.pop()
+  let start = index, depth = token.depth
+  for (; start >= 0; start--) {
+    const part = parts[start]
+    if (part.depth > depth) continue
+    depth = part.depth
+    if (/^(SELECT|UPDATE|INSERT|DELETE)$/.test(part.word)) break
+  }
+  const sources = new Set<string[]>()
+  for (let i = Math.max(0, start); i < parts.length; i++) {
+    const part = parts[i]
+    if (part.depth < depth || (part.depth === depth && /^(UNION|INTERSECT|EXCEPT|\))$/.test(part.word))) break
+    if (part.depth === depth && part.path?.length) sources.add(part.path)
+  }
+  return { ...span, owner: path, column, sources: [...sources].map(ref => ({
+    ref, alias: statement.aliases?.find(a => a.path === ref)?.name,
+  })) }
 }
 
 // Reuse the dialect-aware scanner for source spans. The same path object is

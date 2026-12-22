@@ -12,6 +12,11 @@ final class ObjectCatalog {
         String owner = m.db.usesCatalog() ? m.catalog : m.schema;
         Metadata.Each add = row -> m.add(m.catalog,m.db.usesCatalog() ? "" : m.schema,
             row.getString(1),kind,row.getString(2));
+        if (engine.equals("generic")) {
+            if (!kind.equals("FUNCTION") && !kind.equals("PROCEDURE")) throw unsupported();
+            jdbcRoutines(m,kind);
+            return;
+        }
         if (m.db.sqlite && Set.of("TRIGGER","INDEX").contains(kind)) {
             m.select("SELECT name,tbl_name FROM "+m.db.quote(owner)+
                 ".sqlite_schema WHERE type=? AND sql IS NOT NULL ORDER BY name",add,kind.toLowerCase(Locale.ROOT));
@@ -76,7 +81,9 @@ final class ObjectCatalog {
                     jdbcRoutines(m,kind);
                     return;
                 }
-                m.select("SELECT routine_name,specific_name FROM information_schema.routines "+
+                String detail = engine.equals("mysql") || engine.equals("mariadb")
+                    ? "COALESCE(NULLIF(routine_comment,''),specific_name)" : "specific_name";
+                m.select("SELECT routine_name,"+detail+" FROM information_schema.routines "+
                     "WHERE routine_schema=? AND routine_type=? ORDER BY routine_name,specific_name",add,owner,kind);
             }
             case "TRIGGER" -> m.select("SELECT DISTINCT trigger_name,event_object_table FROM information_schema.triggers "+
@@ -91,7 +98,7 @@ final class ObjectCatalog {
                 else m.select("SELECT sequence_name,data_type FROM information_schema.sequences "+
                     "WHERE sequence_schema=? ORDER BY sequence_name",add,owner);
             }
-            case "EVENT" -> m.select("SELECT event_name,status FROM information_schema.events "+
+            case "EVENT" -> m.select("SELECT event_name,COALESCE(NULLIF(event_comment,''),status) FROM information_schema.events "+
                 "WHERE event_schema=? ORDER BY event_name",add,owner);
             case "INDEX" -> {
                 if (engine.equals("h2"))
@@ -111,7 +118,14 @@ final class ObjectCatalog {
         String owner = m.pattern(m.schema);
         try (ResultSet rows = kind.equals("FUNCTION") ? md.getFunctions(m.jdbcCatalog(),owner,"%")
                 : md.getProcedures(m.jdbcCatalog(),owner,"%")) {
-            m.eachRow(rows,row -> m.add(m.catalog,row.getString(2),row.getString(3),kind,row.getString("REMARKS")));
+            if (rows == null) throw unsupported();
+            m.eachRow(rows,row -> {
+                String schema = row.getString(2);
+                if (m.db.engine.equals("generic") && !m.schema.isEmpty() && schema != null && !m.schema.equals(schema)) return true;
+                return m.add(m.catalog,schema,row.getString(3),kind,row.getString("REMARKS"));
+            });
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError unavailable) {
+            throw unsupported();
         }
     }
 }

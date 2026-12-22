@@ -29,8 +29,8 @@ final class Metadata {
         switch (req.action) {
             case "catalogs": catalogs(); break;
             case "schemas": schemas(); break;
-            case "tables": tables(); break;
-            case "objects": ObjectCatalog.list(this); break;
+            case "tables": tables(); pageComments(); break;
+            case "objects": ObjectCatalog.list(this); pageComments(); break;
             case "describe": describe(); break;
             case "ddl": return new Definition(this).load();
             default: throw new SQLException("未知元数据操作");
@@ -124,13 +124,28 @@ final class Metadata {
                 rs -> add(catalog,rs.getString(1),rs.getString(1),"SCHEMA",""));
             return;
         }
+        boolean generic = db.engine.equals("generic");
         try (ResultSet rs = db.conn.getMetaData().getSchemas()) {
-            eachRow(rs, row -> add(catalog,row.getString(1),row.getString(1),"SCHEMA",""));
+            if (rs == null) throw new SQLFeatureNotSupportedException();
+            eachRow(rs, row -> {
+                // Generic connections qualify objects with schema.table in
+                // their current catalog. Do not show other catalogs' schemas.
+                if (generic && !catalog.isEmpty()) {
+                    String cat = DbSession.optional(() -> row.getString("TABLE_CATALOG"),"");
+                    if (!cat.isEmpty() && !cat.equals(catalog)) return true;
+                }
+                String name = row.getString(1);
+                return add(catalog,name,name,"SCHEMA","");
+            });
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError unavailable) {
+            if (!generic) throw unavailable;
+            op.check();
+            if (!schema.isEmpty() && out.objects.isEmpty()) add(catalog,schema,schema,"SCHEMA","");
         }
     }
 
     String jdbcCatalog() {
-        return (db.engine.equals("sqlserver") || db.engine.equals("gbase") || db.mysql) && !catalog.isEmpty()
+        return (db.engine.equals("generic") || db.engine.equals("sqlserver") || db.engine.equals("gbase") || db.mysql) && !catalog.isEmpty()
             ? catalog : null;
     }
 
@@ -178,7 +193,15 @@ final class Metadata {
                     rs.getString(3)),catalog);
         } else {
             DatabaseMetaData md = db.conn.getMetaData();
-            try (ResultSet rs = md.getTables(jdbcCatalog(),pattern(schema),"%",null)) {
+            // A generic driver can also list indexes, sequences and system
+            // objects here. Only offer relations that can be browsed as tables.
+            String[] types = null;
+            if (db.engine.equals("generic")) types = switch (req.objectType) {
+                case "TABLE" -> new String[]{"TABLE","BASE TABLE"};
+                case "VIEW" -> new String[]{"VIEW"};
+                default -> new String[]{"TABLE","BASE TABLE","VIEW"};
+            };
+            try (ResultSet rs = md.getTables(jdbcCatalog(),pattern(schema),"%",types)) {
                 eachRow(rs,row -> {
                     String owner = row.getString("TABLE_SCHEM");
                     if (!schema.isEmpty() && owner != null && !sameIdentifier(schema,owner)) return true;
@@ -190,6 +213,64 @@ final class Metadata {
                 });
             }
         }
+    }
+
+    // SHOW FULL TABLES has no remarks, and SQL Server's JDBC remarks omit
+    // MS_Description. Enrich only the visible page, after filtering and
+    // pagination, without changing its size or looking up each row separately.
+    private void pageComments() throws SQLException {
+        boolean mssql = db.engine.equals("sqlserver");
+        boolean mysql = db.mysql && !db.flight && req.action.equals("tables");
+        if ((!mysql && !mssql) || out.objects.isEmpty()) return;
+        String owner = mssql ? schema : catalog;
+        if (owner.isEmpty()) return;
+        List<String> args = new ArrayList<>();
+        args.add(owner);
+        for (DbObject item : out.objects) {
+            if (mssql ? owner.equals(item.schema()) : !item.type().contains("VIEW"))
+                args.add(item.name());
+        }
+        if (args.size() == 1) return;
+        String sql = mssql ? sqlServerDescriptions(false) :
+            "SELECT table_name,table_comment FROM information_schema.tables WHERE table_schema=? AND table_name";
+        sql += " IN (" + String.join(",",Collections.nCopies(args.size()-1,"?")) + ")";
+        Map<String,String> comments = comments(sql,args.toArray(String[]::new));
+        for (int i=0; i<out.objects.size(); i++) {
+            DbObject item = out.objects.get(i);
+            if (mssql && !owner.equals(item.schema())) continue;
+            String text = comments.get(item.name());
+            if (fitsComment(item.comment(),text))
+                out.objects.set(i,new DbObject(item.catalog(),item.schema(),item.name(),item.type(),text));
+        }
+    }
+
+    private String sqlServerDescriptions(boolean columns) throws SQLException {
+        String sys = catalog.isEmpty() ? "sys." : db.quote(catalog)+".sys.";
+        return "SELECT " + (columns ? "c" : "o") + ".name,CAST(ep.value AS nvarchar(4000)) FROM " +
+            sys+"objects o JOIN "+sys+"schemas s ON s.schema_id=o.schema_id JOIN "+
+            sys+"extended_properties ep ON ep.class=1 AND ep.major_id=o.object_id AND ep.name=N'MS_Description' " +
+            (columns ? "JOIN "+sys+"columns c ON c.object_id=o.object_id AND c.column_id=ep.minor_id " :
+                "AND ep.minor_id=0 ") + "WHERE s.name=? AND o.name";
+    }
+
+    private Map<String,String> comments(String sql, String... args) throws SQLException {
+        Map<String,String> comments = new HashMap<>();
+        try {
+            select(sql,row -> { comments.put(row.getString(1),row.getString(2)); return true; },args);
+        } catch (SQLException | UnsupportedOperationException unavailable) {
+            // A restricted catalog must not hide otherwise accessible objects.
+            op.check();
+            return Map.of();
+        }
+        return comments;
+    }
+
+    private boolean fitsComment(String previous, String text) {
+        if (text == null || text.isBlank()) return false;
+        int extra = Wire.jsonBytes(text) - Wire.jsonBytes(previous);
+        if (extra > budget) return false;
+        budget -= extra;
+        return true;
     }
 
     // SHOW FULL TABLES reports asynchronous materialized views as BASE TABLE
@@ -367,11 +448,12 @@ final class Metadata {
         }
         Map<String,Integer> keys = new HashMap<>();
         try (ResultSet rs = md.getPrimaryKeys(cat,owner,req.table)) {
+            if (rs == null) throw new SQLFeatureNotSupportedException();
             eachRow(rs,row -> {
                 keys.put(row.getString("COLUMN_NAME"),DbSession.optional(() -> row.getInt("KEY_SEQ"),0));
                 return true;
             });
-        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError ignored) {
             keys.clear();
             out.message = "驱动不提供主键信息";
         }
@@ -403,6 +485,7 @@ final class Metadata {
         }
         Map<String,DbIndex> indexes = new LinkedHashMap<>();
         try (ResultSet rs = md.getIndexInfo(cat,owner,req.table,false,true)) {
+            if (rs == null) throw new SQLFeatureNotSupportedException();
             eachRow(rs,row -> {
                 String name = row.getString("INDEX_NAME");
                 String column = row.getString("COLUMN_NAME");
@@ -410,10 +493,17 @@ final class Metadata {
                 addIndex(indexes,name,!row.getBoolean("NON_UNIQUE"),column);
                 return true;
             });
-        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError ignored) {
             out.message = "驱动不提供索引信息";
         }
         out.indexes.addAll(indexes.values());
+        if (db.engine.equals("sqlserver") && owner != null && !out.columns.isEmpty()) {
+            Map<String,String> descriptions = comments(sqlServerDescriptions(true)+"=?",owner,req.table);
+            for (Column c : out.columns) {
+                String text = descriptions.get(c.name);
+                if (fitsComment(c.comment,text)) c.comment = text;
+            }
+        }
     }
 
     // Older ojdbc11 drivers expose identity columns as a sequence default,

@@ -6,6 +6,8 @@ import Modal from '../components/Modal.vue'
 import { api, errorText, formatBytes, type AgentNode } from '../studio'
 import { db, localDatabaseID, type Driver, type DriverProgress, type Profile, type Settings } from './api'
 import { certificatePem, connectionDefaults, driverOptions, engineMatches, engineNames as names, requiredJava } from './connection'
+import { formatJdbc, parseJdbc } from './jdbc'
+import { connectionTemplate, profileEngine } from './engineTemplate'
 
 const props = defineProps<{ profile?: Profile; agentId?: string }>()
 const emit = defineEmits<{ close: []; saved: [profile: Profile, connect: boolean] }>()
@@ -31,42 +33,61 @@ const selected = computed(() => agents.value.find(a => a.id === model.agentId))
 const local = computed(() => model.agentId === localDatabaseID)
 const location = computed(() => local.value ? '本机' : 'Agent')
 const policy = computed(() => selected.value?.capabilities.database)
-const isFile = computed(() => ['h2', 'sqlite'].includes(model.engine))
+const generic = computed(() => model.engine === 'generic')
+const template = computed(() => connectionTemplate(driver.value?.engine ?? profileEngine(model), driver.value))
+const isFile = computed(() => !!template.value.file)
 const databasePlaceholder = computed(() => isFile.value ? (local.value ? '绝对路径、文件名或 :memory:' : '文件名或 :memory:')
-  : model.engine === 'iris' ? '例如 USER 或 %SYS'
-  : model.engine === 'postgresql' ? '留空时使用与用户名同名的数据库'
-    : model.engine === 'starrocks' ? 'database 或 catalog.database' : '默认连接的数据库名')
-const canUseTLS = computed(() => !isFile.value && !['dm', 'gbase', 'shenzhou'].includes(model.engine))
+  : template.value.placeholder ?? '默认连接的数据库名')
+const canUseTLS = computed(() => !!template.value.tls)
 const online = computed(() => local.value || selected.value?.connection === 'ONLINE' && !!policy.value?.enabled && selected.value.address.startsWith('https://'))
 const products = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return [...new Set([...catalog.value.map(d => d.engine), ...Object.keys(names)])]
+  return [...new Set(['generic', ...catalog.value.map(d => d.engine), ...Object.keys(names)])]
     .filter(id => !q || engineMatches(id, q))
 })
 const choices = new Map<string, string>()
 if (model.driverId) choices.set(model.engine, model.driverId)
 const versions = computed(() => driverOptions(catalog.value, model.engine, model.driverId))
 const driver = computed(() => versions.value.driver)
+const addressDraft = ref<string>()
+const invalidAddress = ref('')
+const address = computed(() => formatJdbc(model, driver.value))
+const optionNames = computed(() => driver.value?.optionNames ?? [])
+const selectedOptions = computed(() => Object.keys(model.options ?? {}))
+const unusedOptions = computed(() => optionNames.value.filter(name => !selectedOptions.value.includes(name)))
+const optionIssue = computed(() => {
+  if (!selectedOptions.value.length || !driver.value || loading.value) return ''
+  if (selectedOptions.value.some(name => !optionNames.value.includes(name))) return '当前驱动或 Agent 不支持已选参数，请移除或升级后重试'
+  if (selectedOptions.value.some(name => !model.options?.[name]?.trim())) return '请填写参数值或移除空参数'
+  return ''
+})
 const isReady = computed(() => online.value && driver.value?.installed && !versions.value.incompatible &&
   (local.value || !isFile.value || policy.value?.fileAccess))
-const fallbackName = computed(() => title(model.engine) + ' · ' + (model.database.trim() || model.host.trim() || selected.value?.name || '连接'))
+const fallbackName = computed(() => (generic.value && driver.value
+  ? driver.value.engine === 'generic' ? driver.value.name : title(driver.value.engine)
+  : title(model.engine)) + ' · ' + (model.database.trim() || model.host.trim() || selected.value?.name || '连接'))
 const changed = computed(() => {
   const old = props.profile
-  return !!old?.hasPassword && (['agentId', 'engine', 'driverId', 'host', 'port', 'database', 'user', 'ssl', 'trustedCertificate'] as const)
-    .some(key => (old[key] ?? '') !== (model[key] ?? ''))
+  if (!old?.hasPassword) return false
+  return (['agentId', 'engine', 'driverId', 'host', 'port', 'database', 'user', 'ssl', 'trustedCertificate'] as const)
+    .some(key => (old[key] ?? '') !== (model[key] ?? '')) ||
+    [...Object.keys(old.options ?? {}), ...selectedOptions.value].some(key => old.options?.[key] !== model.options?.[key])
 })
 function title(id: string) { return names[id] || id }
 function label(d: Driver) {
   const kind = d.kind === 'compatible' ? '兼容' : d.kind === 'custom' ? '本地' : '原生'
-  return d.name + '  ' + d.version + ' · ' + kind + ' · JDK ' + requiredJava(d) + '+'
+  const prefix = generic.value && d.engine !== 'generic' && !d.name.startsWith(title(d.engine)) ? title(d.engine) + ' · ' : ''
+  return prefix + d.name + '  ' + d.version + ' · ' + kind + ' · JDK ' + requiredJava(d) + '+'
 }
 function selectProduct(engine: string) {
   if (model.engine === engine) return
+  resetAddress()
+  model.options = undefined
   model.engine = engine
   model.driverId = choices.get(engine) || ''
   const first = loading.value ? undefined : driver.value
   if (first) model.driverId = first.id
-  Object.assign(model, connectionDefaults(engine, first?.port))
+  Object.assign(model, connectionDefaults(first?.engine ?? engine, first?.port))
   model.ssl = false
   if (!isFile.value && !model.host) model.host = '127.0.0.1'
   password.value = ''
@@ -74,9 +95,65 @@ function selectProduct(engine: string) {
 }
 function selectDriver(id: string) {
   const old = driver.value
+  resetAddress()
   choices.set(model.engine, id)
   model.driverId = id
-  if (driver.value && (!model.port || model.port === old?.port)) model.port = driver.value.port
+  const next = driver.value
+  if (!next) return
+  if (old?.engine !== next.engine || old?.urlPrefix !== next.urlPrefix) {
+    model.options = undefined
+    model.ssl = false
+    password.value = ''
+    clearPassword.value = false
+    if (old?.engine !== next.engine || next.engine === 'generic') {
+      Object.assign(model, connectionDefaults(next.engine, next.port))
+      if (!isFile.value && !model.host) model.host = '127.0.0.1'
+      return
+    }
+  }
+  if (!model.port || model.port === old?.port) model.port = next.port
+}
+function resetAddress() {
+  addressDraft.value = undefined
+  invalidAddress.value = ''
+}
+function typeAddress(input: string) {
+  addressDraft.value = input
+  invalidAddress.value = ''
+  if (!input.trim()) return
+  try {
+    const { driver: next, ...fields } = parseJdbc(input, catalog.value, driver.value)
+    if (next.id !== model.driverId) {
+      const username = isFile.value ? '' : model.user
+      if (!generic.value && next.engine !== model.engine) selectProduct(next.engine)
+      selectDriver(next.id)
+      if (username && !isFile.value) model.user = username
+    }
+    Object.assign(model, fields)
+    addressDraft.value = input
+  } catch (e) {
+    invalidAddress.value = errorText(e)
+  }
+}
+function changeOption(key: string, value?: string) {
+  const options = { ...model.options }
+  if (value === undefined) delete options[key]
+  else options[key] = value
+  model.options = Object.keys(options).length ? options : undefined
+}
+function optionHint(name: string) {
+  if (/^(use|send|tcp|tiny|rewrite|compress|foreign_keys)/i.test(name)) return 'true 或 false'
+  if (/timeout/i.test(name)) return '非负整数，单位由驱动决定'
+  if (/timezone/i.test(name)) return '例如 Asia/Shanghai'
+  if (name === 'characterEncoding') return '例如 UTF-8'
+  if (name.endsWith('_LOCALE')) return '例如 zh_cn.utf8'
+  if (name === 'threadPoolSize') return '1 至 16'
+  if (name === 'fetchSize' || name === 'defaultRowPrefetch') return '1 至 1000'
+  if (name === 'currentSchema') return '例如 public'
+  if (name === 'stringtype') return 'varchar 或 unspecified'
+  if (name === 'selectMethod') return 'direct 或 cursor'
+  if (name === 'MODE') return '例如 MySQL 或 PostgreSQL'
+  return '填写参数值'
 }
 let revision = 0
 async function refresh() {
@@ -100,7 +177,8 @@ async function refresh() {
     catalog.value = list
     if (!model.driverId && driver.value) {
       model.driverId = driver.value.id
-      if (!model.port) model.port = driver.value.port
+      if (generic.value) Object.assign(model, connectionDefaults(driver.value.engine, driver.value.port))
+      else if (!model.port) model.port = driver.value.port
     }
     if (local.value) {
       if (!warning.value && !versions.value.java) warning.value = '未检测到可用的 JDK。请在本机「工具链」配置 JDK 17 或更高版本后刷新。'
@@ -165,6 +243,7 @@ async function irisTerms() {
 async function act(action: 'save' | 'test' | 'connect') {
   if (busy.value) return
   problem.value = success.value = ''
+  if (invalidAddress.value || optionIssue.value) { problem.value = invalidAddress.value || optionIssue.value; return }
   if ((!local.value && !selected.value) || !driver.value) { problem.value = local.value ? '请选择驱动版本' : '请选择 Agent 和驱动版本'; return }
   if (changed.value && !password.value && !clearPassword.value) { problem.value = '连接目标发生变化，请重新输入密码或选择清除原密码'; return }
   const settings: Settings = { profile: { ...model, name: model.name.trim() || fallbackName.value },
@@ -226,8 +305,12 @@ async function pickFile() {
         <p v-if="warning" class="warning"><CircleAlert :size="14" />{{ warning }}</p>
         <p v-else-if="online && !local" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · {{ policy?.maxSessions }} 个连接上限 · 空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template></p>
         <section class="driver">
+          <div v-if="generic" class="generic-info">
+            <strong>标准通用 JDBC</strong>
+            <span>SQL 方言 · {{ template.id === 'generic' ? '标准 SQL' : template.name }}</span>
+          </div>
           <div class="agent-line">
-            <el-select :model-value="model.driverId" :loading="loading" aria-label="JDBC 驱动版本" placeholder="请选择驱动" @change="selectDriver">
+            <el-select :model-value="model.driverId" :loading="loading" :filterable="generic" aria-label="JDBC 驱动版本" placeholder="请选择驱动" @change="selectDriver">
               <el-option v-for="d in versions.drivers" :key="d.id" :label="label(d)" :value="d.id">
                 {{ label(d) }} <span v-if="d.installed" class="installed">已安装</span>
               </el-option>
@@ -247,15 +330,32 @@ async function pickFile() {
               </div>
             </div>
             <p>{{ driver.detail }} · {{ formatBytes(driver.size) }}</p>
-            <p v-if="model.engine === 'iris'">下载或使用驱动即表示接受
+            <p v-if="template.id === 'iris'">下载或使用驱动即表示接受
               <button type="button" class="terms" @click="irisTerms">InterSystems 使用条款</button>。
             </p>
-            <p v-if="model.engine === 'hive'">通过 HiveServer2 二进制协议连接。暂不支持 HTTP、ZooKeeper 和 Kerberos。</p>
+            <p v-if="template.id === 'hive'">通过 HiveServer2 二进制协议连接。暂不支持 HTTP、ZooKeeper 和 Kerberos。</p>
             <code :title="driver.class">{{ driver.class }}</code>
           </template>
           <p v-else-if="!loading">当前环境未提供该版本，请改选可用驱动。</p>
+          <details v-if="generic" class="generic-help">
+            <summary>如何接入其他 JDBC 驱动？</summary>
+            <p>在{{ location }}数据目录的 <code>database/drivers</code> 放入驱动 JAR，在 <code>local.json</code> 配置驱动类、版本、端口、协议前缀和 JAR 校验值，重启{{ local ? '程序' : ' Agent' }}后选择该驱动。</p>
+            <p>兼容已有数据库时可继承对应模板。其他网络驱动用 <code>extends: "generic"</code>，支持 <code>jdbc:协议://主机:端口/数据库</code> 和标准 SQL。</p>
+          </details>
           <el-progress v-if="busy === 'install'" :percentage="progress?.total ? Math.min(100, Math.floor(progress.done * 100 / progress.total)) : 0" :stroke-width="5" />
         </section>
+        <div class="jdbc-field">
+          <el-form-item label="JDBC 地址">
+            <el-input :model-value="addressDraft ?? address" aria-label="JDBC 地址" class="jdbc-input"
+              autocomplete="off" :spellcheck="false" :disabled="loading" maxlength="8192"
+              placeholder="粘贴 JDBC 地址，自动识别驱动和连接信息" @update:model-value="typeAddress"
+              @blur="!invalidAddress && resetAddress()" />
+          </el-form-item>
+          <p v-if="invalidAddress" class="jdbc-error" role="alert">{{ invalidAddress }}
+            <button type="button" class="terms" :disabled="!!busy" @click="resetAddress">恢复表单地址</button>
+          </p>
+          <p v-else>粘贴地址可自动填写下方连接信息。账号和密码请单独填写。</p>
+        </div>
         <div v-if="!isFile" class="pair port">
           <el-form-item label="数据库主机">
             <el-input v-model="model.host" :placeholder="'从' + location + '访问的 IP 或域名'" autocomplete="off" />
@@ -264,7 +364,7 @@ async function pickFile() {
             <el-input-number v-model="model.port" :min="1" :max="65535" :precision="0" :controls="false" />
           </el-form-item>
         </div>
-        <el-form-item :label="isFile ? (local ? '本机数据库文件' : 'Agent 文件名') : model.engine === 'oracle' ? '服务名' : model.engine === 'iris' ? '命名空间' : '数据库'">
+        <el-form-item :label="isFile ? (local ? '本机数据库文件' : 'Agent 文件名') : template.label || '数据库'">
           <el-input v-model="model.database" :placeholder="databasePlaceholder" clearable>
             <template v-if="local && isFile" #append><el-button @click="pickFile">选择文件</el-button></template>
           </el-input>
@@ -272,7 +372,7 @@ async function pickFile() {
         <p v-if="isFile && !local && !policy?.fileAccess" class="warning">需在 Agent 配置中开启 database.fileAccess，仅限可信环境。</p>
         <p v-else-if="isFile && model.database.trim() === ':memory:'" class="plain">每次连接使用独立的内存库，断开后自动清空。</p>
         <p v-else-if="isFile" class="plain">{{ local ? '只填文件名时，使用本机应用数据目录下的 database/files/local。' : '文件位于 Agent 的专属目录。' }}{{ model.readOnly || policy?.readOnly ? '只读模式仅能打开已有文件。' : '测试连接或打开连接时会自动创建缺失的文件。' }}</p>
-        <div v-if="model.engine !== 'sqlite'" class="pair">
+        <div v-if="template.protocol !== 'sqlite'" class="pair">
           <el-form-item label="用户名">
             <el-input v-model="model.user" autocomplete="off" placeholder="数据库账号" />
           </el-form-item>
@@ -293,6 +393,23 @@ async function pickFile() {
           <span>{{ certificateName || '默认使用' + location + ' JDK 信任库，可选择一张 PEM 证书' }}</span>
           <button v-if="model.trustedCertificate" :disabled="!!busy" aria-label="移除证书" @click="model.trustedCertificate = ''; certificateName = ''"><X :size="14" /></button>
         </div>
+        <section v-if="optionNames.length || selectedOptions.length" class="jdbc-options" aria-label="额外参数">
+          <div class="jdbc-option-head">
+            <strong>额外参数</strong>
+            <el-select v-if="unusedOptions.length" :model-value="''" size="small" filterable aria-label="添加 JDBC 参数"
+              placeholder="＋ 添加参数" @change="key => changeOption(key, '')">
+              <el-option v-for="name in unusedOptions" :key="name" :value="name" :label="name" />
+            </el-select>
+          </div>
+          <div v-for="key in selectedOptions" :key="key" class="jdbc-option">
+            <code :title="key">{{ key }}</code>
+            <el-input :model-value="model.options?.[key]" size="small" :aria-label="key" :placeholder="optionHint(key)"
+              autocomplete="off" maxlength="512" @update:model-value="value => changeOption(key, value)" />
+            <button type="button" :aria-label="'移除参数 ' + key" :disabled="!!busy" @click="changeOption(key)"><X :size="13" /></button>
+          </div>
+          <p v-if="optionIssue" class="jdbc-error">{{ optionIssue }}</p>
+        </section>
+        <p v-else-if="!local && online && !loading && !policy?.jdbcOptions" class="plain">使用额外 JDBC 参数需要升级 Agent。</p>
         <div class="colors" aria-label="连接标记颜色">
           连接标记
           <button v-for="c in colors" :key="c" type="button" :style="{ background: c }" :disabled="!!busy" :aria-label="'标记为 ' + c"
@@ -333,7 +450,22 @@ aside { min-height: 0; display: flex; flex-direction: column; gap: 10px; border-
 .port .ep-input-number, .agent-line { width: 100%; }
 .agent-line { grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: center; }
 .driver { display: grid; min-width: 0; background: #f7f8fc; border: 1px solid var(--line); border-radius: 8px; padding: 10px; gap: 6px; }
+.generic-info { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #49526b; }
+.generic-info span { color: var(--accent-dark); }
+.generic-help summary { color: var(--accent-dark); cursor: pointer; font-size: 12px; }
+.generic-help p { margin-top: 5px; }
 .driver code { font-size: 11px; color: #747b93; overflow-wrap: anywhere; }
+.jdbc-field, .jdbc-options { display: grid; gap: 5px; min-width: 0; }
+.jdbc-input :deep(input) { font: 12px/1.45 Consolas, monospace; }
+.jdbc-error { color: #a53a46; overflow-wrap: anywhere; }
+.jdbc-options { padding: 9px 0; border-block: 1px solid var(--line); gap: 8px; }
+.jdbc-option-head { display: flex; justify-content: space-between; align-items: center; }
+.jdbc-option-head strong { font-size: 12px; color: #465069; }
+.jdbc-option-head .ep-select { width: 174px; }
+.jdbc-option { display: grid; align-items: center; gap: 8px; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 24px; }
+.jdbc-option code { font-size: 12px; overflow-wrap: anywhere; color: #54607d; }
+.jdbc-option button { width: 24px; height: 24px; display: grid; place-items: center; color: var(--muted); border: 0; background: transparent; border-radius: 4px; }
+.jdbc-option button:hover { color: #a53a46; background: #fff0f3; }
 .terms { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; font: inherit; }
 p, .cert-line, .colors { font-size: 12px; line-height: 1.5; color: var(--muted); }
 .installed, .warning, .plain, .cert-line, .options, .actions, .colors { display: flex; gap: 7px; align-items: center; }

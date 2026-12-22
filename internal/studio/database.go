@@ -174,6 +174,8 @@ func (s *Studio) reserveDatabase(agentID, profileID, binding, id string, req age
 			return nil, errors.New("此 Agent 版本不支持数据库中转，请先升级")
 		case !link.dbPolicy.Enabled:
 			return nil, errors.New("请在 Agent 配置中开启 database.enabled 并重启 Agent")
+		case req.Endpoint != nil && len(req.Endpoint.Options) > 0 && !link.dbPolicy.JDBCOptions:
+			return nil, errors.New("当前 Agent 不支持额外 JDBC 参数，请先升级 Agent 或移除这些参数")
 		case binding != "" && link.dbBinding != binding:
 			return nil, errors.New("Agent 连接已变更，请等待重连")
 		}

@@ -57,7 +57,7 @@ function open(t, run, cancel) {
   return { session, ...scope.run(() => useWorkspace(session)) }
 }
 
-test('saved scripts open without executing and only unsaved edits require a close warning', t => {
+test('saved scripts open without executing and only unsaved edits require a disconnect warning', t => {
   const { session, newTab, tab } = open(t, () => assert.fail('script executed'))
   const original = tab.value
   const item = newTab('query', 'SELECT 1;\nSELECT 2;', undefined, 'report', 'shop')
@@ -278,6 +278,9 @@ test('session serializes metadata and query, deduplicates completion and preserv
   assert.equal(ws.editor.value.sql, 'SELECT 1;')
   ws.closeTab(ws.tab.value)
   assert.equal(ws.tabs.value.length, 1)
+  assert.equal(ws.session.drafts, true)
+  assert.equal(ws.closedScripts.value[0].sql, 'SELECT 1;')
+  ws.forgetScript(ws.closedScripts.value[0])
   assert.equal(ws.session.drafts, false)
 })
 
@@ -550,11 +553,58 @@ test('tab close ranges use the context target and closing all leaves one empty q
   assert.deepEqual(targets('left'), [first])
   assert.deepEqual(targets('right'), [third])
   assert.deepEqual(targets('others'), [first, third])
+  assert.deepEqual(targets('nonScripts'), [third])
   assert.deepEqual(targets('current'), [second])
   targets('all').forEach(ws.closeTab)
   assert.equal(ws.tabs.value.length, 1)
   assert.equal(ws.tab.value.kind, 'query')
-  assert.equal(ws.session.drafts, false)
+  assert.equal(ws.session.drafts, true)
+  assert.deepEqual(ws.closedScripts.value, [second, first])
+})
+
+test('closing a split script preserves its document and cached page without keeping a server cursor', async t => {
+  const calls = []
+  const ws = open(t, async (_, req) => {
+    calls.push(req.action)
+    return response({ more: true, cursor: 'saved' })
+  })
+  const item = ws.tab.value
+  item.sql = 'SELECT * FROM books'
+  item.split = true
+  await ws.execute(item, splitSQL(item.sql, 'mysql'), 'statement')
+  item.sql += ' WHERE id = 1'
+  ws.closeTab(item)
+  await nextTick()
+  assert.equal(item.results[0].cursor, '')
+  assert.equal(item.results[0].pages.length, 1)
+  assert.equal(ws.session.drafts, true)
+  await ws.activateTab(item)
+  assert.equal(ws.editor.value, item)
+  assert.equal(ws.editor.value.sql, 'SELECT * FROM books WHERE id = 1')
+  assert.equal(ws.editor.value.split, true)
+  assert.equal(ws.closedScripts.value.length, 0)
+  assert.deepEqual(calls, ['query', 'release'])
+})
+
+test('structure return follows the latest source, even for an existing object and a closed script', async t => {
+  const ws = open(t, async () => response())
+  const first = ws.tab.value
+  await ws.openObject(table, 'columns')
+  const detail = ws.tab.value
+  assert.equal(ws.sourceScript.value, first)
+  const second = ws.newTab('query', 'SELECT id FROM books')
+  await ws.openObject(table, 'columns')
+  assert.equal(ws.tab.value, detail)
+  assert.equal(ws.sourceScript.value, second)
+  ws.closeTab(second)
+  await ws.openObject({ ...table, name: 'authors' }, 'columns')
+  assert.equal(ws.sourceScript.value, second)
+  await ws.activateTab(ws.sourceScript.value)
+  assert.equal(ws.tab.value, second)
+  closeTargets(ws.tabs.value, second, 'nonScripts').forEach(ws.closeTab)
+  assert.deepEqual(ws.tabs.value, [first, second])
+  assert.equal(ws.editor.value, second)
+  assert.equal(ws.closedScripts.value.length, 0)
 })
 
 test('WHERE autocompletion looks beyond the visible page, ranks fields and inserts names unchanged', async () => {
