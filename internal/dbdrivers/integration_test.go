@@ -1,4 +1,4 @@
-package dbdrivers
+package dbdrivers_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"build-studio/internal/dbdrivers"
 	"build-studio/internal/dbworker"
 )
 
@@ -110,11 +111,11 @@ public class Probe {
 	if out, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("compile: %v %s", err, out)
 	}
-	m, err := New(dir)
+	m, err := dbdrivers.New(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range Builtins() {
+	for _, d := range dbdrivers.Builtins() {
 		t.Run(d.ID, func(t *testing.T) {
 			if d.Engine == "iris" && os.Getenv("BUILD_STUDIO_TEST_IRIS_JDBC") != "1" {
 				t.Skip("requires separate authorization under https://www.intersystems.com/IERTU/")
@@ -124,7 +125,7 @@ public class Probe {
 			if d.Port == 0 {
 				connectDB = ":memory:"
 			}
-			plain, err := JDBCURL(d, "127.0.0.1", d.Port, connectDB, false)
+			plain, err := dbdrivers.JDBCURL(d, "127.0.0.1", d.Port, connectDB, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,14 +136,14 @@ public class Probe {
 			args := []string{"-Xmx128m", "-XX:ActiveProcessorCount=1"}
 			args = append(args, dbworker.DriverJVMOptions(d.Class)...)
 			args = append(args, "-cp", strings.Join(append([]string{dir}, resolved.Jars...), string(os.PathListSeparator)), "Probe", d.Class, plain)
-			if secure, err := JDBCURL(d, "127.0.0.1", d.Port, connectDB, true); err == nil {
+			if secure, err := dbdrivers.JDBCURL(d, "127.0.0.1", d.Port, connectDB, true); err == nil {
 				args = append(args, secure)
 			} else if d.Engine == "postgresql" {
 				t.Fatal(err)
 			}
 			if d.Engine == "postgresql" {
 				for _, database := range []string{"", "测试库"} {
-					url, err := JDBCURL(d, "127.0.0.1", d.Port, database, false)
+					url, err := dbdrivers.JDBCURL(d, "127.0.0.1", d.Port, database, false)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -150,7 +151,7 @@ public class Probe {
 				}
 			}
 			if d.Port == 0 {
-				file, err := JDBCURL(d, "", 0, filepath.Join(t.TempDir(), "测试 data"), false)
+				file, err := dbdrivers.JDBCURL(d, "", 0, filepath.Join(t.TempDir(), "测试 data"), false)
 				if err != nil {
 					t.Fatal(err)
 				}

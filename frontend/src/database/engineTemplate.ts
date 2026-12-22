@@ -1,5 +1,5 @@
 import registry from '../../../internal/dbdrivers/templates.json' with { type: 'json' }
-import type { Driver, Profile } from './api'
+import type { DBNamespace, Driver, Profile } from './api'
 import type { SqlLanguage } from 'sql-formatter'
 
 export type Namespace = 'catalog' | 'schema' | 'both'
@@ -15,7 +15,8 @@ type Syntax = {
 }
 type Engine = Syntax & {
   id: string; name: string; aliases?: string
-  protocol: string; folders: string; analytical?: boolean; omitUpdate?: boolean
+  protocol: string; scope: string; folders: string; analytical?: boolean; omitUpdate?: boolean
+  globals?: Record<string, 'server' | 'storage'>
   database?: string; user?: string; label?: string; placeholder?: string
   compatibility?: Record<string, Syntax>
   drivers: { prefix: string; port: number; protocol?: string; requiredJava?: Record<string, number> }[]
@@ -27,6 +28,7 @@ const presets = new Map<string, Engine>()
 const dialects = registry.dialects as Record<string, Dialect>
 const protocols = registry.protocols as Record<string, Protocol>
 const folders: Record<string, string[]> = registry.folders
+const scopes: Record<string, DBNamespace[]> = registry.scopes
 for (const engine of engines) {
   presets.set(engine.id, engine)
   for (const [mode, overrides] of Object.entries(engine.compatibility ?? {}))
@@ -53,10 +55,15 @@ export function sqlEngine(input: string | Pick<Profile, 'engine' | 'driverId'>, 
 }
 
 export function dialect(engine: string) {
-  const { dialect: language, parser, folders: group } = engineTemplate(engine)
+  const { dialect: language, parser } = engineTemplate(engine)
   const syntax = dialects[language]
-  return { ...syntax, language, parser: parser ?? language, folders: folders[group],
+  return { ...syntax, language, parser: parser ?? language,
     formatter: (syntax.formatter ?? language) as SqlLanguage }
+}
+
+export function metadataTemplate(engine: string) {
+  const preset = engineTemplate(engine)
+  return { namespaces: scopes[preset.scope], kinds: ['TABLE', 'VIEW', ...folders[preset.folders]], globals: preset.globals }
 }
 
 export function connectionTemplate(engine: string, driver?: Pick<Driver, 'urlPrefix'>) {

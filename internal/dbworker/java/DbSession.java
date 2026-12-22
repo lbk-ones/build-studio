@@ -11,6 +11,11 @@ final class DbSession {
     Connection conn;
     String engine, password, catalog, schema;
     String compatibility = "";
+    MetadataAdapter metadata;
+    private String currentNamespace = "";
+    Set<String> objectKinds;
+    boolean canReadViewDependencies;
+    private IdentifierDialect identifiers;
     boolean transaction, readOnly, mysql, sqlite, flight;
     private final Map<String,PageSource> cursors = new HashMap<>();
     private String exportCursor;
@@ -21,7 +26,7 @@ final class DbSession {
     private static final Set<String> POSTGRES = Set.of("opengauss","gaussdb","kingbase","vastbase","postgresql");
     static boolean isMySQL(String engine) { return MYSQL.contains(engine); }
     static boolean isPg(String engine) { return POSTGRES.contains(engine); }
-    boolean usesCatalog() { return mysql || sqlite || engine.equals("clickhouse") || engine.equals("hive"); }
+    boolean usesCatalog() { return identifiers.catalogOnly(); }
 
     @FunctionalInterface interface Lookup<T> { T get() throws SQLException; }
     static <T> T optional(Lookup<T> lookup, T fallback) {
@@ -47,7 +52,10 @@ final class DbSession {
         flight = engine.equals("doris") && className.startsWith("org.apache.arrow.");
         Properties props = new Properties();
         for (int i=data.count(128); i>0; i--) props.setProperty(data.text(),data.text());
+        String[] candidates = data.row(false);
+        String namespace = data.text(), quote = data.text();
         data.finish();
+        metadata = MetadataAdapter.forEngine(engine);
         if (!user.isEmpty()) props.setProperty("user",user);
         if (!password.isEmpty()) props.setProperty("password",password);
         if (!trustedCertificate.isEmpty()) configureTrust(trustedCertificate,props);
@@ -92,6 +100,7 @@ final class DbSession {
                 }
             },"");
         }
+        identifiers = new IdentifierDialect(namespace,compatibility.equals("B") ? '`' : quote.charAt(0),engine.equals("hive"));
         if (flight && !database.isEmpty()) {
             try (Statement stmt = conn.createStatement()) { stmt.execute("USE " + quote(database)); }
         }
@@ -154,6 +163,11 @@ final class DbSession {
             Matcher version = Pattern.compile("(?i)" + product + "\\s+([^\\s)]+)").matcher(build);
             if (version.find()) out.version = version.group(1);
         }
+        objectKinds = metadata.discover(this,candidates,out.version);
+        out.currentNamespace = currentNamespace = metadata.currentNamespace(conn);
+        out.objectKinds.addAll(objectKinds);
+        if (engine.equals("generic") && schema.isEmpty())
+            out.schemaSupported = MetadataAdapter.schemaSupported(optional(conn::getMetaData,null));
         String sessionSQL = switch (engine) {
             case "postgresql" -> "SELECT pg_backend_pid()";
             case "sqlserver" -> "SELECT @@SPID";
@@ -223,33 +237,16 @@ final class DbSession {
         return out;
     }
 
-    char identifierQuote() {
-        if (engine.equals("sqlserver")) return '[';
-        return usesCatalog() || compatibility.equals("B") ? '`' : '"';
-    }
+    char identifierQuote() { return identifiers.open(); }
 
-    String quote(String identifier) throws SQLException {
-        if (identifier == null || identifier.isEmpty() || identifier.indexOf(0) >= 0 || identifier.length() > 1024)
-            throw new SQLException("对象名称无效");
-        if (engine.equals("hive") && identifier.contains("${"))
-            throw new SQLException("Hive 对象名称不能含变量替换表达式");
-        char open = identifierQuote();
-        String end = open == '[' ? "]" : String.valueOf(open);
-        return open + identifier.replace(end, end+end) + end;
-    }
+    String quote(String identifier) throws SQLException { return identifiers.quote(identifier); }
 
     String qualified(Request req) throws SQLException {
         return qualified(req.catalog,req.schema,req.table);
     }
 
     String qualified(String catalog, String schema, String table) throws SQLException {
-        String name = quote(table);
-        if (usesCatalog()) return catalog == null || catalog.isEmpty() ? name : quote(catalog) + "." + name;
-        boolean hasSchema = schema != null && !schema.isEmpty();
-        if (hasSchema) name = quote(schema) + "." + name;
-        if (engine.equals("sqlserver") && catalog != null && !catalog.isEmpty())
-            name = quote(catalog) + (hasSchema ? "." : "..") + name;
-        return name;
+        return identifiers.qualified(catalog,schema,table);
     }
 
     Reply execute(Operation op, Request req) throws Exception {
@@ -294,7 +291,14 @@ final class DbSession {
                 // Do not issue a second SELECT after DML. It would invalidate
                 // ROW_COUNT() and similar session-specific diagnostics.
                 switch (parsed.verb()) {
-                    case "USE","SET","RESET","ALTER","DISCARD" -> refreshContext();
+                    case "USE","SET","RESET","ALTER","DISCARD","SWITCH" -> {
+                        refreshContext();
+                        String current = metadata.currentNamespace(conn);
+                        if (!current.equals(currentNamespace)) {
+                            result.currentNamespace = currentNamespace = current;
+                            result.objectKinds.addAll(objectKinds);
+                        }
+                    }
                 }
                 if (transaction && (mysql || engine.equals("h2") || engine.equals("oracle") || engine.equals("dm"))) {
                     switch (parsed.verb()) {

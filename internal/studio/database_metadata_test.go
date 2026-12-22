@@ -1,0 +1,161 @@
+package studio
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"build-studio/internal/agentruntime"
+	p "build-studio/pkg/agentprotocol"
+)
+
+// Exercise the same discovery, filtered lists and member requests as the
+// navigator. A successful unfiltered JDBC getTables call is not sufficient.
+func TestDatabaseMetadata(t *testing.T) {
+	cfg := databaseServerFixture(t, "")
+	if cfg.ReadOnly || cfg.Probe != "" {
+		t.Skip("requires disposable writable objects")
+	}
+	s, agent, _ := databaseTestAgent(t, agentruntime.DatabaseConfig{Enabled: true, FileAccess: true})
+	_, session := connectTestDatabase(t, s, agent, cfg)
+	md := session.Metadata
+	if md == nil || !slices.Contains(md.Kinds, "TABLE") || !slices.Contains(md.Kinds, "VIEW") {
+		t.Fatalf("missing relation capabilities: %+v", md)
+	}
+	t.Logf("namespaces=%+v kinds=%v globals=%v", md.Namespaces, md.Kinds, md.Globals)
+	d := &nativeDatabase{t, s, session, session}
+	// The top-level catalog must not replace the database passed to JDBC.
+	var catalogSQL string
+	switch cfg.Engine {
+	case "doris":
+		catalogSQL = "SELECT CURRENT_CATALOG()"
+	case "starrocks":
+		catalogSQL = "SELECT CATALOG()"
+	}
+	if catalogSQL != "" {
+		r, err := s.DatabaseRun(t.Context(), session.SessionID, p.DBRequest{Action: "query", SQL: catalogSQL})
+		if current := cellAt(r, 0, 0); err == nil && current != "" {
+			if len(md.Namespaces) != 2 || md.Namespaces[0].Kind != "CATALOG" || md.Namespaces[0].Name != current ||
+				md.Namespaces[0].Selectable || md.Namespaces[1].Kind != "DATABASE" || md.Namespaces[1].Field != "catalog" {
+				t.Fatalf("expected catalog %q above database %q, got %+v", current, session.Catalog, md.Namespaces)
+			}
+		}
+	}
+	catalog, schema := session.Catalog, session.Schema
+	if cfg.Catalog != "" {
+		catalog = cfg.Catalog
+	}
+	if cfg.Schema != "" {
+		schema = cfg.Schema
+	}
+	for _, ns := range md.Namespaces {
+		if !ns.Selectable {
+			continue
+		}
+		current := catalog
+		if ns.Field == "schema" {
+			current = schema
+		}
+		r := d.call(session.SessionID, p.DBRequest{Action: ns.Field + "s", Catalog: catalog, Search: current})
+		if current != "" && !slices.ContainsFunc(r.Objects, func(o p.DBObject) bool { return strings.EqualFold(o.Name, current) }) {
+			t.Errorf("%s picker missing %q", ns.Kind, current)
+		}
+	}
+	for _, kind := range md.Kinds {
+		t.Run(kind, func(t *testing.T) {
+			q := p.DBRequest{Action: "objects", Catalog: catalog, Schema: schema, Limit: 2, ObjectType: kind}
+			if slices.Contains([]string{"TABLE", "VIEW", "MATERIALIZED VIEW", "FOREIGN TABLE"}, kind) {
+				q.Action = "tables"
+			}
+			r, err := s.DatabaseRun(t.Context(), session.SessionID, q)
+			if err != nil {
+				t.Fatalf("advertised %s: %v (%s)", kind, err, r.SQLState)
+			}
+			if len(r.Objects) > q.Limit {
+				t.Errorf("page exceeded limit: %d", len(r.Objects))
+			}
+			for _, o := range r.Objects {
+				if md.Globals[kind] != "" && (o.Catalog != "" || o.Schema != "") {
+					t.Errorf("global object in local namespace: %+v", o)
+				}
+			}
+		})
+	}
+	bad, err := s.DatabaseRun(t.Context(), session.SessionID, p.DBRequest{Action: "objects", ObjectType: "TABLE"})
+	if err == nil || bad.SQLState != "0A000" {
+		t.Errorf("relation accepted by non-relation endpoint: %v (%s)", err, bad.SQLState)
+	}
+
+	name := "bsm_" + p.ID()[:8]
+	table, view := name+"_t", name+"_v"
+	create, _ := databaseTestTable(cfg.Engine, table)
+	d.create(create, "DROP TABLE "+table)
+	d.create("CREATE VIEW "+view+" AS SELECT id FROM "+table, "DROP VIEW "+view)
+	page := p.DBRequest{Action: "tables", Catalog: catalog, Schema: schema, Search: name, Limit: 1}
+	first := d.call(session.SessionID, page)
+	page.Offset = 1
+	second := d.call(session.SessionID, page)
+	if !first.More || second.More || len(first.Objects) != 1 || len(second.Objects) != 1 || first.Objects[0].Name == second.Objects[0].Name {
+		t.Errorf("unexpected relation pages: %+v %+v", first.Objects, second.Objects)
+	}
+	find := func(action, kind, want string) p.DBObject {
+		t.Helper()
+		search := want
+		if action == "tables" {
+			search = name // both names match, so only the type filter separates them
+		}
+		r := d.call(session.SessionID, p.DBRequest{Action: action, Catalog: catalog, Schema: schema, ObjectType: kind, Search: search})
+		if len(r.Objects) != 1 || !strings.EqualFold(r.Objects[0].Name, want) {
+			t.Fatalf("%s filter expected %q, got %+v", kind, want, r.Objects)
+		}
+		return r.Objects[0]
+	}
+	base := find("tables", "TABLE", table)
+	v := find("tables", "VIEW", view)
+	info := d.call(session.SessionID, p.DBRequest{Action: "describe", Catalog: v.Catalog, Schema: v.Schema, Table: v.Name, ObjectType: v.Type})
+	if len(info.Columns) != 1 || !strings.EqualFold(info.Columns[0].Name, "id") {
+		t.Fatalf("unexpected view columns: %+v", info.Columns)
+	}
+	if cfg.Engine == "postgresql" && (len(info.Dependencies) != 1 || info.Dependencies[0].Name != base.Name || info.Dependencies[0].Schema != base.Schema) {
+		t.Errorf("view dependencies: %+v", info.Dependencies)
+	}
+	if slices.Contains(md.Kinds, "INDEX") {
+		index := name + "_ix"
+		d.exec("CREATE INDEX " + index + " ON " + table + " (label)")
+		if o := find("objects", "INDEX", index); o.OwnerTable != base.Name {
+			t.Errorf("index parent: %+v", o)
+		}
+	}
+	trigger := name + "_tr"
+	var body string
+	switch cfg.Engine {
+	case "mysql", "mariadb":
+		body = " BEFORE INSERT ON " + table + " FOR EACH ROW SET NEW.id = NEW.id"
+	case "oracle", "dm":
+		body = " BEFORE INSERT ON " + table + " BEGIN NULL; END;"
+	case "sqlserver":
+		body = " ON " + table + " AFTER INSERT AS BEGIN SET NOCOUNT ON END"
+	case "db2":
+		body = " NO CASCADE BEFORE INSERT ON " + table + " REFERENCING NEW AS n FOR EACH ROW SET n.id = n.id"
+	case "sqlite":
+		body = " BEFORE INSERT ON " + table + " BEGIN SELECT 1; END"
+	case "postgresql":
+		fn := name + "_fn"
+		d.create("CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$", "DROP FUNCTION "+fn+"()")
+		if f := find("objects", "FUNCTION", fn); f.SpecificName == "" {
+			t.Error("routine lost its specific name")
+		}
+		body = " BEFORE INSERT ON " + table + " FOR EACH ROW EXECUTE FUNCTION " + fn + "()"
+	}
+	if body != "" {
+		create := "CREATE TRIGGER " + trigger + body
+		if cfg.Engine == "postgresql" {
+			d.create(create, "DROP TRIGGER "+trigger+" ON "+table)
+		} else {
+			d.exec(create)
+		}
+		if o := find("objects", "TRIGGER", trigger); o.OwnerTable != base.Name {
+			t.Errorf("trigger parent: %+v", o)
+		}
+	}
+}

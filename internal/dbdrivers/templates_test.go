@@ -49,3 +49,36 @@ func TestGenericProfileEngine(t *testing.T) {
 		t.Fatal("nonstandard generic identifier rules")
 	}
 }
+
+func TestMetadataTemplates(t *testing.T) {
+	for _, engine := range templates.Engines {
+		model := MetadataTemplate(engine.ID)
+		for i, kind := range model.Kinds {
+			if kind == "" || slices.Contains(model.Kinds[:i], kind) {
+				t.Errorf("%s has invalid object kinds %q", engine.ID, model.Kinds)
+			}
+		}
+		for kind, category := range model.Globals {
+			if !slices.Contains(model.Kinds, kind) || (category != "server" && category != "storage") {
+				t.Errorf("%s has invalid global object %q (%s)", engine.ID, kind, category)
+			}
+		}
+		var fields []string
+		for _, level := range model.Namespaces {
+			if level.Kind == "" || level.Selectable && (slices.Contains(fields, level.Field) ||
+				level.Field != "catalog" && level.Field != "schema") {
+				t.Errorf("%s has invalid level %+v", engine.ID, level)
+			}
+			fields = append(fields, level.Field)
+		}
+	}
+	// Discovery prunes the working copy for one connection only.
+	first := MetadataTemplate("postgresql")
+	first.Namespaces[0].Kind = "changed"
+	first.Kinds[0] = "changed"
+	delete(first.Globals, "ROLE")
+	second := MetadataTemplate("postgresql")
+	if second.Namespaces[0].Kind != "DATABASE" || second.Kinds[0] != "TABLE" || second.Globals["ROLE"] != "server" {
+		t.Fatal("connection discovery mutated the shared manifest")
+	}
+}

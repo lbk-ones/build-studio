@@ -61,6 +61,7 @@ func TestPostgres(t *testing.T) {
 				fn   func(*testing.T, *Session, p.DBResponse)
 			}{
 				{"catalog-ddl", testPostgresDDL},
+				{"object-metadata", testPostgresObjectMetadata},
 				{"types", testPostgresTypes},
 				{"partitions", testPostgresPartitions},
 				{"stream", testPostgresStream},

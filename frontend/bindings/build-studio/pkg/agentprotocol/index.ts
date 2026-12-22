@@ -7,6 +7,8 @@ export type {
     DBConnectionInfo,
     DBForeignKey,
     DBIndex,
+    DBMetadata,
+    DBNamespace,
     DBObject,
     DBPoolSettings,
     DBRequest,

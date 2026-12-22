@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch, watchEffect } from 'vue'
 import { Check, CircleAlert, GitBranch, List, LoaderCircle, Search, X } from 'lucide-vue-next'
 import { connectionMatches, connectionEngineName } from './connection'
+import { scrollStrip } from './scrollStrip'
 import type { Session } from './workspace'
 
 const props = defineProps<{
@@ -54,15 +55,6 @@ watch(() => props.active, active => {
 }, { flush: 'post' })
 watch(() => props.modelValue, () => { open.value = false; reveal() }, { flush: 'post' })
 
-function wheel(event: WheelEvent) {
-  const el = strip.value
-  if (!el || !overflow.value || event.ctrlKey || event.metaKey || event.shiftKey ||
-      Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return
-  const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? el.clientWidth : 1
-  const before = el.scrollLeft
-  el.scrollLeft += event.deltaY * unit
-  if (el.scrollLeft !== before) event.preventDefault()
-}
 function dismiss() {
   open.value = false
   trigger.value?.focus({ preventScroll: true })
@@ -128,7 +120,7 @@ function tabKey(e: KeyboardEvent, index: number) {
 
 <template>
   <div ref="host" class="session-switch">
-    <div ref="strip" role="tablist" aria-label="已打开的连接" class="session-strip" @wheel="wheel">
+    <div ref="strip" role="tablist" aria-label="已打开的连接" class="session-strip" @wheel="overflow && scrollStrip(strip, $event)">
       <div ref="track" class="session-track" role="presentation">
         <div v-for="(item, index) in sessions" :key="item.profile.id" :aria-selected="item.profile.id === modelValue"
           :title="[item.profile.name, agentName(item.profile.agentId), item.profile.driverId].join(' · ')"

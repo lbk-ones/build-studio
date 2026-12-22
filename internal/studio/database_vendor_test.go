@@ -36,6 +36,15 @@ func vendorDDL(t *testing.T, d *nativeDatabase, name string, native bool) string
 		}
 		q := p.DBRequest{Action: "ddl", Catalog: obj.Catalog, Schema: obj.Schema, Table: obj.Name, ObjectType: obj.Type}
 		r := d.call(d.reader.SessionID, q)
+		if !r.NativeDDL && strings.HasPrefix(r.Message, "达梦只读会话不允许 GET_DDL") {
+			if !strings.Contains(strings.ToLower(r.DDL), name) {
+				t.Fatal("missing read-only DM definition", r.DDL)
+			}
+			t.Logf("verified DM read-only fallback for %s", obj.Type)
+			// Still require native definitions and identity details on the
+			// writable connection, even on versions with a mutating GET_DDL.
+			r = d.call(d.writable.SessionID, q)
+		}
 		if !strings.Contains(strings.ToLower(r.DDL), name) || native && !r.NativeDDL || !r.NativeDDL && r.Message == "" {
 			t.Fatalf("incomplete %s definition for %s, native=%v", obj.Type, name, r.NativeDDL)
 		}

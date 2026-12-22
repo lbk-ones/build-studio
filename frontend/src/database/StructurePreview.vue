@@ -2,16 +2,16 @@
 import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ChevronRight, KeyRound, LoaderCircle, MousePointer2, RefreshCw, Search, Table2, TableProperties, View, X } from 'lucide-vue-next'
 import { errorText } from '../studio'
-import type { DBObject, Request, Response } from './api'
+import type { DBObject, Response } from './api'
 import { objectKey, qualified, viewKind } from './dialect'
-import { objectRequest } from './workspace'
 import { previewColumns, previewTables, previewType } from './structurePreview'
 
 const props = defineProps<{
   engine: string
   tables: DBObject[]
   lookup?: (path: string[]) => Promise<DBObject[]>
-  request: (req: Request) => Promise<Response>
+  loadDescription: (table: DBObject, force?: boolean) => Promise<Response>
+  descriptionFor: (table: DBObject) => Response | undefined
   busy: boolean
   revision: number
 }>()
@@ -60,16 +60,18 @@ watch([search, selected, active, () => props.lookup, () => props.busy, () => pro
 // Wait for an idle session once. Running SQL after a preview has loaded
 // should neither clear the columns nor trigger more metadata requests.
 const ready = computed(() => active.value && !props.busy)
-watch([selected, refresh, () => props.revision], ([table], _, invalidate) => {
-  description.value = undefined
+const cached = computed(() => selected.value && props.descriptionFor(selected.value))
+watch([selected, refresh, () => props.revision, cached], ([table, serial, , info], [, previous], invalidate) => {
+  const force = serial !== previous
+  description.value = force ? undefined : info
   error.value = ''
-  loading.value = !!table
-  if (!table) return
+  loading.value = !!table && !description.value
+  if (!table || description.value) return
   let stale = false
   async function describe(item: DBObject) {
     try {
-      const info = await props.request({ action: 'describe', ...objectRequest(item) })
-      if (!stale) description.value = info
+      const response = await props.loadDescription(item, force)
+      if (!stale) description.value = response
     } catch (e) { if (!stale) error.value = errorText(e) }
     finally { if (!stale) loading.value = false }
   }

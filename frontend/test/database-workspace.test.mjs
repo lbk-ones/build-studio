@@ -235,6 +235,19 @@ test('losing a pooled worker only invalidates its own cursors and retains every 
   assert.equal(ws.transactionLost.value, false)
 })
 
+test('a catalog switch refreshes the namespace even if the database name stays the same', async t => {
+  const metadata = { kinds: ['TABLE'], namespaces: [
+    { kind: 'CATALOG', field: 'context', name: 'lake' },
+    { kind: 'DATABASE', field: 'catalog', selectable: true },
+  ] }
+  const ws = open(t, async () => response({ catalog: 'shop', metadata }))
+  ws.session.profile.engine = 'doris'
+  const revision = ws.objectsRevision.value
+  await ws.execute(ws.tab.value, splitSQL('SWITCH lake'), 'statement')
+  assert.equal(ws.session.connection.metadata.namespaces[0].name, 'lake')
+  assert.ok(ws.objectsRevision.value > revision)
+})
+
 test('sticky contexts require acknowledgement on loss and reset to the original database', async t => {
   const ws = pooled(t, async (_, req) => {
     if (req.action === 'resetLane') return response()
@@ -812,6 +825,139 @@ test('session serializes metadata and query, deduplicates completion and preserv
   assert.equal(ws.closedScripts.value[0].sql, 'SELECT 1;')
   ws.forgetScript(ws.closedScripts.value[0])
   assert.equal(ws.session.drafts, false)
+})
+
+test('tree, completion, inspection and first browse share one description and refresh only that object', async t => {
+  const sent = []
+  const ws = pooled(t, async (_, req) => {
+    sent.push(req.action)
+    return response({ columns: [{ name: 'id', comment: String(sent.length) }],
+      indexes: [{ name: 'idx', columns: ['id'] }], ddl: 'create table books (id int)' })
+  })
+  const [description, fields] = await Promise.all([
+    ws.loadDescription(table), ws.describe([table]), ws.openObject(table, 'indexes'),
+  ])
+  const structure = ws.tab.value
+  assert.deepEqual(sent, ['describe'])
+  assert.equal(structure.description, description)
+  assert.equal(fields.get(objectKey(table)), description.columns)
+  await ws.inspect(structure, 'ddl')
+  assert.ok(structure.ddl)
+  await ws.openObject(table, 'data')
+  const page = ws.page.value
+  assert.equal(ws.tab.value.description, description)
+  const other = { ...table, name: 'authors' }
+  const untouched = await ws.loadDescription(other)
+  const fresh = await ws.loadDescription(table, true)
+  assert.notEqual(fresh, description)
+  assert.equal(ws.descriptionFor(table), fresh)
+  assert.equal(ws.descriptionFor(other), untouched)
+  assert.equal(ws.tab.value.description, fresh)
+  assert.equal(structure.description, fresh)
+  assert.equal(structure.ddl, undefined)
+  assert.equal(ws.page.value, page)
+  assert.deepEqual(sent, ['describe', 'ddl', 'browse', 'describe', 'describe'])
+})
+
+test('folder invalidation matches kind and exact scope, preserving unrelated tabs and pending requests', async t => {
+  const requests = []
+  const ws = pooled(t, async (_, req) => {
+    if (req.table === 'pending') return new Promise(resolve => requests.push(resolve))
+    return response()
+  })
+  const base = { ...table, type: 'BASE TABLE', schema: 'public' }
+  const view = { ...base, type: 'VIEW' }
+  const sibling = { ...base, schema: 'private' }
+  const other = { ...base, catalog: 'elsewhere' }
+  const queued = { ...base, name: 'pending' }
+  const script = ws.tab.value
+  await ws.openObject(base, 'columns')
+  const structure = ws.tab.value
+  await ws.openObject(other, 'columns')
+  const retained = ws.tab.value
+  await ws.activateTab(script)
+  await ws.describe([sibling, view])
+  const stale = ws.loadDescription(queued)
+  const nearby = ws.loadDescription({ ...queued, schema: 'private' })
+  await ws.invalidateFolder('TABLE', base)
+  assert.equal(structure.description, undefined)
+  assert.ok(retained.description)
+  assert.equal(ws.descriptionFor(base), undefined)
+  for (const item of [view, other, sibling]) assert.ok(ws.descriptionFor(item))
+
+  const replacement = ws.loadDescription(queued)
+  requests[0](response())
+  await assert.rejects(stale, /失效/)
+  const joined = ws.loadDescription(queued)
+  assert.equal(requests.length, 3)
+  requests[1](response())
+  requests[2](response({ columns: [{ name: 'fresh' }] }))
+  await Promise.all([nearby, replacement, joined])
+  assert.equal(ws.descriptionFor(queued).columns[0].name, 'fresh')
+  await ws.invalidateFolder('FUNCTION', base)
+  assert.ok(ws.descriptionFor(queued))
+  await ws.invalidateFolder('INDEX', base)
+  assert.equal(ws.descriptionFor(queued), undefined)
+  assert.ok(ws.descriptionFor(sibling))
+  assert.ok(ws.descriptionFor(other))
+  assert.equal(ws.objectsRevision.value, 0)
+})
+
+test('failed and partial descriptions are retried and bounded entries never survive a reconnect', async t => {
+  let calls = 0
+  const ws = open(t, async id => {
+    if (++calls === 1) throw new Error('access denied')
+    return response({ sessionId: id, truncated: calls === 2 })
+  })
+  await assert.rejects(ws.loadDescription(table), /access denied/)
+  assert.equal((await ws.loadDescription(table)).truncated, true)
+  assert.equal(ws.descriptionFor(table), undefined)
+  assert.equal((await ws.loadDescription(table)).truncated, false)
+  for (let i = 0; i < 160; i++) await ws.loadDescription({ ...table, name: String(i) })
+  assert.equal(ws.descriptionFor(table), undefined)
+  const recent = { ...table, name: '159' }
+  assert.equal(ws.descriptionFor(recent).sessionId, 'a')
+  ws.session.connection = response({ sessionId: 'b' })
+  assert.equal(ws.descriptionFor(recent), undefined)
+  assert.equal((await ws.loadDescription(recent)).sessionId, 'b')
+})
+
+test('a late DDL response cannot replace the visible definition after a folder refresh', async t => {
+  let release, calls = 0
+  const ws = pooled(t, async (_, req) => {
+    assert.equal(req.action, 'ddl')
+    if (++calls === 1) {
+      await new Promise(resolve => { release = resolve })
+      return response({ ddl: 'old' })
+    }
+    return response({ ddl: 'updated' })
+  })
+  const inspection = ws.openObject(table, 'ddl')
+  await nextTick()
+  await ws.invalidateFolder('TABLE', table)
+  release()
+  await inspection
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(ws.tab.value.ddl.ddl, 'updated')
+  assert.equal(calls, 2)
+})
+
+test('ending a transaction containing DDL discards metadata read before commit or rollback', async t => {
+  let inTransaction = false
+  const ws = pooled(t, async (_, req) => {
+    if (req.action === 'begin') inTransaction = true
+    if (['commit', 'rollback'].includes(req.action)) inTransaction = false
+    return response({ inTransaction: req.lane !== 'meta' && inTransaction })
+  })
+  for (const [mode, action] of [['shared', 'rollback'], ['independent', 'commit']]) {
+    ws.changeMode(ws.tab.value, mode)
+    await ws.transaction('begin')
+    await ws.execute(ws.tab.value, splitSQL('ALTER TABLE books ADD title VARCHAR(20)'), 'statement')
+    await ws.loadDescription(table)
+    assert.ok(ws.descriptionFor(table))
+    await ws.transaction(action)
+    assert.equal(ws.descriptionFor(table), undefined)
+  }
 })
 
 test('cancel prevents subsequent statements even if the first one completes', async t => {

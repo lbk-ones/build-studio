@@ -55,6 +55,19 @@ final class Wire {
         out.write(data);
     }
 
+    private static void writeObjects(DataOutputStream out, List<DbObject> objects) throws IOException {
+        out.writeInt(objects.size());
+        for (DbObject item : objects) {
+            write(out, item.catalog());
+            write(out, item.schema());
+            write(out, item.name());
+            write(out, item.type());
+            write(out, item.comment());
+            write(out, item.ownerTable());
+            write(out, item.specificName());
+        }
+    }
+
     void send(DataOutputStream dest, Reply result) throws IOException {
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(buf);
@@ -99,14 +112,8 @@ final class Wire {
                 else write(out, value);
             }
         }
-        out.writeInt(result.objects.size());
-        for (DbObject item : result.objects) {
-            write(out, item.catalog());
-            write(out, item.schema());
-            write(out, item.name());
-            write(out, item.type());
-            write(out, item.comment());
-        }
+        writeObjects(out,result.objects);
+        writeObjects(out,result.dependencies);
         out.writeInt(result.indexes.size());
         for (DbIndex index : result.indexes) {
             write(out, index.name());
@@ -127,6 +134,13 @@ final class Wire {
                 write(out, pair.local());
                 write(out, pair.referenced());
             }
+        }
+        out.writeBoolean(id == 0 || result.currentNamespace != null);
+        if (id == 0 || result.currentNamespace != null) {
+            write(out,result.currentNamespace);
+            out.writeBoolean(result.schemaSupported);
+            out.writeInt(result.objectKinds.size());
+            for (String kind : result.objectKinds) write(out,kind);
         }
         if (buf.size() > MAX_FRAME) throw new IOException("Frame too large");
         dest.writeInt(buf.size());
@@ -191,6 +205,10 @@ final class Reply {
     final List<Column> columns = new ArrayList<>();
     final List<String[]> rows = new ArrayList<>();
     final List<DbObject> objects = new ArrayList<>();
+    final List<DbObject> dependencies = new ArrayList<>();
+    final List<String> objectKinds = new ArrayList<>();
+    boolean schemaSupported = true;
+    String currentNamespace;
     final List<DbIndex> indexes = new ArrayList<>();
     final List<DbForeignKey> foreignKeys = new ArrayList<>();
 
@@ -241,7 +259,16 @@ final class Column {
     }
 }
 
-record DbObject(String catalog, String schema, String name, String type, String comment) {}
+record DbObject(String catalog, String schema, String name, String type, String comment,
+                String ownerTable, String specificName) {
+    DbObject(String catalog, String schema, String name, String type, String comment) {
+        this(catalog,schema,name,type,comment,"","");
+    }
+    int jsonBytes() {
+        return 128 + Wire.jsonBytes(catalog) + Wire.jsonBytes(schema) + Wire.jsonBytes(name)
+            + Wire.jsonBytes(type) + Wire.jsonBytes(comment) + Wire.jsonBytes(ownerTable) + Wire.jsonBytes(specificName);
+    }
+}
 record DbIndex(String name, boolean unique, List<String> columns) {}
 record ForeignColumn(int position, String local, String referenced) {}
 record DbForeignKey(String name, String catalog, String schema, String table, String onUpdate,

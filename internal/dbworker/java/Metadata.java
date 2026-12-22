@@ -26,12 +26,13 @@ final class Metadata {
     }
 
     Reply execute() throws Exception {
-        if (db.engine.equals("postgresql")) Postgres.checkContext(this);
+        MetadataAdapter adapter = db.metadata;
+        adapter.check(this);
         switch (req.action) {
-            case "catalogs": catalogs(); break;
-            case "schemas": schemas(); break;
-            case "tables": tables(); pageComments(); break;
-            case "objects": ObjectCatalog.list(this); pageComments(); break;
+            case "catalogs": adapter.catalogs().load(this); break;
+            case "schemas": adapter.schemas().load(this); break;
+            case "tables": adapter.tables().load(this); pageComments(); break;
+            case "objects": adapter.objects().load(new ObjectCatalog(this)); pageComments(); break;
             case "describe": describe(); break;
             case "ddl": return new Definition(this).load();
             default: throw new SQLException("未知元数据操作");
@@ -71,24 +72,27 @@ final class Metadata {
     }
 
     boolean add(String cat, String owner, String name, String type, String comment) throws SQLException {
+        return add(new DbObject(cat,owner,name,type,comment));
+    }
+
+    boolean add(DbObject item) throws SQLException {
+        String name = item.name(), type = item.type();
         if (name == null || name.isEmpty()) return true;
-        if (req.action.equals("tables") && !req.table.isEmpty() && !name.equalsIgnoreCase(req.table)) return true;
-        if (req.action.equals("tables") && !req.objectType.isEmpty()) {
-            String kind = Objects.toString(type,"").toUpperCase(Locale.ROOT);
-            String folder = kind.contains("MATERIALIZED") ? "MATERIALIZED VIEW" :
-                kind.contains("VIEW") ? "VIEW" : "TABLE";
-            if (!folder.equals(req.objectType)) return true;
+        if (req.action.equals("tables")) {
+            if (!req.table.isEmpty() && !name.equalsIgnoreCase(req.table)) return true;
+            String relation = db.metadata.relationKind(type,db.objectKinds);
+            if (!db.objectKinds.contains(relation) || (!req.objectType.isEmpty() && !relation.equals(req.objectType)))
+                return true;
         }
         if (!req.search.isEmpty() && !name.toLowerCase(Locale.ROOT).contains(req.search)) return true;
         if (skipped < req.offset) { skipped++; return true; }
-        return addPageItem(cat,owner,name,type,comment);
+        return addPageItem(item);
     }
 
     // SQL adapters that already applied a search and an offset on the
     // server still have to respect the byte and item limits of the frame.
-    boolean addPageItem(String cat, String owner, String name, String type, String comment) throws SQLException {
-        int bytes = 96 + Wire.jsonBytes(cat) + Wire.jsonBytes(owner) + Wire.jsonBytes(name)
-            + Wire.jsonBytes(type) + Wire.jsonBytes(comment);
+    boolean addPageItem(DbObject item) throws SQLException {
+        int bytes = item.jsonBytes();
         if (db.engine.equals("doris") || db.engine.equals("starrocks")) bytes += 13; // May become MATERIALIZED VIEW.
         if (out.objects.size() >= req.limit || bytes > budget) {
             if (out.objects.isEmpty()) throw new SQLException("对象信息超过单页限制");
@@ -96,38 +100,35 @@ final class Metadata {
             return false;
         }
         budget -= bytes;
-        out.objects.add(new DbObject(cat,owner,name,type,comment));
+        out.objects.add(item);
         return true;
     }
 
-    private boolean addCatalog(String name) throws SQLException {
+    boolean addCatalog(String name) throws SQLException {
         return add(name,"",name,"CATALOG","");
     }
 
-    private void catalogs() throws SQLException {
-        if (db.sqlite) select("PRAGMA database_list", rs -> addCatalog(rs.getString(2)));
-        else if (db.usesCatalog()) select("SHOW DATABASES", rs -> addCatalog(rs.getString(1)));
-        else if (db.engine.equals("sqlserver")) {
-            try (ResultSet rs = db.conn.getMetaData().getCatalogs()) {
-                eachRow(rs,row -> addCatalog(row.getString(1)));
-            }
-        } else addCatalog(db.catalog);
+    void jdbcCatalogs() throws SQLException {
+        try (ResultSet rs = db.conn.getMetaData().getCatalogs()) {
+            eachRow(rs,row -> addCatalog(row.getString(1)));
+        }
     }
 
-    private void schemas() throws SQLException {
-        if (db.usesCatalog()) return;
-        if (db.engine.equals("postgresql")) {
-            Postgres.objects(this,true);
-            return;
-        }
-        if (db.engine.equals("sqlserver") && !catalog.isEmpty()) {
-            select("SELECT name FROM " + db.quote(catalog) + ".sys.schemas ORDER BY name",
-                rs -> add(catalog,rs.getString(1),rs.getString(1),"SCHEMA",""));
-            return;
-        }
+    void sqlServerSchemas() throws SQLException {
+        if (catalog.isEmpty()) jdbcSchemas();
+        else select("SELECT name FROM " + db.quote(catalog) + ".sys.schemas ORDER BY name",
+            rs -> add(catalog,rs.getString(1),rs.getString(1),"SCHEMA",""));
+    }
+
+    void jdbcSchemas() throws SQLException {
+        jdbcSchemas(false);
+    }
+
+    void jdbcSchemas(boolean includeCurrent) throws SQLException {
         boolean generic = db.engine.equals("generic");
         try (ResultSet rs = db.conn.getMetaData().getSchemas()) {
             if (rs == null) throw new SQLFeatureNotSupportedException();
+            if (includeCurrent && !schema.isEmpty() && !add(catalog,schema,schema,"SCHEMA","")) return;
             eachRow(rs, row -> {
                 // Generic connections qualify objects with schema.table in
                 // their current catalog. Do not show other catalogs' schemas.
@@ -136,6 +137,7 @@ final class Metadata {
                     if (!cat.isEmpty() && !cat.equals(catalog)) return true;
                 }
                 String name = row.getString(1);
+                if (includeCurrent && sameIdentifier(schema,name)) return true;
                 return add(catalog,name,name,"SCHEMA","");
             });
         } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError unavailable) {
@@ -161,58 +163,56 @@ final class Metadata {
         return db.engine.equals("iris") ? a.equalsIgnoreCase(b) : a.equals(b);
     }
 
-    private void tables() throws SQLException {
-        if (db.engine.equals("postgresql")) {
-            Postgres.objects(this,false);
-        } else if (db.engine.equals("hive")) {
-            Hive.tables(this);
-        } else if (db.sqlite) {
-            select("SELECT name, upper(type) FROM " + db.quote(catalog)
-                + ".sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
-                rs -> add(catalog,"",rs.getString(1),rs.getString(2),""));
-        } else if (db.mysql) {
-            String source = catalog.isEmpty() ? "" : " FROM " + db.quote(catalog);
-            boolean analytical = db.engine.equals("doris") || db.engine.equals("starrocks");
-            Set<String> materialized = analytical && !req.objectType.isEmpty() ? materializedViews("") : Set.of();
-            try {
-                select("SHOW FULL TABLES" + source, rs -> {
-                    String kind = rs.getMetaData().getColumnCount() >= 2 ? rs.getString(2) : "TABLE";
-                    if (materialized.contains(rs.getString(1))) kind = "MATERIALIZED VIEW";
-                    if ("SEQUENCE".equalsIgnoreCase(kind) && !req.objectType.isEmpty()) return true;
-                    return add(catalog,"",rs.getString(1),"BASE TABLE".equalsIgnoreCase(kind) ? "TABLE" : kind,"");
-                });
-            } catch (SQLException failed) {
-                if (db.transaction || !out.objects.isEmpty()) throw failed;
-                op.check();
-                select("SHOW TABLES" + source, rs -> add(catalog,"",rs.getString(1),"TABLE",""));
-            }
-            if (analytical && req.objectType.isEmpty()) analyticMaterializedViews();
-        } else if (db.engine.equals("clickhouse")) {
-            select("SELECT name, engine, comment FROM system.tables WHERE database = ? ORDER BY name",
-                rs -> add(catalog,"",rs.getString(1),"MaterializedView".equals(rs.getString(2)) ? "MATERIALIZED VIEW"
-                    : rs.getString(2).endsWith("View") ? "VIEW" : "TABLE",
-                    rs.getString(3)),catalog);
-        } else {
-            DatabaseMetaData md = db.conn.getMetaData();
-            // A generic driver can also list indexes, sequences and system
-            // objects here. Only offer relations that can be browsed as tables.
-            String[] types = null;
-            if (db.engine.equals("generic")) types = switch (req.objectType) {
-                case "TABLE" -> new String[]{"TABLE","BASE TABLE"};
-                case "VIEW" -> new String[]{"VIEW"};
-                default -> new String[]{"TABLE","BASE TABLE","VIEW"};
-            };
-            try (ResultSet rs = md.getTables(jdbcCatalog(),pattern(schema),"%",types)) {
-                eachRow(rs,row -> {
-                    String owner = row.getString("TABLE_SCHEM");
-                    if (!schema.isEmpty() && owner != null && !sameIdentifier(schema,owner)) return true;
-                    String type = row.getString("TABLE_TYPE");
-                    if (type == null) type = "TABLE";
-                    if (!req.objectType.isEmpty() && type.equalsIgnoreCase("SEQUENCE")) return true;
-                    if (type.equals("BASE TABLE")) type = "TABLE";
-                    return add(catalog,owner,row.getString("TABLE_NAME"),type,row.getString("REMARKS"));
-                });
-            }
+    void sqliteTables() throws SQLException {
+        select("SELECT name, upper(type) FROM " + db.quote(catalog)
+            + ".sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+            rs -> add(catalog,"",rs.getString(1),rs.getString(2),""));
+    }
+
+    void mysqlTables() throws SQLException {
+        String source = catalog.isEmpty() ? "" : " FROM " + db.quote(catalog);
+        boolean analytical = db.engine.equals("doris") || db.engine.equals("starrocks");
+        Set<String> materialized = analytical && !req.objectType.isEmpty() ? materializedViews("") : Set.of();
+        try {
+            select("SHOW FULL TABLES" + source, rs -> {
+                String kind = rs.getMetaData().getColumnCount() >= 2 ? rs.getString(2) : "TABLE";
+                if (materialized.contains(rs.getString(1))) kind = "MATERIALIZED VIEW";
+                return add(catalog,"",rs.getString(1),"BASE TABLE".equalsIgnoreCase(kind) ? "TABLE" : kind,"");
+            });
+        } catch (SQLException failed) {
+            if (db.transaction || !out.objects.isEmpty()) throw failed;
+            op.check();
+            select("SHOW TABLES" + source, rs -> add(catalog,"",rs.getString(1),"TABLE",""));
+        }
+        if (analytical && req.objectType.isEmpty()) analyticMaterializedViews();
+    }
+
+    void clickhouseTables() throws SQLException {
+        select("SELECT name, engine, comment FROM system.tables WHERE database = ? ORDER BY name",
+            rs -> add(catalog,"",rs.getString(1),"MaterializedView".equals(rs.getString(2)) ? "MATERIALIZED VIEW"
+                : rs.getString(2).endsWith("View") ? "VIEW" : "TABLE",
+                rs.getString(3)),catalog);
+    }
+
+    void jdbcTables() throws SQLException {
+        DatabaseMetaData md = db.conn.getMetaData();
+        // A generic driver can also list indexes, sequences and system
+        // objects here. Only offer relations that can be browsed as tables.
+        String[] types = null;
+        if (db.engine.equals("generic")) types = switch (req.objectType) {
+            case "TABLE" -> new String[]{"TABLE","BASE TABLE"};
+            case "VIEW" -> new String[]{"VIEW"};
+            default -> new String[]{"TABLE","BASE TABLE","VIEW"};
+        };
+        try (ResultSet rs = md.getTables(jdbcCatalog(),pattern(schema),"%",types)) {
+            eachRow(rs,row -> {
+                String owner = row.getString("TABLE_SCHEM");
+                if (!schema.isEmpty() && owner != null && !sameIdentifier(schema,owner)) return true;
+                String type = row.getString("TABLE_TYPE");
+                if (type == null) type = "TABLE";
+                if (type.equals("BASE TABLE")) type = "TABLE";
+                return add(catalog,owner,row.getString("TABLE_NAME"),type,row.getString("REMARKS"));
+            });
         }
     }
 
@@ -241,7 +241,8 @@ final class Metadata {
             if (mssql && !owner.equals(item.schema())) continue;
             String text = comments.get(item.name());
             if (fitsComment(item.comment(),text))
-                out.objects.set(i,new DbObject(item.catalog(),item.schema(),item.name(),item.type(),text));
+                out.objects.set(i,new DbObject(item.catalog(),item.schema(),item.name(),item.type(),text,
+                    item.ownerTable(),item.specificName()));
         }
     }
 
@@ -339,17 +340,32 @@ final class Metadata {
 
     void describe() throws SQLException {
         if (req.table.isEmpty()) throw new SQLException("缺少表名");
-        if (db.sqlite) sqliteColumns();
-        else if (db.engine.equals("hive")) Hive.columns(this);
-        else if (db.engine.equals("doris") || db.engine.equals("starrocks")) analyticColumns();
-        else if (db.engine.equals("clickhouse")) clickhouseColumns();
-        else jdbcColumns();
+        db.metadata.columns().load(this);
         if (out.columns.isEmpty()) throw new SQLException("未找到该对象的字段，请检查库名、模式和权限");
-        importedKeys();
+        if (req.action.equals("describe") && req.objectType.toUpperCase(Locale.ROOT).contains("VIEW")) {
+            try {
+                db.metadata.viewDependencies().load(this);
+            } catch (SQLException unavailable) {
+                op.check();
+                out.dependencies.clear();
+                out.message = "未能读取视图依赖，请核对原生 DDL";
+            }
+        } else importedKeys();
         if (commentsOmitted) {
             String note = "元数据超过传输限制，已省略全部字段注释，请查阅原生 DDL";
             out.message = out.message == null ? note : out.message + "。" + note;
         }
+    }
+
+    boolean addDependency(DbObject target) {
+        int bytes = target.jsonBytes();
+        if (out.dependencies.size() >= 2000 || bytes > budget) {
+            out.message = "视图依赖超过传输限制，仅列出部分对象";
+            return false;
+        }
+        budget -= bytes;
+        out.dependencies.add(target);
+        return true;
     }
 
     void importedKeys() throws SQLException {
@@ -367,7 +383,7 @@ final class Metadata {
         }
     }
 
-    private void jdbcColumns() throws SQLException {
+    void jdbcColumns() throws SQLException {
         DatabaseMetaData md = db.conn.getMetaData();
         String cat = jdbcCatalog();
         String owner = db.mysql || schema.isEmpty() ? null : schema;
@@ -581,7 +597,7 @@ final class Metadata {
         idx.columns().add(column);
     }
 
-    private void sqliteColumns() throws SQLException {
+    void sqliteColumns() throws SQLException {
         String prefix = "PRAGMA " + db.quote(catalog) + ".";
         String table = "(" + db.quote(req.table) + ")";
         select(prefix + "table_xinfo" + table, rs -> {
@@ -637,7 +653,7 @@ final class Metadata {
         return attributes;
     }
 
-    private void analyticColumns() throws SQLException {
+    void analyticColumns() throws SQLException {
         String table = db.qualified(req);
         // OLAP sort keys are not necessarily unique. Do not offer edits based
         // on a DUPLICATE KEY or AGGREGATE KEY as if it were a primary key.
@@ -685,7 +701,7 @@ final class Metadata {
         out.indexes.addAll(indexes.values());
     }
 
-    private void clickhouseColumns() throws SQLException {
+    void clickhouseColumns() throws SQLException {
         select("SELECT name, type, default_expression, comment, default_kind FROM system.columns "
                 + "WHERE database = ? AND table = ? ORDER BY position", rs -> {
             Column c = new Column();

@@ -139,16 +139,48 @@
       "quote": "\""
     }
   },
+  "scopes": {
+    "catalogDatabase": [
+      { "kind": "CATALOG", "field": "context" },
+      { "kind": "DATABASE", "field": "catalog", "selectable": true }
+    ],
+    "containerSchema": [
+      { "kind": "CONTAINER", "field": "context" },
+      { "kind": "SCHEMA", "field": "schema", "selectable": true }
+    ],
+    "database": [
+      { "kind": "DATABASE", "field": "catalog", "selectable": true }
+    ],
+    "schema": [
+      { "kind": "SCHEMA", "field": "schema", "selectable": true }
+    ],
+    "container": [
+      { "kind": "CONTAINER", "field": "database" },
+      { "kind": "SCHEMA", "field": "schema", "selectable": true }
+    ],
+    "catalogSchema": [
+      { "kind": "CATALOG", "field": "catalog" },
+      { "kind": "SCHEMA", "field": "schema", "selectable": true }
+    ],
+    "databaseSchema": [
+      { "kind": "DATABASE", "field": "catalog" },
+      { "kind": "SCHEMA", "field": "schema", "selectable": true }
+    ],
+    "multiple": [
+      { "kind": "DATABASE", "field": "catalog", "selectable": true },
+      { "kind": "SCHEMA", "field": "schema", "selectable": true }
+    ]
+  },
   "folders": {
     "generic": ["FUNCTION", "PROCEDURE"],
     "routines": ["FUNCTION", "PROCEDURE", "TRIGGER"],
     "pg": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
-    "postgresql": ["FOREIGN TABLE", "MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX"],
+    "postgresql": ["FOREIGN TABLE", "MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "ROLE", "TABLESPACE"],
     "mysql": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT"],
     "mariadb": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "SEQUENCE"],
     "tidb": ["SEQUENCE"],
     "sqlite": ["INDEX", "TRIGGER"],
-    "h2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX"],
+    "h2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "ROLE"],
     "oracle": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "SEQUENCE", "SYNONYM", "TYPE", "INDEX"],
     "sqlserver": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "SYNONYM"],
     "db2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
@@ -157,6 +189,7 @@
   "engines": [
     {
       "id": "generic",
+      "scope": "catalogSchema",
       "name": "标准通用 JDBC",
       "aliases": "通用数据库 standard ansi universal custom 自定义",
       "protocol": "generic",
@@ -167,6 +200,7 @@
     },
     {
       "id": "mysql",
+      "scope": "database",
       "name": "MySQL",
       "protocol": "mysql",
       "dialect": "mysql",
@@ -187,6 +221,7 @@
     },
     {
       "id": "mariadb",
+      "scope": "database",
       "name": "MariaDB",
       "protocol": "mariadb",
       "dialect": "mariadb",
@@ -207,6 +242,8 @@
     },
     {
       "id": "postgresql",
+      "scope": "databaseSchema",
+      "globals": { "ROLE": "server", "TABLESPACE": "storage" },
       "name": "PostgreSQL",
       "aliases": "pg pgsql postgres pgjdbc",
       "protocol": "postgresql",
@@ -230,6 +267,8 @@
     },
     {
       "id": "h2",
+      "scope": "catalogSchema",
+      "globals": { "ROLE": "server" },
       "name": "H2",
       "protocol": "h2",
       "dialect": "sql",
@@ -252,6 +291,7 @@
     },
     {
       "id": "sqlite",
+      "scope": "database",
       "name": "SQLite",
       "protocol": "sqlite",
       "dialect": "sqlite",
@@ -273,6 +313,7 @@
     },
     {
       "id": "oracle",
+      "scope": "containerSchema",
       "name": "Oracle",
       "protocol": "oracle",
       "dialect": "plsql",
@@ -294,6 +335,7 @@
     },
     {
       "id": "db2",
+      "scope": "databaseSchema",
       "name": "IBM Db2",
       "protocol": "db2",
       "dialect": "db2",
@@ -314,6 +356,7 @@
     },
     {
       "id": "sqlserver",
+      "scope": "multiple",
       "name": "SQL Server",
       "aliases": "sql server mssql",
       "protocol": "sqlserver",
@@ -335,6 +378,7 @@
     },
     {
       "id": "doris",
+      "scope": "catalogDatabase",
       "name": "Apache Doris",
       "protocol": "mysql",
       "dialect": "doris",
@@ -367,6 +411,7 @@
     },
     {
       "id": "starrocks",
+      "scope": "catalogDatabase",
       "name": "StarRocks",
       "protocol": "mysql",
       "dialect": "starrocks",
@@ -389,6 +434,7 @@
     },
     {
       "id": "opengauss",
+      "scope": "databaseSchema",
       "name": "openGauss",
       "aliases": "openguass",
       "protocol": "postgresql",
@@ -417,6 +463,8 @@
     },
     {
       "id": "clickhouse",
+      "scope": "database",
+      "globals": { "FUNCTION": "server" },
       "name": "ClickHouse",
       "protocol": "clickhouse",
       "dialect": "clickhouse",
@@ -439,6 +487,7 @@
     },
     {
       "id": "hive",
+      "scope": "database",
       "name": "Apache Hive",
       "aliases": "hiveserver2 hs2",
       "protocol": "hive",
@@ -467,6 +516,7 @@
     },
     {
       "id": "iris",
+      "scope": "container",
       "name": "InterSystems IRIS",
       "aliases": "intersystems irisdb",
       "protocol": "iris",
@@ -491,6 +541,7 @@
     },
     {
       "id": "dm",
+      "scope": "schema",
       "name": "达梦 DM",
       "protocol": "dm",
       "dialect": "dm",
@@ -511,6 +562,7 @@
     },
     {
       "id": "kingbase",
+      "scope": "databaseSchema",
       "name": "人大金仓",
       "aliases": "kingbasees",
       "protocol": "postgresql",
@@ -532,6 +584,7 @@
     },
     {
       "id": "gbase",
+      "scope": "databaseSchema",
       "name": "南大通用 GBase 8s",
       "protocol": "gbase",
       "dialect": "sql",
@@ -552,6 +605,7 @@
     },
     {
       "id": "shenzhou",
+      "scope": "databaseSchema",
       "name": "神舟通用 Oscar",
       "aliases": "神通 shentong",
       "protocol": "shenzhou",
@@ -573,6 +627,7 @@
     },
     {
       "id": "vastbase",
+      "scope": "databaseSchema",
       "name": "海量 Vastbase",
       "aliases": "海量数据",
       "protocol": "postgresql",
@@ -594,6 +649,7 @@
     },
     {
       "id": "oceanbase",
+      "scope": "database",
       "name": "OceanBase",
       "protocol": "oceanbase",
       "dialect": "mysql",
@@ -614,6 +670,7 @@
     },
     {
       "id": "gaussdb",
+      "scope": "databaseSchema",
       "name": "GaussDB",
       "protocol": "postgresql",
       "dialect": "opengauss",
@@ -642,6 +699,7 @@
     },
     {
       "id": "tidb",
+      "scope": "database",
       "name": "TiDB",
       "protocol": "mysql",
       "dialect": "tidb",

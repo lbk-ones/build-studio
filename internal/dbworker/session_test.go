@@ -27,23 +27,29 @@ func TestJDBC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Run("dialect-parser", func(t *testing.T) {
+	checkJava := func(t *testing.T, name string, engines ...string) {
+		t.Helper()
 		out := t.TempDir()
-		cmd := exec.CommandContext(t.Context(), "javac", "--release", "17", "-proc:none", "-cp", classes, "-d", out, filepath.Join("testdata", "SqlTextChecks.java"))
+		cmd := exec.CommandContext(t.Context(), "javac", "--release", "17", "-proc:none", "-cp", classes, "-d", out, filepath.Join("testdata", name+".java"))
 		cmd.Env = append(os.Environ(), javaEnv...)
 		if log, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("compile dialect checks: %v %s", err, log)
+			t.Fatalf("compile %s: %v %s", name, err, log)
 		}
-		args := []string{"-cp", classes + string(os.PathListSeparator) + out, "SqlTextChecks"}
-		for _, d := range dbdrivers.Builtins() {
-			args = append(args, d.Engine)
-		}
+		args := append([]string{"-cp", classes + string(os.PathListSeparator) + out, name}, engines...)
 		cmd = exec.CommandContext(t.Context(), java, args...)
 		cmd.Env = append(os.Environ(), javaEnv...)
 		if log, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("dialect checks: %v %s", err, log)
+			t.Fatalf("%s: %v %s", name, err, log)
 		}
+	}
+	t.Run("dialect-parser", func(t *testing.T) {
+		var engines []string
+		for _, d := range dbdrivers.Builtins() {
+			engines = append(engines, d.Engine)
+		}
+		checkJava(t, "SqlTextChecks", engines...)
 	})
+	t.Run("metadata-capabilities", func(t *testing.T) { checkJava(t, "MetadataChecks") })
 	home, _ := os.UserHomeDir()
 	for _, item := range []struct{ engine, driver, url, jar string }{
 		{"h2", "org.h2.Driver", "jdbc:h2:mem:test", "com/h2database/h2/2.3.232/h2-2.3.232.jar"},
@@ -70,6 +76,7 @@ func TestJDBC(t *testing.T) {
 			}
 			t.Log(info.Product, info.Version)
 			t.Run("metadata", func(t *testing.T) { testMetadata(t, s, info) })
+			t.Run("object-metadata", func(t *testing.T) { testObjectMetadata(t, s, info, item.engine) })
 			t.Run("browse", func(t *testing.T) { testBrowse(t, s, info, item.engine) })
 			t.Run("foreign-keys", func(t *testing.T) { testForeignKeys(t, s, info, item.engine) })
 			t.Run("typed-edit", func(t *testing.T) { testTypedEdit(t, s, info, item.engine, "bst_typed") })

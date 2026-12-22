@@ -26,16 +26,23 @@ final class Definition {
             CatalogDefinition.checkContext(meta);
         Reply out = new Reply();
         String sql = null;
+        boolean dmReadOnly = false;
         try {
             sql = nativeDefinition();
         } catch (SQLException e) {
             meta.op.check();
             // A failed metadata statement may abort a PostgreSQL transaction.
-            if (db.transaction || view) throw e;
+            // Some DM8 packages attempt a write inside GET_DDL (-6506).
+            // Keep the session read-only and report a reconstructed definition.
+            dmReadOnly = db.readOnly && db.engine.equals("dm") && e.getErrorCode() == -6506;
+            if (db.transaction || (view && (!dmReadOnly || !req.objectType.equalsIgnoreCase("VIEW")))) throw e;
         }
         if (sql != null && !sql.isBlank()) {
             out.nativeDDL = true;
             out.ddl = sql.strip();
+        } else if (dmReadOnly && view) {
+            out.ddl = CatalogDefinition.dmView(meta);
+            out.message = "达梦只读会话不允许 GET_DDL，已根据 ALL_VIEWS 和列清单重建视图，其他属性可能不完整。";
         } else if (!view && (db.engine.equals("sqlserver") || db.engine.equals("db2"))) {
             // The catalog queries read columns, constraints and indexes in
             // full. Only imported keys still need a JDBC metadata round trip.
@@ -49,6 +56,7 @@ final class Definition {
             meta.describe();
             out.ddl = reconstruct();
             out.message = "原生 DDL 不可用。以下为 JDBC 元数据重建，约束、分区、默认值和存储属性可能不完整。";
+            if (dmReadOnly) out.message = "达梦只读会话不允许 GET_DDL。" + out.message;
         }
         if (Wire.jsonBytes(out.ddl) > Wire.JSON_BUDGET) throw new SQLException("DDL 超出传输限制");
         return out;

@@ -1,6 +1,9 @@
 import { Events } from '@wailsio/runtime'
 import { api } from '../studio'
 import type { SQLScript } from '../../bindings/build-studio/internal/studio/models'
+import type { DBMetadata, DBNamespace, DBObject } from '../../bindings/build-studio/pkg/agentprotocol/models'
+
+export type { DBMetadata, DBNamespace, DBObject }
 
 export const localDatabaseID = 'local'
 export type Script = SQLScript & { sql: string }
@@ -35,7 +38,6 @@ export type Request = {
   cursor?: string; search?: string; params?: Cell[]; batch?: Cell[][]; paramTypes?: string[]
   limit?: number; offset?: number; timeout?: number
 }
-export type DBObject = { name: string; type: string; comment: string; schema: string; catalog: string }
 export type Column = {
   name: string; type: string; default: string; comment: string; nullable: boolean
   primaryKey: boolean; autoIncrement: boolean; generated: boolean; size: number; jdbcType: number
@@ -47,6 +49,8 @@ export type DBForeignKey = {
   columns: string[]; referencedColumns: string[]
 }
 export type Response = {
+  metadata?: DBMetadata | null
+  dependencies?: DBObject[] | null
   workerId?: string
   resetRequired?: boolean; invalidCursors?: string[] | null
   pooled?: boolean; lane?: string; lost?: boolean; transactionLost?: boolean

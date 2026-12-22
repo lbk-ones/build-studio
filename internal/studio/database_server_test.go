@@ -205,6 +205,20 @@ func connectTestDatabase(t *testing.T, s *Studio, agentID string, cfg databaseSe
 	return profile, session
 }
 
+func databaseTestTable(engine, name string) (string, bool) {
+	prefix := "CREATE TABLE " + name
+	switch engine {
+	case "starrocks", "doris":
+		return prefix + ` (id INT NOT NULL, label VARCHAR(100)) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES("replication_num"="1")`, true
+	case "clickhouse":
+		return prefix + " (id Int32, label Nullable(String)) ENGINE=MergeTree ORDER BY id", true
+	case "hive":
+		return prefix + " (id INT, label STRING) STORED AS ORC", true
+	default:
+		return prefix + " (id INTEGER NOT NULL PRIMARY KEY, label VARCHAR(100))", false
+	}
+}
+
 func testDatabaseServer(t *testing.T, s *Studio, agentID string, cfg databaseServerSpec) {
 	t.Helper()
 	_, opened := connectTestDatabase(t, s, agentID, cfg)
@@ -227,19 +241,7 @@ func testDatabaseServer(t *testing.T, s *Studio, agentID string, cfg databaseSer
 		return
 	}
 	name := "bs_" + p.ID()[:8]
-	create := "CREATE TABLE " + name + " (id INTEGER NOT NULL PRIMARY KEY, label VARCHAR(100))"
-	analytical := false
-	switch cfg.Engine {
-	case "starrocks", "doris":
-		analytical = true
-		create = "CREATE TABLE " + name + ` (id INT NOT NULL, label VARCHAR(100)) DUPLICATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 1 PROPERTIES("replication_num"="1")`
-	case "clickhouse":
-		analytical = true
-		create = "CREATE TABLE " + name + " (id Int32, label Nullable(String)) ENGINE=MergeTree ORDER BY id"
-	case "hive":
-		analytical = true
-		create = "CREATE TABLE " + name + " (id INT, label STRING) STORED AS ORC"
-	}
+	create, analytical := databaseTestTable(cfg.Engine, name)
 	query(create)
 	defer func() {
 		if _, err := s.DatabaseRun(t.Context(), sid, p.DBRequest{Action: "query", SQL: "DROP TABLE " + name}); err != nil {

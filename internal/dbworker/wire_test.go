@@ -26,7 +26,7 @@ func TestRejectInvalidFrames(t *testing.T) {
 	for _, size := range []uint32{0, 1, 4, maxFrame + 1, ^uint32(0)} {
 		data := binary.BigEndian.AppendUint32(nil, size)
 		data = binary.BigEndian.AppendUint32(data, 1)
-		if err := readReply(bytes.NewReader(data), 1, &p.DBResponse{}); err == nil {
+		if err := readReply(bytes.NewReader(data), 1, "h2", &p.DBResponse{}); err == nil {
 			t.Errorf("accepted malformed reply of %d bytes", size)
 		}
 	}
@@ -59,6 +59,6 @@ func FuzzReply(f *testing.F) {
 		data := binary.BigEndian.AppendUint32(nil, uint32(4+len(frame)))
 		data = binary.BigEndian.AppendUint32(data, 1)
 		data = append(data, frame...)
-		_ = readReply(bytes.NewReader(data), 1, &p.DBResponse{})
+		_ = readReply(bytes.NewReader(data), 1, "h2", &p.DBResponse{})
 	})
 }

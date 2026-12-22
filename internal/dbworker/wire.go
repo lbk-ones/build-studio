@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"unicode/utf8"
 
+	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -83,6 +85,14 @@ func encodeOpen(c Config) ([]byte, error) {
 		w.str(k)
 		w.str(v)
 	}
+	metadata := dbdrivers.MetadataTemplate(c.Engine)
+	w.number(len(metadata.Kinds))
+	for _, kind := range metadata.Kinds {
+		w.str(kind)
+	}
+	namespace, quote := dbdrivers.Identifiers(c.Engine, "")
+	w.str(namespace)
+	w.str(quote)
 	return w.finish()
 }
 func encodeCall(id uint32, r p.DBRequest) ([]byte, error) {
@@ -156,7 +166,17 @@ func (r *decoder) flag() bool {
 }
 func (r *decoder) text() string { return string(r.take(r.number())) }
 
-func readReply(src io.Reader, id uint32, out *p.DBResponse) error {
+func (r *decoder) objects() []p.DBObject {
+	objects := make([]p.DBObject, r.count(2000))
+	for i := range objects {
+		o := &objects[i]
+		o.Catalog, o.Schema, o.Name, o.Type, o.Comment = r.text(), r.text(), r.text(), r.text(), r.text()
+		o.OwnerTable, o.SpecificName = r.text(), r.text()
+	}
+	return objects
+}
+
+func readReply(src io.Reader, id uint32, engine string, out *p.DBResponse) error {
 	var size [4]byte
 	if _, err := io.ReadFull(src, size[:]); err != nil {
 		return err
@@ -220,11 +240,8 @@ func readReply(src io.Reader, id uint32, out *p.DBResponse) error {
 		}
 		out.Rows[i] = row
 	}
-	out.Objects = make([]p.DBObject, r.count(2000))
-	for i := range out.Objects {
-		o := &out.Objects[i]
-		o.Catalog, o.Schema, o.Name, o.Type, o.Comment = r.text(), r.text(), r.text(), r.text(), r.text()
-	}
+	out.Objects = r.objects()
+	out.Dependencies = r.objects()
 	out.Indexes = make([]p.DBIndex, r.count(maxColumns))
 	left := maxCells
 	for i := range out.Indexes {
@@ -252,6 +269,35 @@ func readReply(src io.Reader, id uint32, out *p.DBResponse) error {
 		for j := range key.Columns {
 			key.Columns[j], key.ReferencedColumns[j] = r.text(), r.text()
 		}
+	}
+	if r.flag() {
+		current, schemas := r.text(), r.flag()
+		template := dbdrivers.MetadataTemplate(engine)
+		out.Metadata = &template
+		for i, level := range template.Namespaces {
+			if level.Field == "context" {
+				template.Namespaces[i].Name = current
+			}
+		}
+		template.Namespaces = slices.DeleteFunc(template.Namespaces, func(level p.DBNamespace) bool {
+			return level.Field == "schema" && !schemas || level.Field == "context" && current == ""
+		})
+		candidates := out.Metadata.Kinds
+		out.Metadata.Kinds = make([]string, r.count(len(candidates)))
+		for i := range out.Metadata.Kinds {
+			kind := r.text()
+			if !slices.Contains(candidates, kind) || slices.Contains(out.Metadata.Kinds[:i], kind) {
+				return errFrame
+			}
+			out.Metadata.Kinds[i] = kind
+		}
+		for kind := range out.Metadata.Globals {
+			if !slices.Contains(out.Metadata.Kinds, kind) {
+				delete(out.Metadata.Globals, kind)
+			}
+		}
+	} else if id == 0 {
+		return errFrame
 	}
 	if r.err != nil || len(r.data) != 0 {
 		return errFrame

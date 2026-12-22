@@ -26,7 +26,7 @@ export function tableSQL(engine: string, table: DBObject, columns: string[] = []
 }
 
 export function objectKey(table: DBObject) {
-  return JSON.stringify([table.catalog, table.schema, table.name, table.type])
+  return JSON.stringify([table.catalog, table.schema, table.name, table.type, table.ownerTable || '', table.specificName || ''])
 }
 
 export function baseTable(table?: DBObject) {

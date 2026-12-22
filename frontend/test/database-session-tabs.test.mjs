@@ -1,32 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
-import { createServer } from 'vite'
-import { createRenderer, h, markRaw, nextTick, ref } from 'vue'
-import { compileScript, parse } from 'vue/compiler-sfc'
-
-// Compile the client template, including Vue's keyboard modifiers, without a
-// browser. The renderer supplies only layout, focus and scroll measurements.
-async function component(t) {
-  const path = fileURLToPath(new URL('../src/database/SessionTabs.vue', import.meta.url))
-  const { descriptor } = parse(await readFile(path, 'utf8'), { filename: path })
-  const server = await createServer({
-    root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'silent',
-    server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
-    plugins: [{
-      name: 'session-tab-client',
-      resolveId(id) {
-        if (id.endsWith('/SessionTabs.test.ts')) return path.replaceAll('\\', '/').replace('.vue', '.test.ts')
-      },
-      load(id) {
-        if (id.endsWith('/SessionTabs.test.ts')) return compileScript(descriptor, { id: 'tabs', inlineTemplate: true }).content
-      },
-    }],
-  })
-  t.after(() => server.close())
-  return (await server.ssrLoadModule('/src/database/SessionTabs.test.ts')).default
-}
+import { h, nextTick, ref } from 'vue'
+import { databaseComponent, mountClient } from '../test-support/database-client.mjs'
 
 function mount(t, Tabs) {
   const current = ref('8'), active = ref(true), disconnected = []
@@ -34,56 +9,28 @@ function mount(t, Tabs) {
     profile: { id: String(i + 1), name: '连接 ' + (i + 1), engine: i ? 'hive' : 'postgresql', agentId: String(i + 1) },
     busy: '', transaction: i === 1, expired: i === 2,
   }))
-  let resize, focus, observed = new Set()
+  let resize, observed = new Set()
   globalThis.ResizeObserver = class {
     constructor(fn) { resize = fn }
     observe(el) { observed.add(el) }
     disconnect() { observed.clear() }
   }
   globalThis.document = new EventTarget()
-  const node = type => markRaw({
-    type, props: {}, childNodes: [], clientWidth: 800, scrollWidth: 800, scrollLeft: 0, scrolled: false,
-    get children() { return this.childNodes.filter(el => !el.type.startsWith('#')) },
-    focus() { focus = this }, scrollIntoView() { this.scrolled = true },
-    addEventListener() {}, contains(el) { return el === this || this.children.some(child => child.contains(el)) },
-    querySelector(selector) {
-      const name = selector === '[aria-selected=true]' ? 'aria-selected' : 'data-current'
-      return all(this).find(el => el.props[name] === true)
-    },
-  })
-  function all(el) { return [el, ...el.childNodes.flatMap(all)] }
-  const root = node('root')
-  const renderer = createRenderer({
-    createElement: node, createText: text => Object.assign(node('#text'), { text }), createComment: () => node('#comment'),
-    setText(el, text) { el.text = text }, setElementText(el, text) { el.text = text },
-    patchProp(el, key, _, value) { el.props[key] = value },
-    parentNode: el => el.parent, nextSibling: el => el.parent?.childNodes[el.parent.childNodes.indexOf(el) + 1],
-    insert(el, parent, before) {
-      const index = before ? parent.childNodes.indexOf(before) : parent.childNodes.length
-      parent.childNodes.splice(index, 0, el)
-      el.parent = parent
-    },
-    remove(el) { el.parent.childNodes.splice(el.parent.childNodes.indexOf(el), 1) },
-  })
-  const app = renderer.createApp(() => h(Tabs, {
+  const client = mountClient(t, () => h(Tabs, {
     modelValue: current.value, active: active.value, sessions, agentName: id => 'Agent-' + id,
     'onUpdate:modelValue': id => { current.value = id }, onDisconnect: session => disconnected.push(session.profile.id),
   }))
   t.after(() => {
-    app.unmount()
     delete globalThis.ResizeObserver
     delete globalThis.document
     assert.equal(observed.size, 0)
   })
-  app.mount(root)
-  const find = cls => all(root).find(el => el.props.class?.split(' ').includes(cls))
-  const role = role => all(root).filter(el => el.props.role === role)
-  const width = async px => { find('session-switch').clientWidth = px; resize(); await nextTick() }
-  return { current, active, disconnected, width, find, role, focused: () => focus, all }
+  const width = async px => { client.find('session-switch').clientWidth = px; resize(); await nextTick() }
+  return { current, active, disconnected, width, ...client }
 }
 
 test('overflow switcher reveals hidden connections, handles IME and keyboard navigation and closes on page changes', async t => {
-  const { current, active, disconnected, width, find, role, focused, all } = mount(t, await component(t))
+  const { current, active, disconnected, width, find, role, focused, all } = mount(t, await databaseComponent(t, 'SessionTabs'))
   const toggle = () => find('session-toggle')
   const input = () => role('combobox')[0]
   const key = async (el, key, extra = {}) => {

@@ -71,12 +71,38 @@ export interface DBIndex {
     "columns": string[] | null;
 }
 
+/**
+ * DBMetadata is negotiated on open and updated when a fixed ancestor changes.
+ * Kinds are supported object types, independent of UI groups. Globals
+ * identifies server and storage kinds outside the selected namespace.
+ */
+export interface DBMetadata {
+    "namespaces": DBNamespace[] | null;
+    "kinds": string[] | null;
+    "globals"?: { [_ in string]?: string } | null;
+}
+
+/**
+ * DBNamespace describes one step from the connection to an object. Field
+ * binds a logical level to a JDBC context value, the connection database
+ * or an adapter-discovered ancestor (context).
+ * A fixed level contributes to identity but cannot be switched by browsing.
+ */
+export interface DBNamespace {
+    "kind": string;
+    "field": string;
+    "name"?: string;
+    "selectable"?: boolean;
+}
+
 export interface DBObject {
     "catalog": string;
     "schema": string;
     "name": string;
     "type": string;
     "comment": string;
+    "ownerTable"?: string;
+    "specificName"?: string;
 }
 
 /**
@@ -119,6 +145,7 @@ export interface DBRequest {
 }
 
 export interface DBResponse {
+    "metadata"?: DBMetadata | null;
     "workerId"?: string;
     "resetRequired"?: boolean;
     "invalidCursors"?: string[] | null;
@@ -151,6 +178,7 @@ export interface DBResponse {
     "columns": DBColumn[] | null;
     "rows": ((string | null)[] | null)[] | null;
     "objects": DBObject[] | null;
+    "dependencies"?: DBObject[] | null;
     "indexes": DBIndex[] | null;
     "foreignKeys": DBForeignKey[] | null;
 }

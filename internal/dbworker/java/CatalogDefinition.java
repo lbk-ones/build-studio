@@ -11,6 +11,19 @@ final class CatalogDefinition {
         if (m.schema.isEmpty()) throw new SQLException("请先指定对象所属的模式或所有者");
     }
 
+    // On DM8 builds that reject GET_DDL in read-only sessions, ALL_VIEWS
+    // contains just the SELECT. Keep the view's explicit output aliases.
+    static String dmView(Metadata m) throws SQLException {
+        checkContext(m);
+        String body = m.scalar("SELECT text FROM all_views WHERE owner=? AND view_name=?",1,m.schema,m.req.table);
+        if (body == null || body.isBlank()) throw new SQLException("未找到达梦视图定义，请检查模式和权限");
+        StringJoiner columns = new StringJoiner(", ");
+        m.select("SELECT column_name FROM all_tab_columns WHERE owner=? AND table_name=? ORDER BY column_id",
+            row -> { columns.add(m.db.quote(row.getString(1))); return true; },m.schema,m.req.table);
+        if (columns.length() == 0) throw new SQLException("未能读取达梦视图的列清单");
+        return "CREATE VIEW " + m.db.qualified("",m.schema,m.req.table) + " (" + columns + ") AS\n" + body.strip();
+    }
+
     static String kingbaseView(Metadata m) throws SQLException {
         boolean materialized = m.req.objectType.equalsIgnoreCase("MATERIALIZED VIEW");
         // A missing server function must not leave a user transaction in

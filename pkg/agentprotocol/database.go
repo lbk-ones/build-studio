@@ -38,6 +38,7 @@ type DBRequest struct {
 }
 
 type DBResponse struct {
+	Metadata        *DBMetadata        `json:"metadata,omitempty"`
 	WorkerID        string             `json:"workerId,omitempty"`
 	ResetRequired   bool               `json:"resetRequired,omitempty"`
 	InvalidCursors  []string           `json:"invalidCursors,omitempty"`
@@ -71,16 +72,39 @@ type DBResponse struct {
 	Columns         []DBColumn         `json:"columns"`
 	Rows            [][]*string        `json:"rows"`
 	Objects         []DBObject         `json:"objects"`
+	Dependencies    []DBObject         `json:"dependencies,omitempty"`
 	Indexes         []DBIndex          `json:"indexes"`
 	ForeignKeys     []DBForeignKey     `json:"foreignKeys"`
 }
 
+// DBMetadata is negotiated on open and updated when a fixed ancestor changes.
+// Kinds are supported object types, independent of UI groups. Globals
+// identifies server and storage kinds outside the selected namespace.
+type DBMetadata struct {
+	Namespaces []DBNamespace     `json:"namespaces"`
+	Kinds      []string          `json:"kinds"`
+	Globals    map[string]string `json:"globals,omitempty"`
+}
+
+// DBNamespace describes one step from the connection to an object. Field
+// binds a logical level to a JDBC context value, the connection database
+// or an adapter-discovered ancestor (context).
+// A fixed level contributes to identity but cannot be switched by browsing.
+type DBNamespace struct {
+	Kind       string `json:"kind"`
+	Field      string `json:"field"`
+	Name       string `json:"name,omitempty"`
+	Selectable bool   `json:"selectable,omitempty"`
+}
+
 type DBObject struct {
-	Catalog string `json:"catalog"`
-	Schema  string `json:"schema"`
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	Comment string `json:"comment"`
+	Catalog      string `json:"catalog"`
+	Schema       string `json:"schema"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Comment      string `json:"comment"`
+	OwnerTable   string `json:"ownerTable,omitempty"`
+	SpecificName string `json:"specificName,omitempty"`
 }
 
 type DBColumn struct {

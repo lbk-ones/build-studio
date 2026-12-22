@@ -26,6 +26,7 @@ import { resolveTable } from './sqlCompletion'
 import { templatesFor, type SQLTemplate } from './sqlTemplates'
 import { alt, shortcutTitle } from './sqlShortcuts'
 import ObjectBrowser from './ObjectBrowser.vue'
+import { scrollStrip } from './scrollStrip'
 import ObjectDetails from './ObjectDetails.vue'
 import SqlEditor from './SqlEditor.vue'
 import SqlCleanupButtons from './SqlCleanupButtons.vue'
@@ -47,7 +48,8 @@ const {
   inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
   scripts, closedScripts, sessionScripts, forgetScript, backTarget, goBack,
   issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns, runTableOperation,
-  metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshing, refreshResult, resizeResult, invalidateFolder,
+  metadata, describe, loadDescription, descriptionFor, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata,
+  refreshing, refreshResult, resizeResult, invalidateFolder,
 } = useWorkspace(props.session)
 const profile = computed(() => props.session.profile)
 const templates = computed(() => templatesFor(engine.value))
@@ -577,13 +579,6 @@ function select(item: Tab) {
   void activateTab(item)
   if (item.kind === 'query') focus()
 }
-function scrollTabs(event: WheelEvent) {
-  if (!strip.value || event.ctrlKey || event.metaKey || event.shiftKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return
-  const previous = strip.value.scrollLeft
-  const unit = event.deltaMode === 1 ? 32 : event.deltaMode === 2 ? strip.value.clientWidth : 1
-  strip.value.scrollLeft += event.deltaY * unit
-  if (strip.value.scrollLeft !== previous) event.preventDefault()
-}
 watch(current, () => { fullscreen.value = false }, { flush: 'sync' })
 watch(() => result.value?.id, () => { locating.value = undefined })
 watch(current, () => {
@@ -619,6 +614,7 @@ watch(databaseActive, active => {
     </div>
     <div class="session-body" :style="{ gridTemplateColumns: searchSide ? 'min(' + sidebar + 'px, 38%) 4px minmax(0, 1fr)' : 'minmax(0, 1fr)' }">
       <ObjectBrowser ref="browser" :key="engine" v-show="searchSide" :session="session" :revision="objectsRevision" :request="metadata" :disabled="navigationBlocked" :busy="metadataBlocked"
+        :load-description="loadDescription" :description-for="descriptionFor"
         :can-locate="!!tab?.table || !!result?.references?.length" @locate="locateResult()" @preview="openPreview"
         @refresh="resetMetadata" @update="items => objects = items" @open="openObject" @query="createQuery" @insert="insert" @error="issue = $event"
         @table-menu="showMenu" @mock="startMock" @refresh-folder="invalidateFolder" />
@@ -628,7 +624,7 @@ watch(databaseActive, active => {
           <button class="db-btn" :title="searchSide ? '收起对象浏览器' : '展开对象浏览器'" aria-label="切换对象浏览器" @click="searchSide = !searchSide">
             <PanelLeftClose v-if="searchSide" :size="15" /><PanelLeftOpen v-else :size="15" />
           </button>
-          <div ref="strip" class="tab-strip" role="tablist" aria-label="工作区标签" @wheel="scrollTabs">
+          <div ref="strip" class="tab-strip" role="tablist" aria-label="工作区标签" @wheel="scrollStrip(strip, $event)">
             <div v-for="item in tabs" :key="item.id" role="tab" class="work-tab" :tabindex="item === tab ? 0 : -1"
               :title="item.table ? qualified(engine, item.table) : item.title" :aria-selected="item === tab"
               @contextmenu.prevent="showMenu($event, item)" @keydown.shift.f10.prevent="showMenu($event, item)" @dblclick.self="rename(item)"
@@ -759,7 +755,8 @@ watch(databaseActive, active => {
             @position="(line,column,selection) => position = { line, column, selection }" />
           <ResizeHandle v-if="showPreview" class="scripts-handle" reverse v-model="previewWidth" :min="210" :max="570" :reset="320" aria-label="调整结构预览宽度" />
           <StructurePreview v-if="showPreview" ref="preview" :engine="engine" :tables="objects" :lookup="browser?.lookup"
-            :request="metadata" :busy="metadataBlocked" :revision="objectsRevision" @insert="insert" @close="closePreview" />
+            :load-description="loadDescription" :description-for="descriptionFor" :busy="metadataBlocked"
+            :revision="objectsRevision" @insert="insert" @close="closePreview" />
           <ResizeHandle v-if="showList" class="scripts-handle" reverse v-model="scriptsWidth" :min="100" :max="340" :reset="144" aria-label="调整脚本列表宽度" />
           <ScriptSidebar v-show="showList" :opened="scripts" :closed="closedScripts" :saved="availableScripts" :current="current"
             :disabled="gridBusy" :loading="saving || choosingScript" :close-disabled="closeBlocked"

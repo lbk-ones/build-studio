@@ -29,6 +29,7 @@ type Config struct {
 }
 
 type Session struct {
+	engine      string
 	cancelGrace time.Duration
 	in, out     *os.File
 	stop        context.CancelFunc
@@ -109,7 +110,7 @@ func Open(ctx context.Context, cfg Config) (*Session, p.DBResponse, error) {
 	if cfg.CancelGrace <= 0 {
 		cfg.CancelGrace = 10 * time.Second
 	}
-	s := &Session{in: in, out: out, stop: stop, done: make(chan struct{}), gate: make(chan struct{}, 1), cancelGrace: cfg.CancelGrace}
+	s := &Session{engine: cfg.Engine, in: in, out: out, stop: stop, done: make(chan struct{}), gate: make(chan struct{}, 1), cancelGrace: cfg.CancelGrace}
 	go func() {
 		_ = process.RunWithInput(life, java, dir, args, javaEnv, stdin, stdout, io.Discard)
 		stop()
@@ -126,6 +127,11 @@ func Open(ctx context.Context, cfg Config) (*Session, p.DBResponse, error) {
 	if err != nil {
 		s.Close()
 		return nil, res, err
+	}
+	for i, level := range res.Metadata.Namespaces {
+		if level.Field == "database" || (level.Kind == "DATABASE" && !level.Selectable && res.Catalog == "") {
+			res.Metadata.Namespaces[i].Name = cfg.Database
+		}
 	}
 	return s, res, nil
 }
@@ -215,7 +221,7 @@ func (s *Session) exchange(ctx context.Context, id uint32, payload []byte, grace
 		_, err := s.in.Write(payload)
 		close(sent)
 		if err == nil {
-			err = readReply(s.out, id, &res)
+			err = readReply(s.out, id, s.engine, &res)
 		}
 		result <- err
 	}()

@@ -20,6 +20,11 @@ test('every shared template has valid editor, driver, snippet and folder referen
       const preset = engineTemplate(key)
       assert.ok(Object.hasOwn(manifest.dialects, preset.dialect), key)
       assert.ok(Object.hasOwn(manifest.folders, preset.folders), key)
+      assert.ok(Object.hasOwn(manifest.scopes, preset.scope), key)
+      const kinds = ['TABLE', 'VIEW', ...manifest.folders[preset.folders]]
+      const groups = objectFolders(key, { kinds, namespaces: manifest.scopes[preset.scope], globals: preset.globals })
+      assert.deepEqual(groups.map(g => g.kind), kinds, key)
+      assert.ok(groups.every(g => g.label && !(g.global && g.relation)), key)
       assert.ok(objectFolders(key).every(f => f.label), key)
       assert.ok(templatesFor(key).length > 5, key)
     }

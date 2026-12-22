@@ -51,8 +51,52 @@ final class Postgres {
 
     static void checkContext(Metadata m) throws SQLException {
         checkCatalog(m.db,m.catalog);
+        if (m.req.action.equals("objects") && Set.of("ROLE","TABLESPACE").contains(m.req.objectType)) return;
         if (m.schema.isEmpty() && !m.req.action.equals("catalogs") && !m.req.action.equals("schemas"))
             throw new SQLException("当前 search_path 没有可用模式，请选择目标模式","3F000");
+    }
+
+    // Check privileges without reading any server objects or sensitive role
+    // attributes. A denied optional probe must not break a normal connection.
+    static void filterCatalogs(DbSession db, Set<String> kinds) {
+        try (Statement stmt = db.conn.createStatement();
+             ResultSet rs = stmt.executeQuery("""
+                 SELECT pg_catalog.has_table_privilege('pg_catalog.pg_roles','SELECT'),
+                        pg_catalog.has_table_privilege('pg_catalog.pg_tablespace','SELECT'),
+                        pg_catalog.has_table_privilege('pg_catalog.pg_rewrite','SELECT') AND
+                        pg_catalog.has_table_privilege('pg_catalog.pg_depend','SELECT')
+                 """)) {
+            if (rs.next()) {
+                if (!rs.getBoolean(1)) kinds.remove("ROLE");
+                if (!rs.getBoolean(2)) kinds.remove("TABLESPACE");
+                db.canReadViewDependencies = rs.getBoolean(3);
+            }
+        } catch (SQLException | UnsupportedOperationException unavailable) {
+            kinds.remove("ROLE");
+            kinds.remove("TABLESPACE");
+        }
+    }
+
+    // pg_depend records individual column uses. A view points to each
+    // relation once, irrespective of how many columns it reads.
+    static void viewDependencies(Metadata m) throws SQLException {
+        if (!m.db.canReadViewDependencies) return;
+        m.select("""
+            SELECT DISTINCT n.nspname, t.relname,
+                   CASE t.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
+                        WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END
+              FROM pg_catalog.pg_class v
+              JOIN pg_catalog.pg_namespace s ON s.oid=v.relnamespace
+              JOIN pg_catalog.pg_rewrite r ON r.ev_class=v.oid AND r.rulename='_RETURN'
+              JOIN pg_catalog.pg_depend d ON d.objid=r.oid AND d.classid='pg_catalog.pg_rewrite'::pg_catalog.regclass
+                   AND d.refclassid='pg_catalog.pg_class'::pg_catalog.regclass
+              JOIN pg_catalog.pg_class t ON t.oid=d.refobjid AND t.oid<>v.oid
+              JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace
+             WHERE s.nspname=? AND v.relname=? AND v.relkind IN ('v','m')
+               AND t.relkind IN ('r','p','v','m','f') AND pg_catalog.has_schema_privilege(n.oid,'USAGE')
+             ORDER BY 1,2 LIMIT 2001
+            """, row -> m.addDependency(new DbObject(m.catalog,row.getString(1),row.getString(2),row.getString(3),"")),
+            m.schema,m.req.table);
     }
 
     static void checkCatalog(DbSession db, String catalog) throws SQLException {
@@ -85,8 +129,8 @@ final class Postgres {
 
     static void objects(Metadata m, boolean schemas) throws SQLException {
         String limit = Integer.toString(m.req.limit+1), offset = Integer.toString(m.req.offset);
-        Metadata.Each each = rs -> m.addPageItem(m.catalog,rs.getString(1),rs.getString(2),
-            rs.getString(3),rs.getString(4));
+        Metadata.Each each = rs -> m.addPageItem(new DbObject(m.catalog,rs.getString(1),rs.getString(2),
+            rs.getString(3),rs.getString(4)));
         if (schemas) m.select(SCHEMAS,each,m.req.search,limit,offset);
         else m.select(TABLES,each,m.schema,m.req.objectType,m.req.objectType,m.req.search,m.req.table,m.req.table,limit,offset);
     }

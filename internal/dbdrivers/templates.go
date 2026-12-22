@@ -4,8 +4,11 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+
+	p "build-studio/pkg/agentprotocol"
 )
 
 // This build-time manifest is imported by the SQL editor as well. Do not use
@@ -22,6 +25,8 @@ type protocol struct {
 
 type engineTemplate struct {
 	ID, Protocol, Dialect, Worker string
+	Scope, Folders                string
+	Globals                       map[string]string
 	Analytical                    bool
 	Drivers                       []family
 	Compatibility                 map[string]struct{ Dialect string }
@@ -34,6 +39,8 @@ type sqlSyntax struct {
 type registry struct {
 	Protocols map[string]protocol
 	Dialects  map[string]sqlSyntax
+	Scopes    map[string][]p.DBNamespace
+	Folders   map[string][]string
 	Engines   []engineTemplate
 	byID      map[string]engineTemplate
 }
@@ -49,7 +56,9 @@ func readTemplates() (registry, []family) {
 	var list []family
 	for _, e := range r.Engines {
 		_, supported := r.Protocols[e.Protocol]
-		if e.ID == "" || r.byID[e.ID].ID != "" || !supported || r.Dialects[e.Dialect].Namespace == "" || (len(e.Drivers) == 0) != (e.ID == "generic") {
+		_, scope := r.Scopes[e.Scope]
+		_, folders := r.Folders[e.Folders]
+		if e.ID == "" || r.byID[e.ID].ID != "" || !supported || !scope || !folders || r.Dialects[e.Dialect].Namespace == "" || (len(e.Drivers) == 0) != (e.ID == "generic") {
 			panic(fmt.Sprintf("invalid JDBC template %q", e.ID))
 		}
 		r.byID[e.ID] = e
@@ -100,6 +109,20 @@ func WorkerEngine(engine string) string {
 }
 
 func Analytical(engine string) bool { return templates.byID[engine].Analytical }
+
+// MetadataTemplate is an upper bound. Only the local JDBC worker knows the
+// actual driver and server version and may narrow the list when opening.
+func MetadataTemplate(engine string) p.DBMetadata {
+	e, ok := templates.byID[engine]
+	if !ok {
+		e = templates.byID["generic"]
+	}
+	return p.DBMetadata{
+		Namespaces: slices.Clone(templates.Scopes[e.Scope]),
+		Kinds:      append([]string{"TABLE", "VIEW"}, templates.Folders[e.Folders]...),
+		Globals:    maps.Clone(e.Globals),
+	}
+}
 
 func Identifiers(engine, compatibility string) (namespace, quote string) {
 	e := templates.byID[engine]

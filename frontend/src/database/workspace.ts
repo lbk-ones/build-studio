@@ -1,12 +1,16 @@
 import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { errorText } from '../studio'
-import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response, type Script } from './api'
+import { db, DatabaseError, type DBObject, type Profile, type Request, type Response, type Script } from './api'
 import { operationID, useDatabaseJobs, type Job } from './databaseJobs'
+import { completeColumns, createDescriptionCache } from './descriptionCache'
 import { dialect, objectKey, quote, sqlEngine, tableSQL } from './dialect'
+import { capabilities, relationKind, type Scope } from './metadata'
 import { appendPage, defaultPageSize, dropCursor, makeResult, resizeCachedPages, touch, trimResults, type Result } from './paging'
 import { parseOrder } from './gridSql'
 import { splitSQL, type RunMode, type Statement } from './sqlScript'
 import { confirmationText, tableCommand, type TableOperation } from './tableActions'
+
+export { completeColumns }
 
 export interface Session {
   profile: Profile
@@ -55,6 +59,7 @@ export type Tab = {
   table?: DBObject
   tableSessionId?: string
   detail: Detail
+  metadataRevision?: number
   description?: Response
   columnsError?: string
   loadingColumns?: boolean
@@ -88,22 +93,6 @@ export function objectRequest(table: DBObject) {
   return { table: table.name, catalog: table.catalog, schema: table.schema, objectType: table.type }
 }
 
-// A result's labels alone have no primary-key, default or generated-column
-// guarantees. Allow JDBC case folding only when it is unambiguous.
-export function completeColumns(description?: Response, data?: Response) {
-  if (!description?.columns?.length || description.error || description.truncated || description.more) return false
-  const names = description.columns.map(c => c.name)
-  const exact = new Set(names)
-  if (exact.size !== names.length || names.some(name => !name)) return false
-  if (!data) return true
-  const fields = data.columns.map(c => c.name)
-  if (fields.length !== names.length || fields.some(name => !name) || new Set(fields).size !== fields.length) return false
-  if (fields.every(name => exact.has(name))) return true
-  const folded = new Set(names.map(name => name.toLowerCase()))
-  const labels = new Set(fields.map(name => name.toLowerCase()))
-  return folded.size === names.length && labels.size === fields.length && [...labels].every(name => folded.has(name))
-}
-
 export function sessionScope(session: Session) {
   const { catalog, schema } = session.connection
   return [catalog, schema].filter(Boolean).join(' / ') || session.profile.database || ''
@@ -130,16 +119,18 @@ export function useWorkspace(session: Session) {
   const metadataBusy = ref(0)
   const metadataLocked = computed(() => !parallel.value && !!metadataBusy.value)
   const objectsRevision = ref(0)
-  const columns = shallowRef(new Map<string, Column[]>())
+  const descriptions = createDescriptionCache()
+  const descriptionFor = descriptions.get
   const waiting = shallowRef<Tab>()
   const readOnly = computed(() => session.profile.readOnly || session.connection.readOnly)
   const allResults = () => [...tabs.value, ...closedScripts.value].flatMap(item => item.results)
   const metaLane = computed(() => parallel.value ? 'meta' : '')
   const sharedContext = ref(false)
   const defaultContext = () => ({ catalog: session.connection.catalog, schema: session.connection.schema })
-  const initialContext = shallowRef(defaultContext())
+  const initialContext = shallowRef({ ...defaultContext(), metadata: session.connection.metadata })
   const changingTransaction = ref(false)
   const lost = ref(new Set<string>())
+  const pendingTableChanges = new Set<string>()
   const transactionLane = (item?: Tab) => parallel.value && item?.mode === 'independent' ? 'pin:' + item.id : ''
   const activeLane = computed(() => transactionLane(tab.value))
   const busy = computed(() => running.value || (!activeLane.value && tab.value?.kind !== 'object' && changingTransaction.value))
@@ -317,6 +308,7 @@ export function useWorkspace(session: Session) {
     await task('恢复连接', async job => {
       await db.run(session.connection.sessionId, { action: 'resetLane', lane })
       lost.value.delete(lane)
+      pendingTableChanges.delete(lane)
       if (lane && job.item) {
         job.item.transaction = false
         job.item.context = undefined
@@ -382,79 +374,99 @@ export function useWorkspace(session: Session) {
     else item.selected = Math.max(0, Math.min(item.selected, item.results.length - 1))
   }
 
-  let columnRevision = 0
-  function invalidateFolder(kind: string) {
-    columnRevision++
-    columns.value = new Map()
+  function invalidateDescriptions(matches: (table: DBObject) => boolean) {
+    descriptions.invalidate(matches)
     for (const item of tabs.value) {
-      if (!item.table || item.table.type.toUpperCase().replace(/^BASE TABLE$/, 'TABLE') !== kind) continue
+      if (!item.table || !matches(item.table)) continue
+      item.metadataRevision = (item.metadataRevision ?? 0) + 1
       item.ddl = undefined
       item.description = undefined
       item.columnsError = ''
-      if (item.kind === 'object' && item === tab.value) void inspect(item, item.detail, true)
+      if (item.kind === 'object') item.error = ''
     }
-    return restoreVisibleColumns()
+  }
+  function invalidateObject(table: DBObject) {
+    const key = objectKey(table)
+    invalidateDescriptions(other => objectKey(other) === key)
+  }
+  function invalidateFolder(kind: string, scope?: Scope) {
+    const defaults = session.connection
+    const catalog = scope?.catalog || defaults.catalog
+    const schema = scope?.schema || defaults.schema
+    const { kinds } = capabilities(engine.value, defaults.metadata)
+    const matches = (table: DBObject) => {
+      // An index may also be present in a relation's describe response. A
+      // paged directory cannot identify the owner of a deleted index.
+      if (kind !== 'INDEX' && relationKind(table, kinds) !== kind) return false
+      return !scope || ((!catalog || (table.catalog || defaults.catalog) === catalog) &&
+        (!schema || (table.schema || defaults.schema) === schema))
+    }
+    invalidateDescriptions(matches)
+    if (tab.value?.table && matches(tab.value.table)) return restoreVisibleMetadata()
   }
   function resetMetadata() {
-    columnRevision++
-    columns.value = new Map()
-    for (const item of tabs.value) {
-      item.description = undefined
-      item.columnsError = ''
-      item.ddl = undefined
-    }
+    invalidateDescriptions(() => true)
     objectsRevision.value++
-    return restoreVisibleColumns()
+    return restoreVisibleMetadata()
   }
   function syncContext(response: Response) {
     const { catalog, schema } = response
     const info = session.connection
-    if ((!catalog && !schema) || (catalog === info.catalog && schema === info.schema)) return false
-    session.connection = markRaw({ ...info, catalog, schema })
+    if (!response.metadata && ((!catalog && !schema) || (catalog === info.catalog && schema === info.schema))) return false
+    session.connection = markRaw({ ...info, catalog, schema, metadata: response.metadata ?? info.metadata })
     return true
   }
 
-  function cache(table: DBObject, response: Response) {
-    if (!completeColumns(response)) return
-    const next = new Map(columns.value)
-    if (next.size >= 160) next.delete(next.keys().next().value!)
-    next.set(objectKey(table), response.columns)
-    columns.value = next
+  function readDescription(table: DBObject, job?: Job) {
+    return descriptions.load(table, () => {
+      const req = { action: 'describe', ...objectRequest(table) }
+      return job ? request({ ...req, ...(metaLane.value && { lane: 'meta' }) }, job) : metadata(req)
+    })
   }
-  const probing = new Map<string, Promise<void>>()
-  async function describe(tables: DBObject[]) {
-    const revision = columnRevision
-    for (const table of tables) {
-      const key = objectKey(table)
-      if (metadataBlocked.value || revision !== columnRevision) break
-      if (columns.value.has(key)) continue
-      if (!probing.has(key)) {
-        const job = metadata({ action: 'describe', ...objectRequest(table) })
-          .then(response => { if (revision === columnRevision) cache(table, response) })
-          .catch(() => { /* Completion is optional, surface errors on explicit inspection. */ })
-          .finally(() => { probing.delete(key) })
-        probing.set(key, job)
-      }
-      await probing.get(key)
+  async function loadDescription(table: DBObject, force = false) {
+    if (navigationBlocked.value || disposed) throw new Error('会话不可用，请稍后刷新')
+    if (force) {
+      if (metadataBlocked.value) throw new Error('会话正在使用，请稍后刷新')
+      invalidateObject(table)
     }
-    return columns.value
+    const response = await readDescription(table)
+    if (force && descriptionFor(table) === response) {
+      const key = objectKey(table)
+      for (const item of tabs.value) {
+        if (!item.table || objectKey(item.table) !== key) continue
+        if (item.tableSessionId && item.tableSessionId !== session.connection.sessionId) continue
+        item.description = response
+        if (item === tab.value && item.kind === 'object' && item.detail === 'ddl') void inspect(item)
+      }
+    }
+    return response
+  }
+  async function describe(tables: DBObject[]) {
+    const revision = objectsRevision.value
+    for (const table of tables) {
+      if (metadataBlocked.value || revision !== objectsRevision.value) break
+      if (descriptionFor(table)) continue
+      try { await loadDescription(table) }
+      catch { /* Completion is optional, surface errors on explicit inspection. */ }
+    }
+    return descriptions.columns.value
   }
 
-  async function readColumns(item: Tab, job: Job) {
+  async function readColumns(item: Tab, job: Job, force = false) {
     const table = item.table
     if (!table || item.kind !== 'table') return
-    const revision = columnRevision
-    const stale = () => revision !== columnRevision || disposed || item.table !== table || !tabs.value.includes(item)
+    if (force) invalidateObject(table)
+    const revision = item.metadataRevision
+    const stale = () => revision !== item.metadataRevision || disposed || item.table !== table || !tabs.value.includes(item)
     item.description = undefined
     item.columnsError = ''
     item.loadingColumns = true
     try {
-      const response = await request({ action: 'describe', ...objectRequest(table), ...(metaLane.value && { lane: 'meta' }) }, job)
+      const response = await readDescription(table, job)
       if (stale()) return
       if (!completeColumns(response))
         throw new Error(response.message || '驱动返回的列定义不完整，请检查字段权限或元数据大小')
       item.description = response
-      cache(table, response)
     } catch (error) {
       if (stale()) return
       item.columnsError = errorText(error)
@@ -471,8 +483,10 @@ export function useWorkspace(session: Session) {
     if (item.tableSessionId && item.tableSessionId !== session.connection.sessionId) return
     await task('读取列定义', job => readColumns(item, job), false, metaLane.value, item)
   }
-  function restoreVisibleColumns() {
+  function restoreVisibleMetadata() {
     const item = tab.value
+    if (item?.kind === 'object' && !item.error && !(item.detail === 'ddl' ? item.ddl : item.description))
+      return inspect(item)
     if (!item || item.kind !== 'table' || !page.value || item.columnsError || completeColumns(item.description)) return
     return reloadColumns(item)
   }
@@ -484,12 +498,16 @@ export function useWorkspace(session: Session) {
     if (!force && (ddl ? item.ddl : item.description)) { item.error = ''; return }
     const table = item.table
     await task(ddl ? '读取 DDL' : '读取表结构', async job => {
+      if (force) invalidateObject(table)
+      const revision = item.metadataRevision
+      const stale = () => revision !== item.metadataRevision || disposed || item.table !== table || !tabs.value.includes(item)
       item.error = ''
       try {
-        const response = await request({ action: ddl ? 'ddl' : 'describe', ...objectRequest(table) }, job)
+        const response = ddl ? await request({ action: 'ddl', ...objectRequest(table) }, job) : await readDescription(table, job)
+        if (stale()) return
         if (ddl) item.ddl = response
-        else { item.description = response; cache(table, response) }
-      } catch (error) { item.error = errorText(error) }
+        else item.description = response
+      } catch (error) { if (!stale()) item.error = errorText(error) }
     }, false, metaLane.value, item)
   }
 
@@ -513,7 +531,7 @@ export function useWorkspace(session: Session) {
     return 'read:' + item.id
   }
   function rememberContext(stmt: Statement) {
-    if (/^(?:USE|SET|RESET|DECLARE|PREPARE|ATTACH|BEGIN|START|ALTER|PRAGMA|EXEC|EXECUTE|CALL|DO|OPEN|LOCK)$/.test(stmt.verb) ||
+    if (/^(?:USE|SWITCH|SET|RESET|DECLARE|PREPARE|ATTACH|BEGIN|START|ALTER|PRAGMA|EXEC|EXECUTE|CALL|DO|OPEN|LOCK)$/.test(stmt.verb) ||
       /\b(?:TEMP|TEMPORARY|SET_CONFIG|NEXTVAL|SETVAL|PG_(?:TRY_)?ADVISORY_\w+|GET_LOCK)\b|[@#]/i.test(stmt.sql))
       sharedContext.value = true
   }
@@ -533,10 +551,11 @@ export function useWorkspace(session: Session) {
       // key identity and generated-column flags for inserts into empty tables.
       const previous = item.results[item.selected]
       const limit = item.kind === 'table' && previous ? previous.pageSize : pageSize.value
+      if (item.kind === 'table' && item.table) item.description ??= descriptionFor(item.table)
       const cachedColumns = item.kind === 'table' && completeColumns(item.description,
         previous?.appliedFields?.length ? undefined : previous?.pages[previous.page]?.response)
       if (item.kind === 'table' && item.table && !cachedColumns) {
-        await readColumns(item, job)
+        await readColumns(item, job, !!item.description)
         if (job.cancelled || (waiting.value && waiting.value !== item)) return
       }
       discard(item.results)
@@ -589,7 +608,7 @@ export function useWorkspace(session: Session) {
           appendPage(entry, response)
           if (item.kind === 'table') {
             item.tableSessionId = session.connection.sessionId
-            if (!applied.fields.length && cachedColumns && !job.cancelled && !completeColumns(item.description, response)) await readColumns(item, job)
+            if (!applied.fields.length && cachedColumns && !job.cancelled && !completeColumns(item.description, response)) await readColumns(item, job, true)
           }
           if (lane.startsWith('pin:') && (response.catalog || response.schema))
             item.context = { catalog: response.catalog, schema: response.schema }
@@ -598,7 +617,12 @@ export function useWorkspace(session: Session) {
             const { catalog, schema } = contextFor(item)
             entry.refresh = { operation, sessionId, catalog, schema }
           }
-          if (write && mode !== 'explain' && !/^(INSERT|DELETE|UPDATE|MERGE|UPSERT|REPLACE)$/.test(verb)) changed = true
+          if (write && mode !== 'explain' && !/^(INSERT|DELETE|UPDATE|MERGE|UPSERT|REPLACE)$/.test(verb)) {
+            changed = true
+            // DDL visible inside the transaction can disappear on rollback.
+            // A pooled reader may instead have cached the pre-commit schema.
+            if (response.inTransaction) pendingTableChanges.add(lane)
+          }
           if (!lane && syncContext(response)) {
             sharedContext.value = true
             changed = true
@@ -684,7 +708,7 @@ export function useWorkspace(session: Session) {
       entry.pages = updated.pages
       if (previous !== entry.cursor) release(previous)
       const item = tab.value
-      if (item?.kind === 'table' && !entry.appliedFields?.length && item.description && !completeColumns(item.description, response)) await readColumns(item, job)
+      if (item?.kind === 'table' && !entry.appliedFields?.length && item.description && !completeColumns(item.description, response)) await readColumns(item, job, true)
       enforceLimits()
       updatedResult = true
     }, true, lane)
@@ -730,7 +754,7 @@ export function useWorkspace(session: Session) {
   }
   watch([busy, current, navigationBlocked, mainBusy], () => {
     const next = waiting.value
-    if (!next) { void restoreVisibleColumns(); return }
+    if (!next) { void restoreVisibleMetadata(); return }
     if (navigationBlocked.value || current.value !== next.id) waiting.value = undefined
     else if (!busy.value && !mainBusy.value) void activateTab(next)
   })
@@ -776,7 +800,6 @@ export function useWorkspace(session: Session) {
     }, false, selected.lane)
   }
 
-  let pendingTableChange = false
   async function runTableOperation(op: TableOperation, confirmation: string) {
     if (session.busy || busy.value || metadataBusy.value) throw new Error('连接正在使用，请稍后重试')
     const { table, kind } = op
@@ -827,7 +850,7 @@ export function useWorkspace(session: Session) {
           if (item.kind === 'table') { item.results = []; item.selected = 0 }
         }
       } else objectsRevision.value++
-      if (session.transaction) pendingTableChange = true
+      if (session.transaction) pendingTableChanges.add('')
     }, true)
     if (kind === 'truncate' && currentTable && currentTable === tab.value &&
         currentTable.kind === 'table' && related.includes(currentTable))
@@ -845,11 +868,11 @@ export function useWorkspace(session: Session) {
       try {
         const response = await request({ action }, job)
         transactionChanged(response.inTransaction, lane)
+        if (action !== 'begin') changed = pendingTableChanges.delete(lane)
         if (lane) return
-        changed = syncContext(response)
+        changed = syncContext(response) || changed
       } finally { if (!lane) changingTransaction.value = false }
       if (action !== 'begin') {
-        if (pendingTableChange) { changed = true; pendingTableChange = false }
         for (const t of tabs.value) if (t.kind === 'table') t.results.forEach(r => {
           r.warning = '事务已结束，请刷新表数据'
         })
@@ -866,9 +889,9 @@ export function useWorkspace(session: Session) {
     }
   }, { flush: 'sync' })
   watch(() => session.connection.sessionId, () => {
-    pendingTableChange = false
+    pendingTableChanges.clear()
     waiting.value = undefined
-    initialContext.value = defaultContext()
+    initialContext.value = { ...defaultContext(), metadata: session.connection.metadata }
     sharedContext.value = false
     lost.value.clear()
     for (const item of sessionScripts.value) {
@@ -878,7 +901,7 @@ export function useWorkspace(session: Session) {
     }
     issue.value = ''
     resetMetadata()
-  })
+  }, { flush: 'sync' })
   onScopeDispose(() => { disposed = true; for (const job of jobs.values()) job.cancelled = true })
 
   return { engine, tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
@@ -887,5 +910,5 @@ export function useWorkspace(session: Session) {
     scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
     activateTab, backTarget, goBack, navigationBlocked, waiting, refreshing, runTableOperation,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns,
-    metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, resizeResult, invalidateFolder }
+    metadata, describe, loadDescription, descriptionFor, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, resizeResult, invalidateFolder }
 }

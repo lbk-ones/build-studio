@@ -1,5 +1,28 @@
 # Agent 数据库验证记录
 
+## 2026-12-22 至 23 日对象树与多库回归
+
+Windows、JDK 21、Kiri。通过临时 Agent 和工作台实际连接 18 种数据库引擎，覆盖 40 个驱动选项。Oracle 的两台服务器分别计数，openGauss 和 GaussDB 分别测试 A、B、PG 模式，共 50 组。每组均通过通用读写、原生方言和对象树测试。最后一次对象树回归在同一版工作进程上完成 328 次已声明类型的列表检查。目录可以为空，计数表示查询成功，不表示创建了每一种对象。
+
+| 实例 | 驱动或组合 | 组数 |
+| --- | --- | ---: |
+| 本机 Oracle 19c 19.3、容器 Oracle Free 26ai | 各用 23.26.4.0.0、21.24.0.0 | 4 |
+| MySQL 8.4、MariaDB 11.4、TiDB 8.5、OceanBase 4.4 | 分别 3、2、2、2 版 | 9 |
+| PostgreSQL 17.12、SQL Server 2025、Db2 12.1 | 各 2 版 | 6 |
+| Doris 4.1、StarRocks 4.2 | Doris 的两版 MySQL 协议和两版 Flight SQL，StarRocks 两版原生驱动 | 6 |
+| ClickHouse 25.8、Hive 4.0、IRIS 2026.3、达梦 DM8 8.1.4.6 | 各 2 版 | 8 |
+| openGauss 7.0.0-RC3、GaussDB 507.0.T1 | 各 2 版驱动 × 3 种兼容模式 | 12 |
+| SQLite、H2 | 2 版和 3 版内存数据库 | 5 |
+
+- [实库对象树测试](internal/studio/database_metadata_test.go) 读取协商后的命名空间和对象类型，逐个展开目录，核对全局对象范围、错用接口的错误码、表和视图同前缀筛选、分页和视图列。对适用引擎另查索引和触发器归属、函数标识和 PostgreSQL 视图依赖。沿用 `BUILD_STUDIO_DATABASE_TEST`，在可写的临时库执行 `go test -count=1 -run '^TestDatabaseMetadata$' -v ./internal/studio`。
+- [组件测试](frontend/test/database-object-tree.test.mjs) 验证树形缩进对应的父子节点、折叠和缓存、多库独立刷新、按连接恢复选择、全局目录、依赖定位与旧响应失效。另在 Edge 通过示例数据检查窄侧栏和浏览器重启后的选择顺序、同名连接隔离、取消选择与恢复默认。前端 242 项通过，生产构建通过。
+- `go test ./...`、`go vet ./...` 均通过。根模块使用 `ignore ./bin` 排除仓库的构建产物目录，避免 Go 将历史验证脚本的副本作为独立源码包编译。
+- Doris 与 StarRocks 返回的当前目录分别是 `internal` 和 `default_catalog`。Oracle Free 返回 `FREEPDB1`，本机 19c 实例仅显示模式。Oracle Free 的原账号无创建函数权限，完整用例使用独立临时账号，结束后已删除。MySQL 通过容器内客户端完成首次认证。Db2 未安装 EXPLAIN 表，验证了相应提示与只读限制。
+- IRIS 触发器的归属来自 `TABLE_SCHEMA` 和 `TABLE_NAME`。空命名空间下也保留可用的默认模式。DM8 的索引和触发器通过数据字典关联所属表。此版 DM8 在只读连接内调用 `GET_DDL` 返回 -6506，已验证只读重建提示、视图列清单及可写会话的原生定义。
+- PostgreSQL 和 SQL Server 均验证本机及 Agent 连接池。通用 JDBC 在本机、Agent 和受限 Agent 验证。全部 47 个内置选项通过下载校验、类加载和 JDBC URL 测试。[金仓](https://www.kingbase.com.cn/download.html)、[GBase 8s](https://www.gbase.cn/download/gbase-8s-1)、[神通](https://shentongdata.com/index.php/download/list-27) 和 [Vastbase](https://docs.vastdata.com.cn/zh_CN/VastbaseG100/V2.2.14%20%28DMR%29/1/8e6e35101302438caf6008011852c41f) 缺少本次可用的授权实例或适配本机架构的服务端介质，未计入实库通过数。
+
+## 历史验证
+
 2026-12-20 · 分支 `codex/agent-database` · 基线 `v1.0.15` · 目标 `v1.0.16`
 
 ## 覆盖结论

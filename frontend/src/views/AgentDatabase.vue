@@ -11,6 +11,7 @@ import { maximised, toggleMaximise, windowState } from '../windowControls'
 import { db, localDatabaseID, type Profile } from '../database/api'
 import ScriptLibrary from '../database/ScriptLibrary.vue'
 import { connectionMatches, connectionEngineName } from '../database/connection'
+import { clearScopeSelection } from '../database/scopeSelection'
 import { canAutoReconnect, type Session } from '../database/workspace'
 import Modal from '../components/Modal.vue'
 import ConnectionDialog from '../database/ConnectionDialog.vue'
@@ -93,6 +94,10 @@ function edit(profile?: Profile) {
   dialog.value = true
 }
 async function saved(profile: Profile, connect: boolean) {
+  const previous = editing.value
+  if (previous && (['agentId', 'host', 'port', 'engine', 'user'] as const).some(key => previous[key] !== profile[key])) {
+    clearScopeSelection(previous.id)
+  }
   dialog.value = false
   if (selectedAgent.value && profile.agentId !== selectedAgent.value) selectedAgent.value = ''
   search.value = ''
@@ -187,6 +192,7 @@ async function remove() {
   removing.value = true
   try {
     await db.remove(item.profile.id)
+    clearScopeSelection(item.profile.id)
     store.tell('已删除连接')
     await refresh()
   } catch (reason) { error.value = errorText(reason) }
