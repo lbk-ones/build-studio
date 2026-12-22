@@ -122,7 +122,7 @@ async function save() {
     saving.value = false
     emit('saved')
   } catch (error) {
-    if (error instanceof DatabaseError) setTransaction(error.result.inTransaction)
+    if (error instanceof DatabaseError && !error.result.lost) setTransaction(error.result.inTransaction)
     else if (saving.value) {
       // A transport failure does not establish whether the database committed.
       blocked.value = true

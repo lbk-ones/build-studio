@@ -314,6 +314,8 @@ export interface CredentialRequest {
 }
 
 export interface DatabaseExport {
+    "lane"?: string;
+    "workerId"?: string;
     "sessionId": string;
     "sql": string;
     "name": string;
@@ -395,6 +397,7 @@ export interface DatabaseProfile {
     "readOnly": boolean;
     "hasPassword": boolean;
     "options"?: { [_ in string]?: string } | null;
+    "pool"?: agentprotocol$0.DBPoolSettings;
 }
 
 export interface DatabaseSettings {

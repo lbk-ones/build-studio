@@ -37,6 +37,11 @@ export function exportRequest(
     const query = range === 'query' ? replaySQL(engine, source) : table ? tableSQL(engine, table) : ''
     if (!query) throw new Error('全量导出需要可重新执行的单条 SELECT 查询')
     req.sql = query
+    if (page.lane?.startsWith('pin:')) {
+      if (!page.workerId || page.sessionId !== sessionId) throw new Error('原独立连接已失效，请重新查询后再导出')
+      req.lane = page.lane
+      req.workerId = page.workerId
+    }
     return req
   }
   if (page.truncated) throw new Error('当前页包含被截断的值，不能完整导出，请调整查询字段')

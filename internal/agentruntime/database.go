@@ -41,15 +41,6 @@ type DatabaseExecutor struct {
 	sessions             map[string]*databaseSession
 }
 
-type databaseSession struct {
-	worker      *dbworker.Session
-	released    chan struct{}
-	readOnly    bool
-	transaction bool
-	busy        bool
-	last        time.Time
-}
-
 func (r *Runtime) newDatabaseHub(ctx context.Context, owner string, ws *websocket.Conn, secure bool) *databaseHub {
 	exec := &DatabaseExecutor{ctx: ctx, owner: owner, root: r.root, drivers: r.drivers, dbSlots: r.dbSlots, dbDownloads: r.dbDownloads,
 		java: r.databaseJava, policy: r.config.Database, sessions: make(map[string]*databaseSession),
@@ -154,47 +145,34 @@ func (h *DatabaseExecutor) Execute(ctx context.Context, req agentwire.DatabaseRe
 		h.mu.Lock()
 		s := h.sessions[req.SessionID]
 		if s != nil {
-			result.Response.InTransaction = s.transaction
-			result.Response.ReadOnly = s.readOnly
-			result.Response.SessionID = req.SessionID
-		}
-		switch {
-		case s == nil:
-			if req.Operation != "close" {
-				err = errors.New("数据库会话已结束，请重新连接")
+			if req.Operation == "close" {
+				delete(h.sessions, req.SessionID)
+				s.stop()
+			} else {
+				s.jobs.Add(1)
 			}
-		case req.Operation == "close":
-			delete(h.sessions, req.SessionID)
-		case req.Request == nil:
-			err = errors.New("缺少数据库请求")
-		case s.busy:
-			err = errors.New("此连接正在执行其他操作")
-		default:
-			s.busy = true
 		}
 		h.mu.Unlock()
-		if err != nil || s == nil {
-			return result, err
-		}
 		if req.Operation == "close" {
-			s.worker.Close()
-			<-s.released
+			if s != nil {
+				<-s.released
+			}
 			return result, nil
 		}
-		result.Response, err = s.worker.Call(ctx, *req.Request)
+		if s == nil {
+			return result, errors.New("数据库会话已结束，请重新连接")
+		}
+		defer s.jobs.Done()
+		if req.Request == nil {
+			return result, errors.New("缺少数据库请求")
+		}
+		result.Response, err = s.run(ctx, *req.Request)
 		result.Response.ReadOnly = s.readOnly
 		result.Response.SessionID = req.SessionID
-		h.mu.Lock()
-		if err != nil && result.Response.Error == "" {
-			// Local validation and pipe failures have no JDBC transaction flag.
-			// Preserve the last confirmed state until the session expires.
-			result.Response.InTransaction = s.transaction
-		} else {
-			s.transaction = result.Response.InTransaction
+		result.Response.Pooled = true
+		if err != nil {
+			result.Response.Error = err.Error()
 		}
-		s.last = time.Now()
-		s.busy = false
-		h.mu.Unlock()
 	default:
 		err = errors.New("不支持的数据库请求")
 	}
@@ -226,15 +204,19 @@ func (h *DatabaseExecutor) install(ctx context.Context, driverID string, progres
 	return err
 }
 
-func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.DatabaseEndpoint, test bool) (p.DBResponse, error) {
+var errSlots = errors.New("数据库物理连接已达上限，请释放空闲连接")
+
+// dial revalidates the endpoint, JARs, and local file policy on every new
+// physical connection, including replacements after a worker exits.
+func (h *DatabaseExecutor) dial(ctx context.Context, e agentwire.DatabaseEndpoint) (*physicalConnection, p.DBResponse, error) {
 	var empty p.DBResponse
 	if len(e.User) > 512 || len(e.Password) > 8192 || strings.ContainsRune(e.User, 0) || len(e.Database) > 1024 {
-		return empty, errors.New("数据库、账号或密码格式无效")
+		return nil, empty, errors.New("数据库、账号或密码格式无效")
 	}
 	select {
 	case h.dbSlots <- struct{}{}:
 	default:
-		return empty, fmt.Errorf("数据库连接达到 %d 个上限，请关闭空闲会话", cap(h.dbSlots))
+		return nil, empty, errSlots
 	}
 	retained := false
 	defer func() {
@@ -246,26 +228,26 @@ func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.Data
 	defer cancel()
 	driver, err := h.drivers.Resolve(ctx, e.DriverID)
 	if err != nil {
-		return empty, err
+		return nil, empty, err
 	}
 	if driver.Engine != e.Engine {
-		return empty, errors.New("驱动与数据库类型不匹配")
+		return nil, empty, errors.New("驱动与数据库类型不匹配")
 	}
 	cert, err := agentwire.DatabaseCertificate(e.TrustedCertificate, e.SSL, e.Host)
 	if err != nil {
-		return empty, err
+		return nil, empty, err
 	}
 	database, err := h.target(e)
 	if err != nil {
-		return empty, err
+		return nil, empty, err
 	}
 	url, properties, err := dbdrivers.JDBCConnection(driver.Driver, e.Host, e.Port, database, e.SSL, e.Options)
 	if err != nil {
-		return empty, err
+		return nil, empty, err
 	}
 	java, releaseJava, err := h.java()
 	if err != nil {
-		return empty, err
+		return nil, empty, err
 	}
 	defer func() {
 		if !retained {
@@ -282,7 +264,7 @@ func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.Data
 	worker, res, err := dbworker.Open(ctx, dbworker.Config{
 		Java: java, CacheDir: filepath.Join(h.root, "database", "worker"), Jars: driver.Jars,
 		Engine: dbdrivers.WorkerEngine(e.Engine), URL: url, Database: e.Database, Class: driver.Class, User: e.User, Password: e.Password, ReadOnly: readOnly,
-		TrustedCertificate: cert, Properties: properties,
+		TrustedCertificate: cert, Properties: properties, CancelGrace: time.Duration(e.Pool.CancelSeconds) * time.Second,
 	})
 	res.ReadOnly = readOnly
 	if err != nil {
@@ -294,60 +276,72 @@ func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.Data
 			res.Error = strings.ReplaceAll(res.Error, e.Password, "***")
 			err = errors.New(strings.ReplaceAll(err.Error(), e.Password, "***"))
 		}
+		return nil, res, err
+	}
+	retained = true
+	now := time.Now()
+	return &physicalConnection{worker: worker, id: p.ID(), serverID: res.ServerID, created: now, last: now, cursors: make(map[string]string),
+		release: func() { releaseJava(); <-h.dbSlots }}, res, nil
+}
+
+func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.DatabaseEndpoint, test bool) (p.DBResponse, error) {
+	if err := e.Pool.Validate(); err != nil {
+		return p.DBResponse{}, err
+	}
+	e.Pool = e.Pool.Effective()
+	e.Pool.MaxConnections = min(e.Pool.MaxConnections, cap(h.dbSlots))
+	if e.Engine == "h2" || e.Engine == "sqlite" {
+		e.Pool.MaxConnections = 1
+	}
+	w, res, err := h.dial(ctx, e)
+	if errors.Is(err, errSlots) && ctx.Err() == nil {
+		h.reclaimSpare()
+		w, res, err = h.dial(ctx, e)
+	}
+	if err != nil {
 		return res, err
 	}
 	if test || ctx.Err() != nil {
-		worker.Close()
+		w.close()
 		return res, ctx.Err()
 	}
-	s := &databaseSession{worker: worker, released: make(chan struct{}), last: time.Now(), readOnly: readOnly}
+	res.Pooled = true
+	res.MaxConnections = e.Pool.MaxConnections
+	s := newDatabaseSession(h, e, w, res.ReadOnly)
 	h.mu.Lock()
-	if err := ctx.Err(); err != nil {
+	if h.sessions[id] != nil || len(h.sessions) >= cap(h.dbSlots) || h.ctx.Err() != nil || ctx.Err() != nil {
 		h.mu.Unlock()
-		worker.Close()
-		return empty, err
-	}
-	if h.sessions[id] != nil {
-		h.mu.Unlock()
-		worker.Close()
-		return empty, errors.New("数据库会话已存在")
+		s.stop()
+		w.close()
+		return p.DBResponse{}, fmt.Errorf("数据库会话已关闭、重复或已达 %d 个上限", cap(h.dbSlots))
 	}
 	h.sessions[id] = s
 	h.mu.Unlock()
 	res.SessionID = id
-	retained = true
-	h.jobs.Go(func() {
-		defer close(s.released)
-		defer func() { <-h.dbSlots }()
-		defer releaseJava()
-		h.watch(id, s)
-	})
+	h.jobs.Go(func() { h.watch(id, s) })
 	return res, nil
 }
 
 func (h *DatabaseExecutor) watch(id string, s *databaseSession) {
-	idle := time.Duration(h.policy.IdleMinutes) * time.Minute
+	defer close(s.released)
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
 	for {
-		checkIdle := false
 		select {
-		case <-h.ctx.Done():
-		case <-s.worker.Done():
+		case <-s.ctx.Done():
 		case <-tick.C:
-			checkIdle = true
+			if !s.sweep(time.Duration(h.policy.IdleMinutes) * time.Minute) {
+				continue
+			}
 		}
 		h.mu.Lock()
-		if checkIdle && (s.busy || time.Since(s.last) < idle) {
-			h.mu.Unlock()
-			continue
-		}
 		notify := h.sessions[id] == s
 		if notify {
 			delete(h.sessions, id)
 		}
+		s.stop()
 		h.mu.Unlock()
-		s.worker.Close()
+		s.shutdown()
 		if notify && h.ctx.Err() == nil && h.expired != nil {
 			h.expired(id)
 		}

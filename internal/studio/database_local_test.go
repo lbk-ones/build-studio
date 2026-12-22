@@ -33,6 +33,12 @@ func TestDatabaseLocalProfilesAndScripts(t *testing.T) {
 	if nodes, err := s.Agents(); err != nil || len(nodes) != 0 {
 		t.Fatal("unexpected agent", err)
 	}
+	local.Pool.MaxConnections = -1
+	if _, err := s.DatabaseSave(ctx, DatabaseSettings{Profile: local}); err == nil {
+		t.Fatal("invalid connection pool accepted")
+	}
+	// Changing pool preferences must not invalidate the endpoint-bound secret.
+	local.Pool = p.DBPoolSettings{MaxConnections: 3, AcquireSeconds: 8, CancelSeconds: 15, DisableReconnect: true}
 	if local, err = s.DatabaseSave(ctx, DatabaseSettings{Profile: local}); err != nil || !local.HasPassword {
 		t.Fatal(err)
 	}
@@ -81,6 +87,15 @@ func TestDatabaseLocalProfilesAndScripts(t *testing.T) {
 	s, err = Open(root, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	profiles, err := s.DatabaseProfiles()
+	if err != nil || len(profiles) != 2 {
+		t.Fatal("reload profiles", err)
+	}
+	for _, profile := range profiles {
+		if profile.ID == local.ID && profile.Pool != local.Pool {
+			t.Fatalf("lost saved pool settings: %+v", profile.Pool)
+		}
 	}
 	items, err := s.DatabaseScripts(local.ID)
 	if err != nil || len(items) != 1 || items[0].SQL != "" || items[0].Name != item.Name {
@@ -260,7 +275,7 @@ func TestDatabaseLocalJDBC(t *testing.T) {
 		s.agents.mu.Lock()
 		defer s.agents.mu.Unlock()
 		_, _, h := s.agents.findDatabase(id)
-		return h != nil && h.active != ""
+		return h != nil && len(h.active) != 0
 	})
 	if err := s.DatabaseCancel(id); err != nil {
 		t.Fatal(err)

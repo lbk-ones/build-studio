@@ -34,6 +34,7 @@ type DatabaseProfile struct {
 	ReadOnly           bool              `json:"readOnly"`
 	HasPassword        bool              `json:"hasPassword"`
 	Options            map[string]string `json:"options,omitempty"`
+	Pool               p.DBPoolSettings  `json:"pool,omitzero"`
 }
 
 type DatabaseSettings struct {
@@ -90,6 +91,9 @@ func (v *DatabaseProfile) normalize() error {
 		return errors.New("请填写可访问的数据库主机和 1 至 65535 的端口")
 	}
 	if err := dbdrivers.ValidateOptions(dbdrivers.Driver{Engine: engine}, v.Options); err != nil {
+		return err
+	}
+	if err := v.Pool.Validate(); err != nil {
 		return err
 	}
 	var err error
@@ -307,7 +311,7 @@ func (s *Studio) databaseConnect(ctx context.Context, input DatabaseSettings, te
 		profile, binding = v, b
 		request = agentwire.DatabaseRequest{Operation: "open", SessionID: p.ID(), Endpoint: &agentwire.DatabaseEndpoint{
 			Engine: dbdrivers.ProfileEngine(v.Engine, v.DriverID), DriverID: v.DriverID, Host: v.Host, Port: v.Port, Database: v.Database, SSL: v.SSL,
-			User: v.User, Password: password, ReadOnly: v.ReadOnly, TrustedCertificate: v.TrustedCertificate, Options: v.Options,
+			User: v.User, Password: password, ReadOnly: v.ReadOnly, TrustedCertificate: v.TrustedCertificate, Options: v.Options, Pool: v.Pool,
 		}}
 		if test {
 			request.Operation = "test"

@@ -63,6 +63,8 @@ final class Wire {
         write(out, result.sqlState);
         out.writeInt(result.errorCode);
         out.writeBoolean(result.inTransaction);
+        out.writeBoolean(result.disconnected);
+        write(out, result.serverId);
         write(out, result.message);
         write(out, result.product);
         write(out, result.version);
@@ -184,7 +186,8 @@ final class Reply {
     String error, sqlState, message, product, version, catalog, schema, compatibility, cursor, ddl;
     int errorCode;
     long affected;
-    boolean more, truncated, nativeDDL, inTransaction;
+    boolean more, truncated, nativeDDL, inTransaction, disconnected;
+    String serverId;
     final List<Column> columns = new ArrayList<>();
     final List<String[]> rows = new ArrayList<>();
     final List<DbObject> objects = new ArrayList<>();

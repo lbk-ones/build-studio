@@ -17,6 +17,8 @@ import (
 )
 
 type DatabaseExport struct {
+	Lane      string         `json:"lane,omitempty"`
+	WorkerID  string         `json:"workerId,omitempty"`
 	SessionID string         `json:"sessionId"`
 	SQL       string         `json:"sql"`
 	Name      string         `json:"name"`
@@ -120,7 +122,7 @@ func (s *Studio) beginDatabaseTransfer(ctx context.Context, id string, report fu
 	if session == nil || link.ctx.Err() != nil {
 		return ctx, nil, errDatabaseGone
 	}
-	if session.active != "" || session.transfer != nil {
+	if len(session.active) != 0 || session.transfer != nil {
 		return ctx, nil, errors.New("当前数据库会话正在执行其他操作")
 	}
 	child, cancel := context.WithCancel(ctx)
@@ -183,7 +185,7 @@ func (s *Studio) DatabaseExport(ctx context.Context, path string, req DatabaseEx
 	defer func() { _ = file.Close(); _ = os.Remove(temp) }()
 	var page p.DBResponse
 	if req.SQL != "" {
-		page, err = s.DatabaseRun(ctx, req.SessionID, p.DBRequest{Action: "export", SQL: req.SQL, Limit: 1000, Timeout: 600})
+		page, err = s.DatabaseRun(ctx, req.SessionID, p.DBRequest{Action: "export", SQL: req.SQL, Lane: req.Lane, WorkerID: req.WorkerID, Limit: 1000, Timeout: 600})
 		if err != nil {
 			return empty, err
 		}

@@ -387,7 +387,7 @@ func TestDatabaseRelayLifecycle(t *testing.T) {
 		s.agents.mu.Lock()
 		defer s.agents.mu.Unlock()
 		_, _, h := s.agents.findDatabase(sid)
-		return h != nil && h.active != ""
+		return h != nil && len(h.active) != 0
 	})
 	if _, err := s.DatabaseRun(ctx, sid, p.DBRequest{Action: "query", SQL: "SELECT 1"}); err == nil {
 		t.Fatal("concurrent calls to same session allowed")

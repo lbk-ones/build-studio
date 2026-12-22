@@ -12,6 +12,7 @@ export interface ResultPage {
 export interface Result {
   id: number
   sql: string
+  lane?: string // Physical owner at execution time, retained across tab switches.
   references?: string[][]
   // Re-run the original read only. Editor text and filter drafts may have changed.
   refresh?: { operation: Request; sessionId: string; catalog: string; schema: string }

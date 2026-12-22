@@ -14,6 +14,8 @@ const props = defineProps<{
   session: Session
   busy: boolean
   gridBusy: boolean
+  mainBusy?: boolean
+  runningLabel?: string
   fullscreen: boolean
   collapsed: boolean
   waiting?: boolean
@@ -51,7 +53,8 @@ const references = computed(() => [...new Map((result.value?.references ?? []).m
 const blocked = computed(() => props.gridBusy || props.session.expired || props.session.closing || changedDialect.value)
 const resizable = computed(() => {
   const source = result.value?.refresh
-  const { sessionId, catalog, schema } = props.session.connection
+  const { sessionId } = props.session.connection
+  const { catalog, schema } = props.tab.context ?? props.session.connection
   return !blocked.value && (!source || (source.sessionId === sessionId && source.catalog === catalog && source.schema === schema))
 })
 // After reconnecting in another compatibility mode a quoted identifier may
@@ -141,13 +144,13 @@ watch(() => result.value?.id, () => {
       <details><summary>查看提交的 SQL</summary><pre>{{ result.sql }}</pre></details>
     </div>
     <div v-else-if="data?.columns.length && page" class="grid-host">
-      <DataGrid ref="grid" :key="result.id" :result="data" :profile="session.profile" :session-id="session.connection.sessionId"
+      <DataGrid ref="grid" :key="result.id" :result="data" :profile="session.profile" :session-id="session.connection.sessionId" :main-busy="mainBusy" :transfer-busy="!!session.busy"
         :table="tab.kind === 'table' && !changedDialect ? tab.table : undefined" :description="tab.description"
         :loading-columns="tab.loadingColumns" :columns-error="tab.columnsError"
         :previous-session="!!tab.tableSessionId && tab.tableSessionId !== session.connection.sessionId"
         @reload-columns="emit('reloadColumns')"
         :source-sql="result.title === '执行计划' || changedDialect ? '' : result.sql" :busy="busy" :references="references"
-        :page="page.number" :can-previous="result.page > 0" :in-transaction="session.transaction"
+        :page="page.number" :can-previous="result.page > 0" :in-transaction="tab.mode === 'independent' ? !!tab.transaction : session.transaction"
         @refresh="emit('refresh')" @next="emit('flip', 1)" @previous="emit('flip', -1)"
         @sql="text => emit('sql', text)" @running="active => emit('running', active)"
         @sort="clause => emit('sort', clause)" @filter="clause => emit('filter', clause)"
@@ -159,10 +162,10 @@ watch(() => result.value?.id, () => {
     <div v-else-if="data" class="result-info">
       <CheckCircle2 class="succeeded" :size="24" />
       <b>{{ data.affected >= 0 ? '影响 ' + data.affected.toLocaleString() + ' 行' : '执行成功' }}</b>
-      <small>{{ data.message || (session.transaction ? '当前事务尚未提交' : '语句未返回结果集') }}</small>
+      <small>{{ data.message || ((tab.mode === 'independent' ? tab.transaction : session.transaction) ? '当前事务尚未提交' : '语句未返回结果集') }}</small>
     </div>
-    <div v-else-if="session.busy" class="result-info">
-      <LoaderCircle :size="20" class="db-spin" /><span>{{ session.busy }}…</span>
+    <div v-else-if="runningLabel" class="result-info">
+      <LoaderCircle :size="20" class="db-spin" /><span>{{ runningLabel }}…</span>
     </div>
     <div v-else class="result-info">
       <Table2 :size="23" />

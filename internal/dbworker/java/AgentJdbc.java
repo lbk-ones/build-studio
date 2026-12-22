@@ -71,6 +71,7 @@ public final class AgentJdbc {
                 }
             }
             reply.inTransaction = !disconnected && db.transaction;
+            reply.disconnected = disconnected;
             reply.compatibility = db.compatibility;
             active = null;
             data.send(output, reply);

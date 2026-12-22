@@ -154,6 +154,17 @@ final class DbSession {
             Matcher version = Pattern.compile("(?i)" + product + "\\s+([^\\s)]+)").matcher(build);
             if (version.find()) out.version = version.group(1);
         }
+        String sessionSQL = switch (engine) {
+            case "postgresql" -> "SELECT pg_backend_pid()";
+            case "sqlserver" -> "SELECT @@SPID";
+            case "mysql", "mariadb", "tidb" -> "SELECT CONNECTION_ID()";
+            default -> "";
+        };
+        if (!sessionSQL.isEmpty()) out.serverId = optional(() -> {
+            try (Statement s = conn.createStatement(); ResultSet r = s.executeQuery(sessionSQL)) {
+                return r.next() ? r.getString(1) : "";
+            }
+        },"");
         return withContext(out);
     }
 
@@ -244,6 +255,17 @@ final class DbSession {
     Reply execute(Operation op, Request req) throws Exception {
         op.timeout = req.timeout;
         op.check();
+        // A pool health check must never close a pending export or issue SQL
+        // inside the user's transaction.
+        if (req.action.equals("validate")) {
+            try {
+                if (conn.isClosed() || (!transaction && cursors.isEmpty() && !conn.isValid(req.timeout)))
+                    throw new SQLException("数据库连接检测失败","08003");
+            } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError unsupported) {
+                // Older drivers may not implement Connection.isValid.
+            }
+            return withContext(new Reply());
+        }
         // A cancelled controller may have missed the initial cursor ID.
         // Never let unrelated work enter the export's private transaction.
         if (exportCursor != null && !(exportCursor.equals(req.cursor)
@@ -251,12 +273,12 @@ final class DbSession {
         Reply out = switch (req.action) {
             case "begin","commit","rollback" -> changeTransaction(req.action);
             case "fetch","release" -> fetch(op,req);
-            case "query","batch","explain","export","browse" -> {
+            case "query","pooledRead","batch","explain","export","browse" -> {
                 boolean explain = req.action.equals("explain");
                 boolean batch = req.action.equals("batch");
                 boolean export = req.action.equals("export");
                 boolean browse = req.action.equals("browse");
-                SqlText.Parsed parsed = SqlText.single(req.sql,engine,compatibility,readOnly || export || browse,explain,batch);
+                SqlText.Parsed parsed = SqlText.single(req.sql,engine,compatibility,readOnly || export || browse || req.action.equals("pooledRead"),explain,batch);
                 String sql = parsed.sql();
                 if (export && !parsed.verb().equals("SELECT"))
                     throw new SQLException("全量导出仅支持单条 SELECT 查询");

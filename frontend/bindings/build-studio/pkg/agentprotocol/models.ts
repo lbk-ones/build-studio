@@ -32,6 +32,25 @@ export interface DBColumn {
 }
 
 /**
+ * DBConnectionInfo is returned on demand only to the owning workspace.
+ */
+export interface DBConnectionInfo {
+    "workerId": string;
+    "lane": string;
+    "label": string;
+    "operationId": string;
+    "sql": string;
+    "serverId": string;
+    "busy": boolean;
+    "inTransaction": boolean;
+    "cursors": number;
+    "elapsedMs": number;
+    "lastActive": number;
+    "createdAt": number;
+    "stopping": boolean;
+}
+
+/**
  * DBForeignKey lists local and referenced columns in constraint order.
  * Catalog, Schema and Table identify the referenced object.
  */
@@ -61,10 +80,28 @@ export interface DBObject {
 }
 
 /**
+ * Zero values keep existing connection profiles on the defaults.
+ */
+export interface DBPoolSettings {
+    "maxConnections"?: number;
+    "idleMinutes"?: number;
+    "acquireSeconds"?: number;
+    "validationSeconds"?: number;
+    "cancelSeconds"?: number;
+    "disableReconnect"?: boolean;
+}
+
+/**
  * DBRequest carries typed parameters separately from SQL. A nil cell means
  * SQL NULL. Strings preserve precision for decimals and 64-bit identifiers.
  */
 export interface DBRequest {
+    "sticky"?: boolean;
+    "lane"?: string;
+    "label"?: string;
+    "operationId"?: string;
+    "workerId"?: string;
+    "lastActive"?: number;
     "action": string;
     "sql": string;
     "catalog": string;
@@ -82,6 +119,16 @@ export interface DBRequest {
 }
 
 export interface DBResponse {
+    "workerId"?: string;
+    "resetRequired"?: boolean;
+    "invalidCursors"?: string[] | null;
+    "pooled"?: boolean;
+    "lane"?: string;
+    "lost"?: boolean;
+    "transactionLost"?: boolean;
+    "connections"?: DBConnectionInfo[] | null;
+    "maxConnections"?: number;
+    "lostLanes"?: string[] | null;
     "readOnly": boolean;
     "sessionId": string;
     "cursor": string;
@@ -109,6 +156,7 @@ export interface DBResponse {
 }
 
 export interface DatabasePolicy {
+    "pooled"?: boolean;
     "jdbcOptions"?: boolean;
     "enabled": boolean;
     "readOnly": boolean;

@@ -30,6 +30,9 @@
 .script-close:disabled { opacity: .5; cursor: default; }
 .tabs-head > .db-divider { margin-left: auto; }
 .db-divider { height: 15px; width: 1px; background: #dce0eb; margin-inline: 4px; flex-shrink: 0; }
+.mode-option { display: grid; gap: 2px; padding-block: 4px; line-height: 1.5; }
+.mode-option small { font-size: 12px; color: var(--muted); }
+.db-status .stop { color: #b22542; }
 .commit { color: #0b7651; }
 .rollback, .db-status .manual { color: #aa6512; }
 .action-bar, .filter-bar { border-bottom: 1px solid var(--line); padding-block: 5px; min-height: 38px; flex-wrap: wrap; }

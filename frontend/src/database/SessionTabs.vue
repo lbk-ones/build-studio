@@ -138,7 +138,7 @@ function tabKey(e: KeyboardEvent, index: number) {
           <CircleAlert v-else-if="item.expired" :size="14" class="expired" aria-label="已断开" />
           <i v-else class="session-dot" :style="{ backgroundColor: item.profile.color || '#159469' }" />
           <span class="truncate">{{ item.profile.name }}</span>
-          <GitBranch v-if="item.transaction && !item.expired" class="transaction" :size="13" aria-label="事务中" />
+          <GitBranch v-if="(item.transaction || item.independentTransaction) && !item.expired" class="transaction" :size="13" aria-label="事务中" />
           <button class="db-btn" :disabled="!!item.busy || item.closing" :tabindex="item.profile.id === tabStop ? 0 : -1"
             :aria-label="'断开 ' + item.profile.name" title="断开连接" @click.stop="emit('disconnect', item)"><X :size="13" /></button>
         </div>
@@ -158,7 +158,7 @@ function tabKey(e: KeyboardEvent, index: number) {
         <span>{{ matches.length }} / {{ sessions.length }}</span>
       </label>
       <div :id="listId" role="listbox" class="session-options" aria-label="切换连接">
-        <button v-for="({ profile, busy, closing, expired, transaction }, i) in matches" :key="profile.id"
+        <button v-for="({ profile, busy, closing, expired, transaction, independentTransaction }, i) in matches" :key="profile.id"
           :id="listId + '-' + i" type="button" role="option" tabindex="-1"
           :aria-selected="profile.id === modelValue" :data-current="cursor === i"
           :title="[profile.name, profile.driverId, agentName(profile.agentId)].join(' · ')"
@@ -170,7 +170,7 @@ function tabKey(e: KeyboardEvent, index: number) {
           </span>
           <span v-if="closing">断开中</span>
           <span v-else-if="expired" class="expired"><CircleAlert :size="13" />已断开</span>
-          <span v-else-if="transaction" class="transaction"><GitBranch :size="13" />事务中</span>
+          <span v-else-if="transaction || independentTransaction" class="transaction"><GitBranch :size="13" />事务中</span>
           <span v-else-if="busy"><LoaderCircle :size="13" class="db-spin" />执行中</span>
           <Check v-if="profile.id === modelValue" :size="15" />
         </button>

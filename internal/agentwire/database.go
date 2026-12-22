@@ -14,6 +14,7 @@ import (
 // DatabaseEndpoint is deliberately narrower than a JDBC URL. The Agent
 // constructs the URL and resolves the class path using its own catalog.
 type DatabaseEndpoint struct {
+	Pool               p.DBPoolSettings  `json:"pool,omitzero"`
 	Engine             string            `json:"engine"`
 	DriverID           string            `json:"driverId"`
 	Host               string            `json:"host"`

@@ -20,6 +20,7 @@ import (
 // Config is constructed by the Agent from its own JDK and verified driver store.
 // Java, Jars, URL and Properties must never come directly from a remote caller.
 type Config struct {
+	CancelGrace                                                  time.Duration
 	TrustedCertificate                                           string
 	Java, CacheDir, Engine, URL, Class, User, Password, Database string
 	Jars                                                         []string
@@ -28,12 +29,13 @@ type Config struct {
 }
 
 type Session struct {
-	in, out   *os.File
-	stop      context.CancelFunc
-	done      chan struct{}
-	closeOnce sync.Once
-	gate      chan struct{}
-	nextID    uint32 // protected by gate
+	cancelGrace time.Duration
+	in, out     *os.File
+	stop        context.CancelFunc
+	done        chan struct{}
+	closeOnce   sync.Once
+	gate        chan struct{}
+	nextID      uint32 // protected by gate
 }
 
 // DriverJVMOptions returns process-local options for the selected JDBC driver.
@@ -104,7 +106,10 @@ func Open(ctx context.Context, cfg Config) (*Session, p.DBResponse, error) {
 	args = append(args, DriverJVMOptions(cfg.Class)...)
 	args = append(args, "-cp", strings.Join(classpath, string(os.PathListSeparator)), "AgentJdbc")
 	life, stop := context.WithCancel(context.Background())
-	s := &Session{in: in, out: out, stop: stop, done: make(chan struct{}), gate: make(chan struct{}, 1)}
+	if cfg.CancelGrace <= 0 {
+		cfg.CancelGrace = 10 * time.Second
+	}
+	s := &Session{in: in, out: out, stop: stop, done: make(chan struct{}), gate: make(chan struct{}, 1), cancelGrace: cfg.CancelGrace}
 	go func() {
 		_ = process.RunWithInput(life, java, dir, args, javaEnv, stdin, stdout, io.Discard)
 		stop()
@@ -117,7 +122,7 @@ func Open(ctx context.Context, cfg Config) (*Session, p.DBResponse, error) {
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	res, err := s.exchange(ctx, 0, payload)
+	res, err := s.exchange(ctx, 0, payload, 0)
 	if err != nil {
 		s.Close()
 		return nil, res, err
@@ -126,6 +131,9 @@ func Open(ctx context.Context, cfg Config) (*Session, p.DBResponse, error) {
 }
 
 func (s *Session) Done() <-chan struct{} { return s.done }
+
+// Abort only this physical connection. Unlike Close, it never waits for JDBC.
+func (s *Session) Abort() { s.stop() }
 
 // Close requests a rollback and closes all cursors. Kill a wedged driver tree.
 func (s *Session) Close() {
@@ -144,7 +152,7 @@ var errClosed = errors.New("数据库连接已关闭，请重新连接")
 func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, error) {
 	var empty p.DBResponse
 	switch req.Action {
-	case "query", "browse", "export", "fetch", "release", "batch", "begin", "commit", "rollback",
+	case "validate", "pooledRead", "query", "browse", "export", "fetch", "release", "batch", "begin", "commit", "rollback",
 		"catalogs", "schemas", "tables", "objects", "describe", "ddl", "explain":
 	default:
 		return empty, errors.New("不支持的数据库操作")
@@ -178,7 +186,7 @@ func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, erro
 	case <-ctx.Done():
 		return empty, ctx.Err()
 	case <-s.done:
-		return empty, errClosed
+		return p.DBResponse{Lost: true}, errClosed
 	case s.gate <- struct{}{}:
 	}
 	defer func() { <-s.gate }()
@@ -187,10 +195,15 @@ func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, erro
 	if err != nil {
 		return empty, err
 	}
-	return s.exchange(ctx, s.nextID, payload)
+	grace := s.cancelGrace
+	if req.Action == "validate" {
+		// A health probe never runs on a transaction or a live cursor.
+		grace = 0
+	}
+	return s.exchange(ctx, s.nextID, payload, grace)
 }
 
-func (s *Session) exchange(ctx context.Context, id uint32, payload []byte) (p.DBResponse, error) {
+func (s *Session) exchange(ctx context.Context, id uint32, payload []byte, grace time.Duration) (p.DBResponse, error) {
 	var res p.DBResponse
 	if err := ctx.Err(); err != nil {
 		return res, err
@@ -212,7 +225,7 @@ func (s *Session) exchange(ctx context.Context, id uint32, payload []byte) (p.DB
 	case <-ctx.Done():
 		// Never interleave cancellation with a partially written request.
 		// The watchdog covers both blocked pipe writes and stuck JNI drivers.
-		watchdog := time.AfterFunc(1500*time.Millisecond, s.stop)
+		watchdog := time.AfterFunc(grace, s.stop)
 		<-sent
 		if id == 0 {
 			s.stop()
@@ -220,13 +233,17 @@ func (s *Session) exchange(ctx context.Context, id uint32, payload []byte) (p.DB
 			_, _ = s.in.Write(encodeCancel(id))
 		}
 		err = <-result
-		watchdog.Stop()
+		if !watchdog.Stop() && err == nil {
+			// The reply raced a forced abort. Keep the server's diagnostics,
+			// but never advertise this connection as reusable.
+			res.Lost = true
+		}
 		if err != nil {
 			s.stop()
 			if id == 0 {
 				return p.DBResponse{}, ctx.Err()
 			}
-			return p.DBResponse{}, fmt.Errorf("%w，驱动未及时响应，已断开连接，请确认操作结果", ctx.Err())
+			return p.DBResponse{Lost: true}, fmt.Errorf("%w，驱动未及时响应，已终止当前物理连接，请确认操作结果", ctx.Err())
 		}
 		if res.Error != "" {
 			return res, fmt.Errorf("%w: %s", ctx.Err(), res.Error)
@@ -234,7 +251,7 @@ func (s *Session) exchange(ctx context.Context, id uint32, payload []byte) (p.DB
 	}
 	if err != nil {
 		s.stop()
-		return p.DBResponse{}, fmt.Errorf("%w（请检查 JDK 17+、驱动和内存，大查询请按主键范围分批）: %v", errClosed, err)
+		return p.DBResponse{Lost: true}, fmt.Errorf("%w（请检查 JDK 17+、驱动和内存，大查询请按主键范围分批）: %v", errClosed, err)
 	}
 	res.ElapsedMS = time.Since(started).Milliseconds()
 	if res.Error != "" {

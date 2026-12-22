@@ -12,22 +12,64 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
-// All fields are protected by agentConnections.mu. There is only one in-flight
-// statement on each JDBC connection. Cancellation targets its correlation ID,
-// never whichever operation happens to run next.
+// All fields are protected by agentConnections.mu. A workspace can own several
+// JDBC connections. Each pending call keeps its own wire ID and cancellation.
 type databaseHandle struct {
 	profileID string
-	active    string
+	active    map[string]*databasePending
 	engine    string
 	transfer  *databaseTransfer
+	closing   bool
+	pooled    bool
+	pool      p.DBPoolSettings
 }
 
 type databasePending struct {
-	local    *agentruntime.DatabaseExecutor
-	cancel   context.CancelFunc
-	transfer *databaseTransfer
-	response chan agentwire.DatabaseResult
-	progress func(agentwire.DatabaseDownload)
+	local       *agentruntime.DatabaseExecutor
+	cancel      context.CancelFunc
+	transfer    *databaseTransfer
+	response    chan agentwire.DatabaseResult
+	progress    func(agentwire.DatabaseDownload)
+	operationID string
+	control     bool
+	legacy      bool
+	pooled      bool
+	pool        p.DBPoolSettings
+}
+
+// The executor serializes work on a physical connection and routes cursors.
+// Older callers omit both lane and operation ID and expect concurrent calls
+// on the same main connection to fail immediately.
+func (h *databaseHandle) reserveRun(req *p.DBRequest, work *databasePending) error {
+	if req == nil {
+		return errors.New("缺少数据库请求")
+	}
+	switch req.Action {
+	case "forceOperation", "connections", "closeWorker", "resetLane", "releaseLane":
+		work.control = true
+	}
+	work.pooled, work.pool = h.pooled, h.pool
+	work.legacy = !work.control && req.Lane == "" && req.OperationID == ""
+	if !work.control {
+		work.operationID = req.OperationID
+	}
+	if !h.pooled {
+		if work.control || req.Lane != "" || req.WorkerID != "" || req.LastActive != 0 {
+			return errors.New("此 Agent 不支持多连接管理，请先升级")
+		}
+		// Retain the ID for controller-side cancellation only.
+		req.OperationID, req.Label = "", ""
+		req.Sticky = false
+	}
+	for _, current := range h.active {
+		if !h.pooled || work.legacy && current.legacy {
+			return errors.New("当前数据库连接正在执行其他操作")
+		}
+		if work.operationID != "" && work.operationID == current.operationID {
+			return errors.New("数据库操作标识重复")
+		}
+	}
+	return nil
 }
 
 func (s *Studio) SetDatabaseExpired(fn func(string)) {
@@ -179,12 +221,23 @@ func (s *Studio) reserveDatabase(agentID, profileID, binding, id string, req age
 		case binding != "" && link.dbBinding != binding:
 			return nil, errors.New("Agent 连接已变更，请等待重连")
 		}
+		if req.Endpoint != nil && !link.dbPolicy.Pooled {
+			// Keep saved settings intact when connecting to an older Agent.
+			req.Endpoint.Pool = p.DBPoolSettings{}
+		}
 	}
 	switch {
 	case session != nil && session.transfer != work.transfer:
 		return nil, errors.New("数据库会话正在导入或导出，请先结束数据传输")
-	case session != nil && session.active != "" && req.Operation != "close":
-		return nil, errors.New("当前数据库连接正在执行其他操作")
+	case session != nil && session.closing:
+		return nil, errDatabaseGone
+	case req.Operation == "run":
+		if err := session.reserveRun(req.Request, work); err != nil {
+			return nil, err
+		}
+	case req.Operation == "close":
+		session.closing = true
+		work.control = true
 	}
 	if link.dbPending == nil {
 		link.dbPending = make(map[string]*databasePending)
@@ -193,11 +246,13 @@ func (s *Studio) reserveDatabase(agentID, profileID, binding, id string, req age
 		link.databases = make(map[string]*databaseHandle)
 	}
 	if req.Operation == "open" {
-		session = &databaseHandle{profileID: profileID, engine: req.Endpoint.Engine}
+		work.control = true
+		session = &databaseHandle{profileID: profileID, engine: req.Endpoint.Engine,
+			active: make(map[string]*databasePending), pool: req.Endpoint.Pool.Effective()}
 		link.databases[req.SessionID] = session
 	}
 	if session != nil {
-		session.active = id
+		session.active[id] = work
 	}
 	link.dbPending[id] = work
 	if link == g.localDB {
@@ -214,13 +269,6 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 		return result, err
 	}
 	id := p.ID()
-	msg, err := p.Message(p.DatabaseCall, id, req)
-	if err != nil {
-		return result, err
-	}
-	if len(msg.Payload) > p.DatabasePayloadLimit {
-		return result, errors.New("数据库请求过大，请缩短 SQL 或减少单批行数")
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	work := &databasePending{response: make(chan agentwire.DatabaseResult, 1), progress: progress, cancel: cancel}
@@ -239,8 +287,11 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 		g.mu.Lock()
 		delete(link.dbPending, id)
 		var expired func(string)
-		if handle := link.databases[req.SessionID]; handle != nil && handle.active == id {
-			handle.active = ""
+		if handle := link.databases[req.SessionID]; handle != nil && handle.active[id] == work {
+			delete(handle.active, id)
+			if req.Operation == "open" {
+				handle.pooled = result.Response.Pooled
+			}
 			if invalidate || req.Operation == "close" || req.Operation == "open" && err != nil {
 				delete(link.databases, req.SessionID)
 				if invalidate {
@@ -255,6 +306,18 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 			expired(req.SessionID)
 		}
 	}()
+	// Encode after capability negotiation, including legacy field removal.
+	msg, err := p.Message(p.DatabaseCall, id, req)
+	if err != nil {
+		return result, err
+	}
+	if len(msg.Payload) > p.DatabasePayloadLimit {
+		return result, errors.New("数据库请求过大，请缩短 SQL 或减少单批行数")
+	}
+	// A stop during encoding (e.g. a large batch) can still prevent dispatch.
+	if req.Operation == "run" && ctx.Err() != nil {
+		return result, ctx.Err()
+	}
 	if local {
 		stop := context.AfterFunc(link.ctx, cancel)
 		defer stop()
@@ -275,6 +338,11 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 			seconds = 30
 		}
 		timeout = time.Duration(min(seconds, 600)+15) * time.Second
+		if work.pooled {
+			// The query deadline starts after a connection has been obtained
+			// and validated. Give the Agent time to complete its own watchdog.
+			timeout += time.Duration(work.pool.AcquireSeconds+work.pool.ValidationSeconds+work.pool.CancelSeconds) * time.Second
+		}
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -301,7 +369,11 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 		// the session reserved until the acknowledgement so an immediate
 		// ROLLBACK cannot race the previous statement. A successful reply can
 		// win the cancellation race, including a completed BEGIN or COMMIT.
-		timer.Reset(5 * time.Second)
+		grace := 5 * time.Second
+		if work.pooled {
+			grace += time.Duration(work.pool.CancelSeconds) * time.Second
+		}
+		timer.Reset(grace)
 		select {
 		case result = <-work.response:
 			if result.Response.Error != "" {
@@ -311,6 +383,11 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 		case <-link.ctx.Done():
 			return result, disconnected
 		case <-timer.C:
+			if work.pooled {
+				// A missing acknowledgement says nothing about other physical
+				// connections. Never close the workspace or replay this SQL.
+				return result, fmt.Errorf("%w，未确认停止结果，请在连接管理中核对操作及事务状态", err)
+			}
 			invalidate = true
 			err = fmt.Errorf("%w，未确认停止结果，连接已失效，请核对数据库状态", err)
 		}
@@ -339,6 +416,12 @@ func (s *Studio) DatabaseInstall(ctx context.Context, agentID, driverID string, 
 }
 
 func (s *Studio) DatabaseRun(ctx context.Context, id string, req p.DBRequest) (p.DBResponse, error) {
+	if req.Action == "cancelOperation" {
+		if req.OperationID == "" {
+			return p.DBResponse{}, errors.New("请指定要停止的数据库操作")
+		}
+		return p.DBResponse{SessionID: id}, s.cancelDatabaseOperation(id, req.OperationID)
+	}
 	result, err := s.databaseCall(ctx, "", "", "", agentwire.DatabaseRequest{Operation: "run", SessionID: id, Request: &req}, nil)
 	return result.Response, err
 }
@@ -352,25 +435,31 @@ func (s *Studio) DatabaseClose(ctx context.Context, id string) error {
 }
 
 func (s *Studio) DatabaseCancel(id string) error {
+	return s.cancelDatabaseOperation(id, "")
+}
+
+func (s *Studio) cancelDatabaseOperation(id, operationID string) error {
 	g := s.agents
 	g.mu.Lock()
-	_, link, session := g.findDatabase(id)
-	if session == nil || session.active == "" {
-		g.mu.Unlock()
+	defer g.mu.Unlock()
+	_, _, session := g.findDatabase(id)
+	if session == nil {
 		return nil
 	}
-	job := session.active
-	if link == g.localDB {
-		work := link.dbPending[job]
-		g.mu.Unlock()
-		if work != nil {
-			work.cancel()
+	var target *databasePending
+	for _, call := range session.active {
+		if call.control || operationID != "" && call.operationID != operationID {
+			continue
 		}
-		return nil
+		if target != nil {
+			return errors.New("多个数据库操作正在执行，请指定要停止的操作")
+		}
+		target = call
 	}
-	g.mu.Unlock()
-	if err := agentwire.Send(link.ctx, link.conn, p.DatabaseCancel, job, struct{}{}); err != nil {
-		return fmt.Errorf("发送停止请求失败: %w", err)
+	if target != nil {
+		// databaseCall sends the remote cancellation after its own request
+		// frame. A rapid stop must never overtake the matching wire call.
+		target.cancel()
 	}
 	return nil
 }

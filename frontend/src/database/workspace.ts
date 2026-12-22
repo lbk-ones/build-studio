@@ -1,6 +1,7 @@
 import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { errorText } from '../studio'
 import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response, type Script } from './api'
+import { operationID, useDatabaseJobs, type Job } from './databaseJobs'
 import { dialect, objectKey, quote, sqlEngine, tableSQL } from './dialect'
 import { appendPage, defaultPageSize, dropCursor, makeResult, resizeCachedPages, touch, trimResults, type Result } from './paging'
 import { parseOrder } from './gridSql'
@@ -13,9 +14,17 @@ export interface Session {
   busy: string
   expired: boolean
   transaction: boolean
+  independentTransaction?: boolean
+  unconfirmed?: boolean
+  reconnecting?: boolean
   drafts: boolean
   closing: boolean
 }
+export function canAutoReconnect(session: Session) {
+  return session.expired && !session.closing && !session.busy && !session.transaction && !session.independentTransaction &&
+    !session.unconfirmed && !session.profile.pool?.disableReconnect && session.profile.database !== ':memory:'
+}
+
 export interface QueryLog {
   sql: string
   scope: string
@@ -26,7 +35,12 @@ export interface QueryLog {
   mode: string
 }
 export type Detail = 'columns' | 'indexes' | 'foreignKeys' | 'ddl'
+export type ConnectionMode = 'auto' | 'shared' | 'independent'
 export type Tab = {
+  mode?: ConnectionMode
+  transaction?: boolean
+  context?: { catalog: string, schema: string }
+  notice?: string
   id: number
   title: string
   origin: string
@@ -109,22 +123,31 @@ export function useWorkspace(session: Session) {
   const history = ref<QueryLog[]>([])
   const pageSize = ref(defaultPageSize)
   const timeout = ref(60)
-  const gridBusy = ref(false)
-  const cancelled = ref(false)
-  const refreshing = ref(false)
+  const { jobs, busy: running, mainBusy, currentJob, gridBusy, pooled, parallel, navigationBlocked, metadataBlocked,
+    cancelled, refreshing, issue, task, cancelJob, stop, setGridBusy: gridRunning } = useDatabaseJobs(session, tab)
   const metadataBusy = ref(0)
-  const issue = ref('')
+  const metadataLocked = computed(() => !parallel.value && !!metadataBusy.value)
   const objectsRevision = ref(0)
   const columns = shallowRef(new Map<string, Column[]>())
-  const busy = computed(() => !!session.busy || session.closing || session.expired)
-  const navigationBlocked = computed(() => gridBusy.value || session.closing || session.expired)
   const waiting = shallowRef<Tab>()
   const readOnly = computed(() => session.profile.readOnly || session.connection.readOnly)
   const allResults = () => [...tabs.value, ...closedScripts.value].flatMap(item => item.results)
+  const metaLane = computed(() => parallel.value ? 'meta' : '')
+  const sharedContext = ref(false)
+  const defaultContext = () => ({ catalog: session.connection.catalog, schema: session.connection.schema })
+  const initialContext = shallowRef(defaultContext())
+  const changingTransaction = ref(false)
+  const lost = ref(new Set<string>())
+  const transactionLane = (item?: Tab) => parallel.value && item?.mode === 'independent' ? 'pin:' + item.id : ''
+  const activeLane = computed(() => transactionLane(tab.value))
+  const busy = computed(() => running.value || (!activeLane.value && tab.value?.kind !== 'object' && changingTransaction.value))
+  const transactionLost = computed(() => lost.value.has(activeLane.value))
+  const inTransaction = computed(() => activeLane.value ? !!tab.value?.transaction : session.transaction)
+  const transactionBlocked = computed(() => busy.value || transactionLost.value || (!activeLane.value && mainBusy.value))
+  watch(() => scripts.value.some(item => item.transaction), value => { session.independentTransaction = value }, { flush: 'sync' })
   let nextID = 0, nextQuery = 0
   let disposed = false
   let queue: Promise<unknown> = Promise.resolve()
-  let cancelling: Promise<void> | undefined
 
   function newTab(kind: Tab['kind'], sql = '', table?: DBObject, title = '', origin = '') {
     const id = ++nextID
@@ -146,76 +169,127 @@ export function useWorkspace(session: Session) {
   watch(() => sessionScripts.value.some(hasDraft),
     value => { session.drafts = value }, { flush: 'sync' })
 
-  // Each connection owns a single JDBC session. Serialize metadata, cursor
-  // cleanup and foreground requests without blocking work on other connections.
-  function request(req: Request, signal?: AbortSignal) {
+  function invalidateLane(lane: string, reason: string) {
+    for (const result of allResults()) {
+      if ((result.lane || '') !== lane) continue
+      dropCursor(result, reason)
+      result.refresh = undefined
+    }
+  }
+  function connectionLost(lane: string) {
+    lost.value.add(lane)
+    invalidateLane(lane, '连接已失效，旧游标无法继续翻页')
+  }
+  function updateState(lane: string, response: Response, release = false) {
+    if (response.invalidCursors?.length) {
+      const invalid = new Set(response.invalidCursors)
+      for (const item of allResults()) if (item.cursor && invalid.has(item.cursor))
+        dropCursor(item, '原连接已释放游标，请重新查询后继续翻页')
+    }
+    if (response.resetRequired) {
+      connectionLost(lane.startsWith('pin:') ? lane : '')
+      return
+    }
+    if (release) return
+    if (lane === 'meta' || lane.startsWith('read:')) return
+    if (response.transactionLost || (response.lost && (lane || session.transaction || sharedContext.value))) {
+      connectionLost(lane)
+      return
+    }
+    if (response.lost) {
+      invalidateLane(lane, '连接已失效，请重新查询')
+      sharedContext.value = false
+      session.connection = markRaw({ ...session.connection, ...initialContext.value })
+      return
+    }
+    if (lane) {
+      const owner = scripts.value.find(t => transactionLane(t) === lane)
+      if (owner) owner.transaction = response.inTransaction
+    } else session.transaction = response.inTransaction
+  }
+  // Legacy Agents expose one serial connection. New Agents own the physical
+  // queues and route all cursor operations by the opaque cursor ID.
+  function request(req: Request, job?: Job, signal?: AbortSignal) {
     const sessionId = session.connection.sessionId
+    const lane = req.lane ?? job?.lane ?? ''
     const send = async () => {
       if (disposed || session.expired || session.closing || sessionId !== session.connection.sessionId)
         throw new Error('会话已关闭，请重新连接')
-      if (signal?.aborted || (cancelled.value && req.action !== 'release')) throw new Error('已停止执行')
-      const abort = () => { void stop() }
+      if (signal?.aborted || job?.cancelled) throw new Error('已停止执行')
+      if (req.action !== 'release' && lost.value.has(lane)) throw new Error('原连接已失效，请核对事务状态后恢复连接')
+      const abort = () => { if (job) void cancelJob(job) }
+      const operationId = pooled.value ? operationID() : undefined
+      if (job) job.operationId = operationId
       signal?.addEventListener('abort', abort, { once: true })
       try {
-        const response = await db.run(sessionId, req)
+        const response = await db.run(sessionId, pooled.value ? { ...req, lane, operationId,
+          label: job?.item?.title?.slice(0, 100) || job?.label || (lane === 'meta' ? '对象浏览器' : '释放游标') } : req)
         if (sessionId !== session.connection.sessionId || disposed || session.expired) throw new Error('会话已失效')
-        session.transaction = response.inTransaction
+        updateState(response.lane ?? lane, response, req.action === 'release')
         if (!response.compatibility && session.connection.compatibility)
           return markRaw({ ...response, compatibility: session.connection.compatibility })
         return markRaw(response)
       } catch (error) {
-        if (error instanceof DatabaseError && sessionId === session.connection.sessionId) {
-          session.transaction = error.result.inTransaction
-        }
+        if (job?.write && !(error instanceof DatabaseError)) session.unconfirmed = true
+        if (error instanceof DatabaseError && sessionId === session.connection.sessionId && !session.expired)
+          updateState(error.result.lane ?? lane, error.result, req.action === 'release')
         throw error
-      } finally { signal?.removeEventListener('abort', abort) }
+      } finally {
+        if (job) job.operationId = undefined
+        signal?.removeEventListener('abort', abort)
+      }
     }
+    if (parallel.value) return send()
     const pending = queue.then(send)
     queue = pending.catch(() => {})
     return pending
   }
 
   async function metadata(req: Request) {
-    if (busy.value) throw new Error('会话正在使用，请稍后刷新')
+    if (metadataBlocked.value) throw new Error('会话正在使用，请稍后刷新')
     metadataBusy.value++
-    try { return await request(req) }
+    try { return await request(metaLane.value ? { ...req, lane: 'meta' } : req) }
     finally { metadataBusy.value-- }
   }
-  async function task(label: string, fn: () => Promise<void>, propagate = false) {
-    if (busy.value) return
-    session.busy = label
-    cancelled.value = false
-    issue.value = ''
-    try { await fn() }
-    catch (error) {
-      if (propagate) throw error
-      issue.value = errorText(error)
+  function transactionChanged(value: boolean, lane = '') {
+    if (!lane) session.transaction = value
+    for (const item of allResults()) {
+      if ((item.lane || '') === lane) dropCursor(item, '事务已切换，请重新查询后继续翻页')
     }
-    finally {
-      // Cancel is scoped to the JDBC session, so do not start another query
-      // until its acknowledgement has arrived.
-      if (cancelling) await cancelling
-      cancelling = undefined
-      session.busy = ''
-      cancelled.value = false
-    }
-  }
-  async function stop() {
-    if (!session.busy || gridBusy.value || cancelled.value) return
-    cancelled.value = true
-    const id = session.connection.sessionId
-    cancelling = Promise.resolve().then(async () => { await db.cancel(id) })
-      .catch(error => { issue.value = errorText(error) })
-    await cancelling
   }
   function setGridBusy(running: boolean) {
-    gridBusy.value = running
-    session.busy = running ? '数据处理' : ''
+    gridRunning(running)
+    if (!running && pooled.value && !session.expired) void checkConnections()
   }
-  function transactionChanged(value: boolean) {
-    session.transaction = value
-    for (const item of allResults()) dropCursor(item, '事务已切换，请重新查询后继续翻页')
+  function stopping(id: string) {
+    for (const job of jobs.values()) if (id && job.operationId === id) job.cancelled = true
   }
+  async function checkConnections() {
+    const sessionId = session.connection.sessionId
+    try {
+      const info = await db.run(sessionId, { action: 'connections' })
+      if (sessionId !== session.connection.sessionId) return
+      for (const lane of info.lostLanes ?? []) connectionLost(lane)
+    } catch (error) { issue.value = errorText(error) }
+  }
+  async function resetLane() {
+    const lane = activeLane.value
+    if (!lost.value.has(lane) || busy.value) return
+    await task('恢复连接', async job => {
+      await db.run(session.connection.sessionId, { action: 'resetLane', lane })
+      lost.value.delete(lane)
+      if (lane && job.item) {
+        job.item.transaction = false
+        job.item.context = undefined
+      } else {
+        session.transaction = false
+        sharedContext.value = false
+        session.connection = markRaw({ ...session.connection, ...initialContext.value })
+      }
+      resetMetadata()
+    }, false, lane)
+  }
+
   function release(cursor: string) {
     if (!cursor || session.expired) return
     void request({ action: 'release', cursor }).catch(() => {})
@@ -223,12 +297,36 @@ export function useWorkspace(session: Session) {
   function discard(items: Result[]) { items.forEach(item => release(item.cursor)) }
   function enforceLimits() { trimResults(allResults()).forEach(release) }
 
+  function releaseIndependent(item: Tab) {
+    const lane = transactionLane(item)
+    if (!lane || session.expired) return
+    void db.run(session.connection.sessionId, { action: 'releaseLane', lane })
+      .catch(error => { issue.value = errorText(error) })
+  }
+  function changeMode(item: Tab, mode: ConnectionMode) {
+    if (item.kind !== 'query' || item.transaction || jobs.has(item.id) || !parallel.value ||
+        mode === (item.mode ?? 'auto') || lost.value.has(transactionLane(item))) return
+    if (!transactionLane(item)) discard(item.results)
+    for (const entry of item.results) {
+      dropCursor(entry, '连接模式已切换，请重新查询后继续翻页')
+      entry.refresh = undefined
+    }
+    releaseIndependent(item)
+    item.mode = mode
+    item.context = undefined
+  }
+
   function closeTab(item: Tab) {
     const index = tabs.value.indexOf(item)
-    if (index < 0) return
-    discard(item.results)
+    if (index < 0 || item.transaction) return
+    if (!transactionLane(item)) discard(item.results)
+    releaseIndependent(item)
+    item.context = undefined
     if (item.kind === 'query') {
-      for (const entry of item.results) dropCursor(entry, '脚本已重新打开，请重新执行以继续翻页')
+      for (const entry of item.results) {
+        dropCursor(entry, '脚本已重新打开，请重新执行以继续翻页')
+        if (transactionLane(item)) entry.refresh = undefined
+      }
       closedScripts.value.unshift(item)
     }
     if (tab.value === item) current.value = tabs.value[index + 1]?.id ?? tabs.value[index - 1]?.id ?? 0
@@ -289,7 +387,7 @@ export function useWorkspace(session: Session) {
     const revision = columnRevision
     for (const table of tables) {
       const key = objectKey(table)
-      if (busy.value || revision !== columnRevision) break
+      if (metadataBlocked.value || revision !== columnRevision) break
       if (columns.value.has(key)) continue
       if (!probing.has(key)) {
         const job = metadata({ action: 'describe', ...objectRequest(table) })
@@ -303,7 +401,7 @@ export function useWorkspace(session: Session) {
     return columns.value
   }
 
-  async function readColumns(item: Tab) {
+  async function readColumns(item: Tab, job: Job) {
     const table = item.table
     if (!table || item.kind !== 'table') return
     const revision = columnRevision
@@ -312,7 +410,7 @@ export function useWorkspace(session: Session) {
     item.columnsError = ''
     item.loadingColumns = true
     try {
-      const response = await request({ action: 'describe', ...objectRequest(table) })
+      const response = await request({ action: 'describe', ...objectRequest(table), ...(metaLane.value && { lane: 'meta' }) }, job)
       if (stale()) return
       if (!completeColumns(response))
         throw new Error(response.message || '驱动返回的列定义不完整，请检查字段权限或元数据大小')
@@ -332,7 +430,7 @@ export function useWorkspace(session: Session) {
   async function reloadColumns(item: Tab) {
     if (item !== tab.value || item.kind !== 'table' || item.loadingColumns || busy.value) return
     if (item.tableSessionId && item.tableSessionId !== session.connection.sessionId) return
-    await task('读取列定义', () => readColumns(item))
+    await task('读取列定义', job => readColumns(item, job), false, metaLane.value, item)
   }
   function restoreVisibleColumns() {
     const item = tab.value
@@ -346,14 +444,14 @@ export function useWorkspace(session: Session) {
     const ddl = detail === 'ddl'
     if (!force && (ddl ? item.ddl : item.description)) { item.error = ''; return }
     const table = item.table
-    await task(ddl ? '读取 DDL' : '读取表结构', async () => {
+    await task(ddl ? '读取 DDL' : '读取表结构', async job => {
       item.error = ''
       try {
-        const response = await request({ action: ddl ? 'ddl' : 'describe', ...objectRequest(table) })
+        const response = await request({ action: ddl ? 'ddl' : 'describe', ...objectRequest(table) }, job)
         if (ddl) item.ddl = response
         else { item.description = response; cache(table, response) }
       } catch (error) { item.error = errorText(error) }
-    })
+    }, false, metaLane.value, item)
   }
 
   function log(sql: string, duration: number, error: string, mode: string, scope: string, inTransaction: boolean) {
@@ -363,13 +461,35 @@ export function useWorkspace(session: Session) {
     if (cut >= 0) history.value.splice(Math.max(1, cut))
   }
 
+  // Keep context-changing SQL and multi-statement scripts together. After a
+  // shared SET, USE or temporary object, even an unqualified SELECT must see
+  // the same connection. Explicitly pinned editors never lend their connection.
+  function executionLane(item: Tab, statements: Statement[]) {
+    if (!parallel.value) return ''
+    if (item.mode === 'independent') return transactionLane(item)
+    if (session.transaction || lost.value.has('') || item.mode === 'shared' || sharedContext.value || statements.length !== 1) return ''
+    const stmt = statements[0]
+    if (stmt.write || stmt.unsafeReplay || !/^(SELECT|WITH)$/.test(stmt.verb) ||
+        /[@#]|\b(?:LAST_INSERT_ID|IDENT_CURRENT|SCOPE_IDENTITY|CURRVAL|LASTVAL|ROW_COUNT|FOUND_ROWS|LAST_INSERT_ROWID|CURRENT_SETTING)\b/i.test(stmt.sql)) return ''
+    return 'read:' + item.id
+  }
+  function rememberContext(stmt: Statement) {
+    if (/^(?:USE|SET|RESET|DECLARE|PREPARE|ATTACH|BEGIN|START|ALTER|PRAGMA|EXEC|EXECUTE|CALL|DO|OPEN|LOCK)$/.test(stmt.verb) ||
+      /\b(?:TEMP|TEMPORARY|SET_CONFIG|NEXTVAL|SETVAL|PG_(?:TRY_)?ADVISORY_\w+|GET_LOCK)\b|[@#]/i.test(stmt.sql))
+      sharedContext.value = true
+  }
+  function contextFor(item?: Tab) {
+    return item?.mode === 'independent' ? item.context ?? initialContext.value : session.connection
+  }
+
   async function execute(item: Tab, statements: Statement[], mode: RunMode, applied = { filter: item.filter, order: item.order, fields: [] as string[] }) {
-    if (busy.value || !statements.length) return
+    if (busy.value || !statements.length || lost.value.has(transactionLane(item))) return
     if (item.kind === 'query') item.resultsCollapsed = false
     const total = statements.length
     const action = mode === 'explain' ? 'explain' : 'query'
     let changed = false
-    await task('执行 SQL', async () => {
+    const lane = executionLane(item, statements)
+    await task('执行 SQL', async job => {
       // SELECT * may return no rows. Describe separately to retain constraints,
       // key identity and generated-column flags for inserts into empty tables.
       const previous = item.results[item.selected]
@@ -377,28 +497,30 @@ export function useWorkspace(session: Session) {
       const cachedColumns = item.kind === 'table' && completeColumns(item.description,
         previous?.appliedFields?.length ? undefined : previous?.pages[previous.page]?.response)
       if (item.kind === 'table' && item.table && !cachedColumns) {
-        await readColumns(item)
-        if (waiting.value && waiting.value !== item) return
+        await readColumns(item, job)
+        if (job.cancelled || (waiting.value && waiting.value !== item)) return
       }
       discard(item.results)
       item.results = []
       item.selected = 0
-      for (let i = 0; i < total && !cancelled.value; i++) {
+      for (let i = 0; i < total && !job.cancelled; i++) {
         const { sql, verb, write } = statements[i]
-        const scope = sessionScope(session)
-        const inTransaction = session.transaction
-        session.busy = (action === 'explain' ? '执行计划' : '执行 SQL') + (total > 1 ? ` ${i + 1} / ${total}` : '')
+        const context = contextFor(item)
+        const scope = [context.catalog, context.schema].filter(Boolean).join(' / ') || session.profile.database || ''
+        const inTransaction = lane.startsWith('pin:') ? !!item.transaction : session.transaction
+        job.label = (action === 'explain' ? '执行计划' : '执行 SQL') + (total > 1 ? ` ${i + 1} / ${total}` : '')
         const title = mode === 'explain' ? '执行计划' : total > 1 ? `${i + 1} · ${verb}` : '结果'
         const started = performance.now()
         const entry = makeResult(title, sql)
         entry.pageSize = limit
+        entry.lane = lane
         if (item.kind === 'table') {
           entry.appliedFilter = applied.filter
           entry.appliedOrder = applied.order
           entry.appliedFields = applied.fields
         }
         if (item.kind === 'query') {
-          const { catalog, schema } = session.connection
+          const { catalog, schema } = contextFor(item)
           entry.scope = { catalog, schema }
           entry.references = statements[i].references
         }
@@ -418,18 +540,30 @@ export function useWorkspace(session: Session) {
               if (keys?.length) operation.sql += (sorted?.length ? ', ' : '\nORDER BY ') + keys.map(c => quote(engine.value, c.name)).join(', ')
             }
           }
-          const response = await request(operation)
+          if (!lane && mode !== 'explain') {
+            rememberContext(statements[i])
+            if (pooled.value && sharedContext.value) operation.sticky = true
+          }
+          job.write = write && mode !== 'explain'
+          const response = await request(operation, job)
+          job.write = false
           appendPage(entry, response)
           if (item.kind === 'table') {
             item.tableSessionId = session.connection.sessionId
-            if (!applied.fields.length && cachedColumns && !cancelled.value && !completeColumns(item.description, response)) await readColumns(item)
+            if (!applied.fields.length && cachedColumns && !job.cancelled && !completeColumns(item.description, response)) await readColumns(item, job)
           }
+          if (lane.startsWith('pin:') && (response.catalog || response.schema))
+            item.context = { catalog: response.catalog, schema: response.schema }
           if (action === 'query' && !write && !statements[i].unsafeReplay && /^(SELECT|WITH)$/.test(verb) && response.columns.length) {
-            const { sessionId, catalog, schema } = session.connection
+            const { sessionId } = session.connection
+            const { catalog, schema } = contextFor(item)
             entry.refresh = { operation, sessionId, catalog, schema }
           }
           if (write && mode !== 'explain' && !/^(INSERT|DELETE|UPDATE|MERGE|UPSERT|REPLACE)$/.test(verb)) changed = true
-          if (syncContext(response)) changed = true
+          if (!lane && syncContext(response)) {
+            sharedContext.value = true
+            changed = true
+          }
         } catch (error) {
           entry.error = errorText(error)
           entry.duration = Math.round(performance.now() - started)
@@ -440,18 +574,18 @@ export function useWorkspace(session: Session) {
         item.selected = item.results.length - 1
         enforceLimits()
         if (entry.error) {
-          if (i + 1 < total) issue.value = `第 ${i + 1} 条语句失败，剩余 ${total - i - 1} 条未执行`
+          if (i + 1 < total) item.notice = `第 ${i + 1} 条语句失败，剩余 ${total - i - 1} 条未执行`
           break
         }
       }
-      if (cancelled.value) issue.value = '已请求停止，请检查已完成的语句及事务状态'
-      if (total > 32 && !issue.value) issue.value = '仅保留最近 32 个结果集，可在历史中查看执行记录'
-    })
+      if (job.cancelled) item.notice = '已请求停止，请检查已完成的语句及事务状态'
+      if (total > 32 && !item.notice) item.notice = '仅保留最近 32 个结果集，可在历史中查看执行记录'
+    }, false, lane, item)
     if (changed) await resetMetadata()
   }
 
   async function resizeResult(entry: Result, limit: number) {
-    if (entry !== result.value || gridBusy.value || busy.value || metadataBusy.value ||
+    if (entry !== result.value || gridBusy.value || busy.value || metadataLocked.value ||
         !Number.isInteger(limit) || limit < 1 || limit > 1000 || limit === entry.pageSize) return
     issue.value = ''
     if (!entry.refresh) {
@@ -467,18 +601,21 @@ export function useWorkspace(session: Session) {
   }
 
   async function refreshResult(entry: Result, signal: AbortSignal, editing: () => boolean, newLimit?: number) {
-    if (busy.value || metadataBusy.value || editing() || signal.aborted) return false
+    if (busy.value || metadataLocked.value || editing() || signal.aborted) return false
     const source = entry.refresh
-    const { sessionId, catalog, schema } = session.connection
+    const { sessionId } = session.connection
+    const { catalog, schema } = contextFor(tab.value)
     const stale = () => signal.aborted || entry !== result.value || (!newLimit && entry.pages[entry.page]?.number !== 1) ||
       disposed || session.expired || session.closing || session.connection.sessionId !== sessionId
-    if (!source || stale() || (!newLimit && session.transaction) || source.sessionId !== sessionId ||
+    if (!source || stale() || (!newLimit && inTransaction.value) || source.sessionId !== sessionId ||
         source.catalog !== catalog || source.schema !== schema) throw new Error('连接或查询范围已改变，请重新查询')
     // Use only the original result's request, including server paging and
     // implicit key order. Preserve the last successful page on errors.
-    refreshing.value = !newLimit
-    session.busy = newLimit ? '调整每页行数' : '定时刷新'
-    try {
+    let updatedResult = false
+    const lane = !activeLane.value && (session.transaction || sharedContext.value) ? '' : entry.lane || ''
+    if (!lane && mainBusy.value && !newLimit) return false
+    await task(newLimit ? '调整每页行数' : '定时刷新', async job => {
+      job.refreshing = !newLimit
       const limit = newLimit ?? entry.pageSize
       let operation = { ...source.operation, limit, timeout: timeout.value }
       const table = tab.value?.table
@@ -488,11 +625,11 @@ export function useWorkspace(session: Session) {
         operation = { action: 'query', sql: entry.sql, limit, timeout: timeout.value }
         if (!session.transaction) Object.assign(operation, objectRequest(table), { action: 'browse' })
       }
-      const response = await request(operation, signal)
-      if (stale() || editing() || cancelled.value || !response.columns.length) {
+      const response = await request(operation, job, signal)
+      if (stale() || editing() || job.cancelled || !response.columns.length) {
         release(response.cursor)
         if (!response.columns.length) throw new Error('查询没有返回结果集，已暂停刷新')
-        return false
+        return
       }
       const previous = entry.cursor
       const updated = makeResult(entry.title, entry.sql)
@@ -500,6 +637,7 @@ export function useWorkspace(session: Session) {
       entry.page = 0
       entry.pageSize = limit
       source.operation = operation
+      entry.lane = lane
       entry.duration = updated.duration
       entry.cursor = updated.cursor
       entry.warning = entry.error = ''
@@ -507,16 +645,11 @@ export function useWorkspace(session: Session) {
       entry.pages = updated.pages
       if (previous !== entry.cursor) release(previous)
       const item = tab.value
-      if (item?.kind === 'table' && !entry.appliedFields?.length && item.description && !completeColumns(item.description, response)) await readColumns(item)
+      if (item?.kind === 'table' && !entry.appliedFields?.length && item.description && !completeColumns(item.description, response)) await readColumns(item, job)
       enforceLimits()
-      return true
-    } finally {
-      if (cancelling) await cancelling
-      cancelling = undefined
-      cancelled.value = false
-      session.busy = ''
-      refreshing.value = false
-    }
+      updatedResult = true
+    }, true, lane)
+    return updatedResult
   }
 
   async function browse(item: Tab, appliedFilter = item.filter, appliedOrder = item.order, fields: string[] = []) {
@@ -532,8 +665,8 @@ export function useWorkspace(session: Session) {
     item.sql = statements[0].sql
     await execute(item, statements, 'statement', { filter: appliedFilter, order: appliedOrder, fields })
   }
-  // One physical connection can execute one statement at a time. Switch
-  // immediately and coalesce rapid clicks without cancelling SQL or a transaction.
+  // Coalesce rapid navigation only when a legacy Agent or the shared
+  // transaction must finish first. A running tab already owns its request.
   async function activateTab(item: Tab) {
     if (gridBusy.value) return
     if (!tabs.value.includes(item)) {
@@ -548,15 +681,19 @@ export function useWorkspace(session: Session) {
       if (!completeColumns(item.description)) await reloadColumns(item)
       return
     }
-    if (busy.value) { waiting.value = item; return }
+    if (jobs.has(item.id)) return
+    if (busy.value || (mainBusy.value && item.kind === 'table' && (session.transaction || sharedContext.value))) {
+      waiting.value = item
+      return
+    }
     if (item.kind === 'object') await inspect(item)
     else await browse(item)
   }
-  watch([busy, current, navigationBlocked], () => {
+  watch([busy, current, navigationBlocked, mainBusy], () => {
     const next = waiting.value
     if (!next) { void restoreVisibleColumns(); return }
     if (navigationBlocked.value || current.value !== next.id) waiting.value = undefined
-    else if (!busy.value) void activateTab(next)
+    else if (!busy.value && !mainBusy.value) void activateTab(next)
   })
   async function openObject(table: DBObject, target: Detail | 'data') {
     if (navigationBlocked.value) return
@@ -579,9 +716,9 @@ export function useWorkspace(session: Session) {
       return
     }
     if (!selected.cursor) return
-    await task('读取下一页', async () => {
+    await task('读取下一页', async job => {
       try {
-        const response = await request({ action: 'fetch', cursor: selected.cursor, limit: selected.pageSize, timeout: timeout.value })
+        const response = await request({ action: 'fetch', cursor: selected.cursor, limit: selected.pageSize, timeout: timeout.value }, job)
         appendPage(selected, response)
         enforceLimits()
       } catch (error) {
@@ -589,12 +726,12 @@ export function useWorkspace(session: Session) {
         dropCursor(selected, '读取失败，请重新执行以继续翻页')
         throw error
       }
-    })
+    }, false, selected.lane)
   }
 
   let pendingTableChange = false
   async function runTableOperation(op: TableOperation, confirmation: string) {
-    if (busy.value || metadataBusy.value) throw new Error('连接正在使用，请稍后重试')
+    if (session.busy || busy.value || metadataBusy.value) throw new Error('连接正在使用，请稍后重试')
     const { table, kind } = op
     if (kind !== 'copy' && confirmation !== confirmationText) throw new Error('请手动输入“我确认”')
     function validate() {
@@ -611,7 +748,7 @@ export function useWorkspace(session: Session) {
     const currentTable = tab.value
     const priorPage = result.value
     let notice = ''
-    await task({ copy: '复制表', drop: '删除表', dropView: '删除视图', truncate: '清空表' }[kind], async () => {
+    await task({ copy: '复制表', drop: '删除表', dropView: '删除视图', truncate: '清空表' }[kind], async job => {
       // Some drivers hold a schema lock until the table's cursor is closed.
       if (kind !== 'copy') {
         for (const entry of related.flatMap(t => t.results)) {
@@ -624,7 +761,9 @@ export function useWorkspace(session: Session) {
       const started = performance.now()
       const scope = sessionScope(session)
       try {
-        const response = await request({ action: 'query', sql, timeout: timeout.value, limit: pageSize.value })
+        job.write = true
+        const response = await request({ action: 'query', sql, timeout: timeout.value, limit: pageSize.value }, job)
+        job.write = false
         log(sql, response.elapsedMs, '', 'statement', scope, op.transaction)
         notice = response.message
         if (response.cursor) release(response.cursor)
@@ -650,37 +789,54 @@ export function useWorkspace(session: Session) {
   }
 
   async function transaction(action: 'begin' | 'commit' | 'rollback') {
+    if (transactionBlocked.value) return
+    const lane = activeLane.value
     let changed = false
-    await task({ begin: '开启事务', commit: '提交事务', rollback: '回滚事务' }[action], async () => {
-      const response = await request({ action })
-      transactionChanged(response.inTransaction)
-      changed = syncContext(response)
+    await task({ begin: '开启事务', commit: '提交事务', rollback: '回滚事务' }[action], async job => {
+      job.write = true
+      if (!lane) changingTransaction.value = true
+      try {
+        const response = await request({ action }, job)
+        transactionChanged(response.inTransaction, lane)
+        if (lane) return
+        changed = syncContext(response)
+      } finally { if (!lane) changingTransaction.value = false }
       if (action !== 'begin') {
         if (pendingTableChange) { changed = true; pendingTableChange = false }
         for (const t of tabs.value) if (t.kind === 'table') t.results.forEach(r => {
           r.warning = '事务已结束，请刷新表数据'
         })
       }
-    })
+    }, false, lane)
     if (changed) resetMetadata()
   }
 
   watch(() => session.expired, expired => {
     if (expired) {
-      cancelled.value = true
+      if (sharedContext.value || lost.value.size || scripts.value.some(item => item.mode === 'independent' && item.context))
+        session.unconfirmed = true
       for (const item of allResults()) dropCursor(item, '会话已过期，请重新连接后执行')
     }
-  })
+  }, { flush: 'sync' })
   watch(() => session.connection.sessionId, () => {
     pendingTableChange = false
     waiting.value = undefined
-    cancelled.value = false
+    initialContext.value = defaultContext()
+    sharedContext.value = false
+    lost.value.clear()
+    for (const item of sessionScripts.value) {
+      item.transaction = false
+      item.context = undefined
+      if (!parallel.value) item.mode = 'auto'
+    }
     issue.value = ''
     resetMetadata()
   })
-  onScopeDispose(() => { disposed = true; cancelled.value = true })
+  onScopeDispose(() => { disposed = true; for (const job of jobs.values()) job.cancelled = true })
 
   return { engine, tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
+    jobs, mainBusy, currentJob, metadataLocked, metadataBlocked, pooled, parallel, transactionLost, transactionBlocked,
+    inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
     scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
     activateTab, navigationBlocked, waiting, refreshing, runTableOperation,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns,

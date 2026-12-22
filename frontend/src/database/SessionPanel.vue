@@ -19,7 +19,8 @@ import { refreshTasks } from './refreshTasks'
 import MockDialog from './MockDialog.vue'
 import TableTools from './TableTools.vue'
 import { isView, type TableAction } from './tableActions'
-import { closeTargets, completeColumns, type CloseMode, hasDraft, objectRequest, sessionScope, useWorkspace, type Session, type Tab } from './workspace'
+import ConnectionManager from './ConnectionManager.vue'
+import { type ConnectionMode, closeTargets, completeColumns, type CloseMode, hasDraft, objectRequest, sessionScope, useWorkspace, type Session, type Tab } from './workspace'
 import type { RunMode, Statement } from './sqlScript'
 import { resolveTable } from './sqlCompletion'
 import { templatesFor, type SQLTemplate } from './sqlTemplates'
@@ -41,6 +42,8 @@ provide('databaseActive', databaseActive)
 const emit = defineEmits<{ reconnect: [], disconnect: [] }>()
 const {
   activateTab, navigationBlocked, waiting, engine, tabs, tab, current, editor, result, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
+  jobs, mainBusy, currentJob, metadataLocked, metadataBlocked, pooled, parallel, transactionLost, transactionBlocked,
+  inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
   scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
   issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns, runTableOperation,
   metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshing, refreshResult, resizeResult, invalidateFolder,
@@ -60,7 +63,8 @@ const choosingScript = ref(false)
 const library = ref(false)
 const saveTarget = shallowRef<Tab>()
 const saving = ref(false)
-const closeBlocked = computed(() => saving.value || (!!props.session.busy && !refreshing.value))
+const closeBlocked = computed(() => saving.value || gridBusy.value)
+const canClose = (item: Tab) => !closeBlocked.value && !item.transaction && (!jobs.has(item.id) || (item.mode !== 'independent' && jobs.get(item.id)?.refreshing))
 const scriptName = ref('')
 const renameTarget = shallowRef<Tab>()
 const renameInput = ref<InputInstance>()
@@ -125,7 +129,10 @@ const first = computed(() => tab.value?.kind === 'query')
 const query = computed(() => first.value && !fullscreen.value)
 const showPreview = computed(() => previewOpen.value && query.value)
 const showList = computed(() => showScripts.value && !fullscreen.value && !showPreview.value)
-const scope = computed(() => sessionScope(props.session))
+const scope = computed(() => {
+  const { catalog, schema } = contextFor(tab.value)
+  return [catalog, schema].filter(Boolean).join(' / ') || sessionScope(props.session)
+})
 const contextLabel = computed(() => [profile.value.name, scope.value].filter(Boolean).join(' · '))
 const differentScope = computed(() => first.value && !!tab.value?.origin && tab.value.origin !== scope.value)
 const mainRows = computed(() => {
@@ -249,8 +256,14 @@ function insert(text: string) {
 }
 function run(mode: RunMode, statements: Statement[]) {
   const target = tab.value
-  if (busy.value || target?.kind !== 'query') return
+  if (busy.value || transactionLost.value || target?.kind !== 'query') return
+  const originalSession = props.session.connection.sessionId
+  const originalTransaction = inTransaction.value
   const go = () => {
+    if (target !== tab.value || originalSession !== props.session.connection.sessionId || originalTransaction !== inTransaction.value) {
+      issue.value = '连接或事务状态已改变，请重新确认后执行'
+      return
+    }
     fullscreen.value = false
     target.origin = scope.value
     void execute(target, statements, mode)
@@ -266,7 +279,7 @@ function run(mode: RunMode, statements: Statement[]) {
     title: '确认执行 SQL',
     body: (differentScope.value ? `这段 SQL 来自 ${target.origin}。` : '') +
       `将在 ${contextLabel.value} 执行 ${statements.length} 条语句，其中 ${writes.length} 条可能修改数据或结构。` +
-      (props.session.transaction ? '当前已开启事务，部分数据库可能自动提交 DDL。' : '当前为自动提交模式，已执行的修改可能无法撤销。'),
+      (inTransaction.value ? '当前已开启事务，部分数据库可能自动提交 DDL。' : '当前为自动提交模式，已执行的修改可能无法撤销。'),
     code: writes.map(stmt => stmt.sql).join(';\n\n'), action: '执行', run: go,
   }
 }
@@ -305,7 +318,16 @@ watchEffect(cleanup => {
 function askClose(item: Tab, mode: CloseMode = 'current') {
   contextMenu.value = undefined
   if (closeBlocked.value) return
-  closeTargets(tabs.value, item, mode).forEach(closeTab)
+  const targets = closeTargets(tabs.value, item, mode)
+  if (targets.some(t => !canClose(t))) {
+    issue.value = '请先停止目标标签中的操作，并提交或回滚独立事务'
+    return
+  }
+  const pinned = targets.filter(t => t.mode === 'independent')
+  const run = () => { if (targets.every(canClose)) targets.forEach(closeTab) }
+  if (!pinned.length) return run()
+  modal.value = { title: '关闭独立连接', body: '将释放这些脚本的独立连接，临时表和会话变量会丢失。',
+    code: pinned.map(t => t.title).join('\n'), action: '关闭', run }
 }
 function removeClosed() {
   const items = closedScripts.value
@@ -359,12 +381,53 @@ function applyRename() {
   const item = renameTarget.value
   if (item) void persist(item, scriptName.value.trim(), item.script)
 }
+const connectionModes = [
+  { key: 'auto', label: '自动分配', detail: '普通读查询可并行，写入和事务使用共享连接' },
+  { key: 'shared', label: '共享连接', detail: '固定使用共享连接，保留临时表和会话变量' },
+  { key: 'independent', label: '独立连接', detail: '仅供本脚本使用，事务与其他标签隔离' },
+] as const
+const mode = computed(() => connectionModes.find(m => m.key === tab.value?.mode) ?? connectionModes[0])
+const independent = computed(() => mode.value.key === 'independent')
+function chooseMode(next: ConnectionMode) {
+  const item = tab.value
+  if (!item || item.kind !== 'query' || next === mode.value.key || busy.value || item.transaction || transactionLost.value) return
+  const run = () => { if (item === tab.value && !busy.value && !item.transaction && !transactionLost.value) changeMode(item, next) }
+  if (independent.value || props.session.transaction || item.results.some(r => r.cursor)) {
+    modal.value = { title: '切换脚本连接',
+      body: (independent.value ? '将释放此脚本的独立连接，临时表和会话变量会丢失。' :
+        props.session.transaction ? '共享事务尚未结束。独立连接不会加入该事务。' : '') +
+        '保留已加载的结果，继续翻页需要重新查询。', action: '切换', run }
+  } else run()
+}
+function forceStop() {
+  const job = currentJob.value
+  if (!job?.operationId) return
+  const target = job.operationId
+  modal.value = {
+    title: '强制终止当前操作',
+    body: '将关闭执行当前操作的物理连接，原事务和游标将失效。已发送的写入可能已生效，请核对执行结果。',
+    action: '强制终止', run: () => {
+      if (job === currentJob.value && target === job.operationId) void cancelJob(job, true)
+    },
+  }
+}
+function restore() {
+  const item = tab.value
+  modal.value = {
+    title: '恢复连接', body: '请先核对原事务和写入结果。恢复后使用新的连接，临时表和会话变量将重置，不会重新执行之前的 SQL。',
+    action: '已核对，恢复连接', run: () => { if (item === tab.value) void resetLane() },
+  }
+}
 function confirmTransaction(action: 'commit' | 'rollback') {
   const label = action === 'commit' ? '提交事务' : '回滚事务'
+  const target = tab.value
+  const sessionId = props.session.connection.sessionId
   modal.value = { title: label,
-    body: `${contextLabel.value} 的所有标签共用一个事务。` + (action === 'commit'
+    body: (independent.value ? '仅针对「' + target?.title + '」的独立连接。' : contextLabel.value + ' 的共享事务包含其他共享标签中的修改。') + (action === 'commit'
       ? '本次提交将保存此连接中所有尚未提交的修改。' : '本次回滚将撤销此连接中所有尚未提交的修改。'),
-    action: label, run: () => { void transaction(action) } }
+    action: label, run: () => {
+      if (target === tab.value && props.session.connection.sessionId === sessionId) void transaction(action)
+    } }
 }
 function confirm() {
   const next = modal.value?.run
@@ -382,7 +445,7 @@ function refresh(allFields = false) {
   }
   if (result.value?.sql) createQuery(result.value.sql)
 }
-async function showStructure(path?: string[], source: { catalog: string, schema: string } = props.session.connection, locate = false) {
+async function showStructure(path?: string[], source: { catalog: string, schema: string } = contextFor(tab.value), locate = false) {
   const origin = tab.value
   const entry = result.value
   if (!origin || navigationBlocked.value) return
@@ -430,7 +493,7 @@ function applySort(only: boolean) {
 }
 const mock = shallowRef<{ table: DBObject, columns: Column[] }>()
 async function startMock(table?: DBObject) {
-  if (!table || !baseTable(table) || readOnly.value || busy.value || metadataBusy.value) return
+  if (!table || !baseTable(table) || readOnly.value || busy.value || props.session.busy || metadataBusy.value) return
   const owner = tab.value
   const connection = props.session.connection.sessionId
   if (result.value) {
@@ -522,8 +585,14 @@ watch(databaseActive, active => {
 <template>
   <div class="session-shell" @keydown="key">
     <div v-if="session.expired" class="session-banner" role="alert">
-      <Unplug :size="15" />会话已断开，编辑内容已保留。{{ session.transaction ? '请核对原事务状态。' : '' }}
-      <button class="db-btn" :disabled="session.closing || !!session.busy" @click="emit('reconnect')"><RefreshCcw :size="13" />重新连接</button>
+      <Unplug :size="15" /><span>会话已断开，编辑内容已保留。{{ session.transaction || session.independentTransaction || session.unconfirmed ? '请核对原事务和写入结果，重新连接后无法继续原事务。' : '' }}</span>
+      <button class="db-btn" :disabled="session.closing || !!session.busy || session.reconnecting" @click="emit('reconnect')">
+        <RefreshCcw :size="13" :class="{ 'db-spin': session.reconnecting }" />{{ session.reconnecting ? '正在重连' : '重新连接' }}
+      </button>
+    </div>
+    <div v-else-if="transactionLost" class="session-banner" role="alert">
+      <Unplug :size="15" /><span>{{ independent ? '脚本独立连接' : '共享连接' }}已失效，原事务无法继续，请核对执行结果。</span>
+      <button class="db-btn" :disabled="busy" @click="restore"><RefreshCcw :size="13" />恢复连接</button>
     </div>
     <div v-if="issue" class="session-banner" role="alert">
       <CircleAlert :size="15" /><span>{{ issue }}</span><button class="db-btn" aria-label="关闭提示" @click="issue = ''"><X :size="14" /></button>
@@ -533,7 +602,7 @@ watch(databaseActive, active => {
       <button class="db-btn" @click="tab.origin = scope">使用当前范围</button>
     </div>
     <div class="session-body" :style="{ gridTemplateColumns: searchSide ? 'min(' + sidebar + 'px, 38%) 4px minmax(0, 1fr)' : 'minmax(0, 1fr)' }">
-      <ObjectBrowser ref="browser" :key="engine" v-show="searchSide" :session="session" :revision="objectsRevision" :request="metadata" :disabled="navigationBlocked" :busy="busy"
+      <ObjectBrowser ref="browser" :key="engine" v-show="searchSide" :session="session" :revision="objectsRevision" :request="metadata" :disabled="navigationBlocked" :busy="metadataBlocked"
         :can-locate="!!tab?.table || !!result?.references?.length" @locate="locateResult()" @preview="openPreview"
         @refresh="resetMetadata" @update="items => objects = items" @open="openObject" @query="createQuery" @insert="insert" @error="issue = $event"
         @table-menu="showMenu" @mock="startMock" @refresh-folder="invalidateFolder" />
@@ -548,11 +617,13 @@ watch(databaseActive, active => {
               :title="item.table ? qualified(engine, item.table) : item.title" :aria-selected="item === tab"
               @contextmenu.prevent="showMenu($event, item)" @keydown.shift.f10.prevent="showMenu($event, item)" @dblclick.self="rename(item)"
               @click="select(item)" @keydown.enter.self="select(item)" @auxclick.middle="askClose(item)">
-              <FileCode2 v-if="item.kind === 'query'" :size="14" />
+              <LoaderCircle v-if="jobs.has(item.id)" :size="14" class="db-spin" :aria-label="jobs.get(item.id)?.label" />
+              <GitBranch v-else-if="item.transaction" :size="14" class="rollback" aria-label="独立事务中" />
+              <FileCode2 v-else-if="item.kind === 'query'" :size="14" />
               <ListTree v-else-if="item.kind === 'object'" :size="14" /><Table2 v-else :size="14" />
               <span class="truncate" @dblclick="rename(item)">{{ item.title }}</span>
               <span v-if="hasDraft(item)" title="有未保存的修改">●</span>
-              <button class="db-btn" :disabled="closeBlocked" :aria-label="'关闭 ' + item.title" title="关闭标签" @dblclick.stop @click.stop="askClose(item)"><X :size="12" /></button>
+              <button class="db-btn" :disabled="!canClose(item)" :aria-label="'关闭 ' + item.title" title="关闭标签" @dblclick.stop @click.stop="askClose(item)"><X :size="12" /></button>
             </div>
           </div>
           <el-dropdown v-if="active" trigger="click" placement="bottom-end" :max-height="360" :disabled="gridBusy" @visible-change="listScripts">
@@ -561,7 +632,7 @@ watch(databaseActive, active => {
               <el-dropdown-menu>
                 <el-dropdown-item v-for="item in scripts" :key="item.id" @click="select(item)">
                   <FileCode2 :size="14" /><span class="script-option truncate" :class="{ chosen: item === tab }">{{ item.title }}{{ hasDraft(item) ? ' ●' : '' }}</span>
-                  <button class="script-close" :disabled="closeBlocked" :aria-label="'关闭脚本 ' + item.title"
+                  <button class="script-close" :disabled="!canClose(item)" :aria-label="'关闭脚本 ' + item.title"
                     title="关闭脚本，可从已关闭列表恢复" @keydown.enter.stop @keydown.space.stop @click.stop="askClose(item)"><X :size="13" /></button>
                 </el-dropdown-item>
                 <el-dropdown-item v-for="(item, i) in closedScripts" :key="item.id" :divided="i === 0 && !!scripts.length" @click="select(item)">
@@ -581,25 +652,38 @@ watch(databaseActive, active => {
           </el-dropdown>
           <button class="db-btn" :title="shortcutTitle('新建查询', alt, 'T')" aria-label="新建查询" :disabled="gridBusy" @click="createQuery()"><Plus :size="16" /></button>
           <span class="db-divider" />
+          <ConnectionManager v-if="pooled && databaseActive" :session-id="session.connection.sessionId" @changed="checkConnections" @stopping="stopping" />
           <button v-if="analytical.has(engine)" class="db-btn" disabled title="此引擎无法保证事务回滚，批量写入可能部分生效"><GitBranch :size="14" />不支持事务</button>
-          <button v-else-if="!session.transaction" class="db-btn" :disabled="busy" title="关闭自动提交，所有标签共用当前连接" @click="transaction('begin')">
+          <button v-else-if="!inTransaction" class="db-btn" :disabled="transactionBlocked" :title="independent ? '仅为此脚本的独立连接开启事务' : '共享连接关闭自动提交，普通查询和表浏览加入该事务'" @click="transaction('begin')">
             <GitBranch :size="14" />开启事务
           </button>
           <template v-else>
-            <button class="db-btn commit" :disabled="busy" title="提交当前连接中的全部修改" @click="confirmTransaction('commit')"><CheckCheck :size="14" />提交</button>
-            <button class="db-btn rollback" :disabled="busy" title="回滚当前连接中的全部修改" @click="confirmTransaction('rollback')"><Undo2 :size="14" />回滚</button>
+            <button class="db-btn commit" :disabled="transactionBlocked" title="提交当前连接中的全部修改" @click="confirmTransaction('commit')"><CheckCheck :size="14" />提交</button>
+            <button class="db-btn rollback" :disabled="transactionBlocked" title="回滚当前连接中的全部修改" @click="confirmTransaction('rollback')"><Undo2 :size="14" />回滚</button>
           </template>
         </header>
         <div v-if="tab && first" class="action-bar">
-          <button class="db-btn run" :disabled="busy || !tab.sql.trim()" :title="shortcutTitle('运行选中内容或当前语句', 'Enter')" @click="sqlEditor?.run()">
+          <el-dropdown v-if="databaseActive && parallel" trigger="click" placement="bottom-start" :disabled="busy || !!tab.transaction || transactionLost">
+            <button class="db-btn" :title="mode.detail" aria-label="脚本连接模式" :disabled="busy || !!tab.transaction || transactionLost">
+              <GitBranch :size="14" />{{ mode.label }}
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="m in connectionModes" :key="m.key" :disabled="m.key === mode.key" @click="chooseMode(m.key)">
+                  <div class="mode-option"><b>{{ m.label }}</b><small>{{ m.detail }}</small></div>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <button class="db-btn run" :disabled="busy || transactionLost || !tab.sql.trim()" :title="shortcutTitle('运行选中内容或当前语句', 'Enter')" @click="sqlEditor?.run()">
             <Play :size="13" fill="currentColor" />{{ position.selection ? '运行选区' : '运行' }}
           </button>
-          <button class="db-btn" :disabled="busy || !tab.sql.trim()" :title="shortcutTitle('按顺序执行整个脚本', 'Shift', 'Enter')" @click="sqlEditor?.run('script')">
+          <button class="db-btn" :disabled="busy || transactionLost || !tab.sql.trim()" :title="shortcutTitle('按顺序执行整个脚本', 'Shift', 'Enter')" @click="sqlEditor?.run('script')">
             <Rows3 :size="14" />运行脚本
           </button>
-          <button class="db-btn stop" title="停止当前执行" aria-label="停止" :disabled="!session.busy || cancelled || gridBusy" @click="stop"><Square :size="12" fill="currentColor" /></button>
+          <button class="db-btn stop" title="停止当前执行" aria-label="停止" :disabled="!currentJob || cancelled || gridBusy" @click="stop"><Square :size="12" fill="currentColor" /></button>
           <span class="db-divider" />
-          <button class="db-btn" :disabled="busy || !tab.sql.trim()" title="查看执行计划" aria-label="执行计划" @click="sqlEditor?.run('explain')"><Zap :size="14" /><span class="label">计划</span></button>
+          <button class="db-btn" :disabled="busy || transactionLost || !tab.sql.trim()" title="查看执行计划" aria-label="执行计划" @click="sqlEditor?.run('explain')"><Zap :size="14" /><span class="label">计划</span></button>
           <button class="db-btn" :title="shortcutTitle('格式化 SQL', 'Shift', 'F')" aria-label="格式化" @click="sqlEditor?.format()"><AlignLeft :size="15" /><span class="label">格式化</span></button>
           <SqlCleanupButtons :disabled="!query || !tab.sql.trim()" :clean="sqlEditor?.cleanup" />
           <el-dropdown v-if="databaseActive" trigger="click" placement="bottom-start" :max-height="336" :disabled="gridBusy">
@@ -641,8 +725,8 @@ watch(databaseActive, active => {
         <form v-if="tab?.kind === 'table'" :key="tab.id" class="filter-bar" @submit.prevent="applyConditions">
           <ClauseInput ref="filterInput" v-model="tab.filter" :columns="filterColumns" />
           <ClauseInput v-model="tab.order" :columns="filterColumns" order />
-          <button class="db-btn run" type="submit" :disabled="busy">应用</button>
-          <button type="button" class="db-btn" title="清空条件" aria-label="清空条件" :disabled="busy" @click="resetFilter"><RotateCcw :size="14" /></button>
+          <button class="db-btn run" type="submit" :disabled="busy || transactionLost">应用</button>
+          <button type="button" class="db-btn" title="清空条件" aria-label="清空条件" :disabled="busy || transactionLost" @click="resetFilter"><RotateCcw :size="14" /></button>
           <button type="button" class="db-btn" title="在编辑器打开当前查询" aria-label="生成查询" :disabled="gridBusy" @click="createQuery(tab.sql)"><FilePlus2 :size="14" /></button>
           <button type="button" class="db-btn" title="查询设置" aria-label="查询设置" @click="settings = true"><Settings2 :size="14" /></button>
           <button type="button" class="db-btn" :title="showScripts ? '收起脚本侧栏' : '展开脚本侧栏'" aria-label="切换脚本侧栏"
@@ -653,13 +737,13 @@ watch(databaseActive, active => {
         <div class="query-area" :class="{ editing: query, previewing: showPreview }" :style="{ gridTemplateRows: mainRows,
           gridTemplateColumns: showPreview ? 'minmax(0,1fr) 4px min(' + previewWidth + 'px, 48%)' :
             showList ? 'minmax(0,1fr) 4px min(' + scriptsWidth + 'px, 35%)' : 'minmax(0,1fr)' }">
-          <SqlEditor v-if="editorDocument" v-show="query" ref="sqlEditor" :key="engine" :engine="engine" :doc="editorDocument" :split="!!editorDocument.split" :connection="session.connection"
+          <SqlEditor v-if="editorDocument" v-show="query" ref="sqlEditor" :key="engine" :engine="engine" :doc="editorDocument" :split="!!editorDocument.split" :connection="contextFor(editorDocument)"
             :tables="objects" :describe="describe" :lookup="browser?.lookup"
             @change="changeSQL" @run="run" @save="saveScript" @structure="showStructure" @error="issue = $event"
             @position="(line,column,selection) => position = { line, column, selection }" />
           <ResizeHandle v-if="showPreview" class="scripts-handle" reverse v-model="previewWidth" :min="210" :max="570" :reset="320" aria-label="调整结构预览宽度" />
           <StructurePreview v-if="showPreview" ref="preview" :engine="engine" :tables="objects" :lookup="browser?.lookup"
-            :request="metadata" :busy="busy" :revision="objectsRevision" @insert="insert" @close="closePreview" />
+            :request="metadata" :busy="metadataBlocked" :revision="objectsRevision" @insert="insert" @close="closePreview" />
           <ResizeHandle v-if="showList" class="scripts-handle" reverse v-model="scriptsWidth" :min="100" :max="340" :reset="144" aria-label="调整脚本列表宽度" />
           <ScriptSidebar v-show="showList" :opened="scripts" :closed="closedScripts" :saved="availableScripts" :current="current"
             :disabled="gridBusy" :loading="saving || choosingScript" :close-disabled="closeBlocked"
@@ -678,7 +762,8 @@ watch(databaseActive, active => {
               <button v-else class="db-btn" @click="library = true"><BookOpen :size="14" />打开脚本库</button>
             </div>
           </div>
-          <ResultPane v-else-if="tab.kind !== 'object'" :tab="tab" :session="session" :busy="busy || !!metadataBusy" :grid-busy="gridBusy"
+          <ResultPane v-else-if="tab.kind !== 'object'" :tab="tab" :session="session" :busy="busy || metadataLocked" :grid-busy="gridBusy"
+            :running-label="currentJob?.label" :main-busy="mainBusy || transactionLost"
             :active="databaseActive" :cancelled="cancelled" :refreshing="refreshing" :refresh-result="refreshResult" @reload-columns="tab && reloadColumns(tab)" @mock="startMock(tab?.table)"
             @page-size="result && resizeResult(result, $event)" @all-fields="refresh(true)" @locate="locateResult"
             @table-menu="tab?.table && showMenu($event, tab.table)" @drop-view="tableAction('dropView', tab?.table)"
@@ -702,11 +787,14 @@ watch(databaseActive, active => {
       <span v-if="scope" class="truncate" :title="'默认数据库和模式 ' + scope">{{ scope }}</span>
       <span class="truncate" :title="agent">{{ profile.agentId === localDatabaseID ? '本机直连' : '经 ' + agent }}</span>
       <span class="spacer" />
-      <span v-if="session.busy || metadataBusy" class="status-busy"><LoaderCircle class="db-spin" :size="12" />{{ session.busy || '读取对象' }}</span>
-      <button v-if="session.busy && !gridBusy && !first" class="db-btn" :disabled="cancelled" @click="stop"><Square :size="11" />停止</button>
+      <span v-if="session.busy || metadataBusy" class="status-busy"><LoaderCircle class="db-spin" :size="12" />{{ cancelled ? '正在停止' : currentJob?.label || session.busy || '读取对象' }}</span>
+      <button v-if="currentJob && !gridBusy && (!first || cancelled) && (!cancelled || pooled)" class="db-btn stop"
+        :disabled="cancelled && !currentJob.operationId" @click="cancelled ? forceStop() : stop()">
+        <Square :size="11" />{{ cancelled ? '强制终止' : '停止' }}
+      </button>
       <span v-if="query" class="cursor-status">行 {{ position.line }}，列 {{ position.column }}{{ position.selection ? ' · 选中 ' + position.selection : '' }}</span>
       <span v-if="readOnly" class="read-only"><LockKeyhole :size="12" />只读</span>
-      <span :class="{ manual: session.transaction }"><BadgeCheck :size="12" />{{ session.transaction ? '事务中' : '自动提交' }}</span>
+      <span :class="{ manual: inTransaction }"><BadgeCheck :size="12" />{{ transactionLost ? '连接已失效' : inTransaction ? (independent ? '独立事务中' : '共享事务中') : '自动提交' }}</span>
       <button class="db-btn" :disabled="!!session.busy" @click="emit('disconnect')"><Unplug :size="12" />断开</button>
     </footer>
 
@@ -753,7 +841,7 @@ watch(databaseActive, active => {
       <button v-for="path in locating" :key="JSON.stringify(path)" class="db-btn" @click="locateResult(path)">{{ path.join('.') }}</button>
     </Modal>
     <TableTools v-if="tableTool && databaseActive" v-bind="tableTool" :engine="engine" :session="session"
-      :busy="busy || !!metadataBusy" :request="metadata" :run="runTableOperation" @sql="createQuery" @stop="stop" @close="tableTool = undefined" />
+      :busy="!!session.busy || busy || !!metadataBusy" :request="metadata" :run="runTableOperation" @sql="createQuery" @stop="stop" @close="tableTool = undefined" />
     <Modal v-if="renameTarget && active" title="重命名脚本" :busy="saving" @open-auto-focus="selectScriptName" @close="renameTarget = undefined">
       <form @submit.prevent="applyRename">
         <el-input ref="renameInput" v-model="scriptName" maxlength="100" aria-label="脚本名称" :disabled="saving" />

@@ -20,6 +20,7 @@ import TransferDialog from './TransferDialog.vue'
 
 const props = defineProps<{
   result: Response; profile: Profile; sessionId: string; table?: DBObject; description?: Response
+  mainBusy?: boolean; transferBusy?: boolean
   loadingColumns?: boolean; columnsError?: string; previousSession?: boolean
   order?: string; appliedOrder?: string; projected?: boolean; pageSize?: number; cachedOnly?: boolean
   sourceSql?: string; references?: string[][]; busy: boolean; page: number; canPrevious: boolean; inTransaction: boolean
@@ -332,7 +333,7 @@ function key(e: KeyboardEvent) {
   else if (ctrl && key === 'g') toggleColumns()
   else if (key === 'escape') { menu.value = undefined; columnsOpen.value = false; place(target) }
   else if (key === 'enter' && !ctrl && hasRows.value) inspecting.value = true
-  else if (key === 'f2' && ready.value && !blocked.value && !props.busy) editing.value = 'update'
+  else if (key === 'f2' && ready.value && !blocked.value && !props.busy && !props.mainBusy) editing.value = 'update'
   else {
     if (key === 'arrowup') target.row--
     else if (key === 'arrowdown') target.row++
@@ -380,10 +381,10 @@ function draft(direction?: 'ASC' | 'DESC') {
         <button @click="draftSort = pageSort">撤销排序更改</button>
       </template>
       <template v-if="writable">
-        <button title="新增行" aria-label="新增行" :disabled="!ready || busy" @click="editing = 'insert'"><Plus :size="15" /></button>
-        <button :title="blocked || '编辑行 · F2'" aria-label="编辑行" :disabled="!ready || busy || !!blocked" @click="editing = 'update'"><Pencil :size="14" /></button>
-        <button title="复制为新行" aria-label="复制为新行" :disabled="!ready || busy || !hasRows || result.truncated" @click="editing = 'duplicate'"><CopyPlus :size="15" /></button>
-        <button :title="blocked || '删除行'" aria-label="删除行" class="danger" :disabled="!ready || busy || !!blocked" @click="editing = 'delete'"><Trash2 :size="14" /></button>
+        <button title="新增行" aria-label="新增行" :disabled="!ready || busy || mainBusy" @click="editing = 'insert'"><Plus :size="15" /></button>
+        <button :title="blocked || '编辑行 · F2'" aria-label="编辑行" :disabled="!ready || busy || mainBusy || !!blocked" @click="editing = 'update'"><Pencil :size="14" /></button>
+        <button title="复制为新行" aria-label="复制为新行" :disabled="!ready || busy || mainBusy || !hasRows || result.truncated" @click="editing = 'duplicate'"><CopyPlus :size="15" /></button>
+        <button :title="blocked || '删除行'" aria-label="删除行" class="danger" :disabled="!ready || busy || mainBusy || !!blocked" @click="editing = 'delete'"><Trash2 :size="14" /></button>
         <i />
       </template>
       <button title="搜索列并定位 · Ctrl+G" :class="{ active: columnsOpen }" :aria-expanded="columnsOpen" @click="toggleColumns">
@@ -393,8 +394,8 @@ function draft(direction?: 'ASC' | 'DESC') {
       <button class="copy-trigger" title="复制与更多操作" @click="menu ? menu = undefined : openMenu($event)"><Copy :size="14" />复制<ChevronDown :size="11" /></button>
       <button title="查看单元格 · Enter" aria-label="查看单元格" :disabled="!hasRows" @click="inspecting = true"><Maximize2 :size="14" /></button>
       <span class="spacer" />
-      <button v-if="writable" :disabled="!ready || busy" title="从 CSV 或 JSON 导入" @click="transfer = 'import'"><Upload :size="14" />导入</button>
-      <button :disabled="busy" title="导出 CSV 或 JSON" @click="transfer = 'export'"><Download :size="14" />导出</button>
+      <button v-if="writable" :disabled="!ready || busy || mainBusy || transferBusy" title="从 CSV 或 JSON 导入" @click="transfer = 'import'"><Upload :size="14" />导入</button>
+      <button :disabled="busy || transferBusy" title="导出 CSV 或 JSON" @click="transfer = 'export'"><Download :size="14" />导出</button>
     </div>
     <div v-if="showSearch" class="find">
       <Search :size="14" />

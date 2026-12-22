@@ -28,20 +28,43 @@ const server = await createServer({
     },
     load(id) {
       if (id === '\0mock:api') return 'export const db = {}, localDatabaseID = "local"; export class DatabaseError extends Error {}'
-      if (id === '\0mock:runtime') return 'export const Events = {}'
+      if (id === '\0mock:runtime') return 'export const Events = {}, Window = {}'
       if (id === '\0mock:studio') return 'export const api = {}, useStudio = () => ({}), copyText = () => {}, formatBytes = String;' +
         'export function errorText(error) { return error.message }'
     },
   }, vue({ template: { compilerOptions: { isCustomElement: tag => tag === 'el-button' } } })],
 })
 after(() => server.close())
-const { useWorkspace, closeTargets, completeColumns } = await server.ssrLoadModule('/src/database/workspace.ts')
+const { useWorkspace, closeTargets, completeColumns, canAutoReconnect } = await server.ssrLoadModule('/src/database/workspace.ts')
 const { metadataSource, parserFor, irisCompletion, expandStar } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
 const { templatesFor } = await server.ssrLoadModule('/src/database/sqlTemplates.ts')
 const { formatSQL, compatibleFormat } = await server.ssrLoadModule('/src/database/sqlFormat.ts')
 const { exportRequest, importPolicy, inspectMapping, replaySQL } = await server.ssrLoadModule('/src/database/transfer.ts')
 const { editBlock, editRequest, fieldHint, fieldsFor, locked, paramType, validateField } = await server.ssrLoadModule('/src/database/gridEdit.ts')
 const { db, DatabaseError } = await server.ssrLoadModule('mock:api')
+
+test('database window follows drag-to-restore and can maximise again even with a late resize response', async () => {
+  const { Window } = await server.ssrLoadModule('@wailsio/runtime')
+  const { maximised, windowState, toggleMaximise } = await server.ssrLoadModule('/src/windowControls.ts')
+  let native = true
+  Window.IsMaximised = async () => native
+  Window.ToggleMaximise = async () => { native = !native }
+  await windowState()
+  assert.equal(maximised.value, true)
+  native = false
+  await windowState()
+  assert.equal(maximised.value, false)
+  let resolve
+  Window.IsMaximised = () => new Promise(done => { resolve = done })
+  const stale = windowState()
+  Window.IsMaximised = async () => native
+  await toggleMaximise()
+  resolve(false)
+  await stale
+  assert.equal(maximised.value, true)
+  await toggleMaximise()
+  assert.equal(maximised.value, false)
+})
 
 const table = { catalog: 'shop', schema: '', name: 'books', type: 'TABLE', comment: '' }
 function response(extra = {}) {
@@ -56,6 +79,209 @@ function open(t, run, cancel) {
   t.after(() => scope.stop())
   return { session, ...scope.run(() => useWorkspace(session)) }
 }
+
+function pooled(t, run, maxConnections = 5) {
+  const ws = open(t, run, () => assert.fail('pooled cancel must target an operation ID'))
+  Object.assign(ws.session.connection, { pooled: true, maxConnections })
+  return ws
+}
+
+test('pooled reads, browsing and metadata run concurrently, cancellation targets only one operation', async t => {
+  const requests = []
+  const pending = new Map()
+  const ws = pooled(t, async (_, req) => {
+    requests.push(req)
+    if (req.action === 'cancelOperation') {
+      pending.get(req.operationId)(response({ rows: [['cancelled']] }))
+      return response()
+    }
+    if (req.action === 'query') return await new Promise(resolve => { pending.set(req.operationId, resolve) })
+    return response()
+  })
+  const first = ws.tab.value
+  const a = ws.execute(first, splitSQL('select 1'), 'statement')
+  const second = ws.newTab('query')
+  assert.equal(ws.busy.value, false)
+  const b = ws.execute(second, splitSQL('select 2'), 'statement')
+  await ws.openObject(table, 'data')
+  await ws.metadata({ action: 'tables' })
+  assert.deepEqual(requests.map(r => r.lane), ['read:1', 'read:2', 'meta', 'read:3', 'meta'])
+  assert.equal(ws.jobs.size, 2)
+  assert.equal(ws.busy.value, false)
+  assert.equal(new Set(requests.map(r => r.operationId)).size, 5)
+  assert.ok(requests.every(r => /^[a-f0-9]{32}$/.test(r.operationId)))
+  await ws.activateTab(first)
+  assert.equal(ws.busy.value, true)
+  await ws.stop()
+  await a
+  assert.equal(requests.at(-1).operationId, requests[0].operationId)
+  assert.match(first.notice, /停止/)
+  assert.ok(ws.session.busy)
+  pending.get(requests[1].operationId)(response({ rows: [['second']] }))
+  await b
+  assert.equal(ws.session.busy, '')
+  assert.equal(first.results[0].pages[0].response.rows[0][0], 'cancelled')
+  assert.equal(second.results[0].pages[0].response.rows[0][0], 'second')
+})
+
+test('independent and shared transactions keep their own cursors across tabs and metadata reads', async t => {
+  const requests = []
+  const tx = new Set()
+  const ws = pooled(t, async (_, req) => {
+    requests.push(req)
+    if (req.action === 'begin') tx.add(req.lane)
+    if (['commit','rollback'].includes(req.action)) tx.delete(req.lane)
+    const page = req.action === 'query' ? { cursor: 'c-' + req.lane, more: true } : {}
+    return response({ inTransaction: tx.has(req.lane), ...page })
+  })
+  const first = ws.tab.value
+  await ws.execute(first, splitSQL('SELECT 1'), 'statement')
+  const independent = ws.newTab('query')
+  ws.changeMode(independent, 'independent')
+  await ws.transaction('begin')
+  await ws.execute(independent, splitSQL('SELECT 2'), 'statement')
+  assert.equal(ws.inTransaction.value, true)
+  assert.equal(ws.session.independentTransaction, true)
+  assert.equal(ws.session.transaction, false)
+  ws.changeMode(independent, 'shared')
+  ws.closeTab(independent)
+  assert.equal(independent.mode, 'independent')
+  assert.equal(ws.tab.value, independent)
+
+  const shared = ws.newTab('query')
+  await ws.transaction('begin')
+  await ws.execute(shared, splitSQL('SELECT 3'), 'statement')
+  await ws.metadata({ action: 'tables' })
+  assert.equal(ws.session.transaction, true)
+  assert.equal(shared.results[0].cursor, 'c-')
+  await ws.transaction('rollback')
+  assert.equal(ws.session.transaction, false)
+  assert.equal(shared.results[0].cursor, '')
+  assert.equal(independent.results[0].cursor, 'c-pin:2')
+  assert.equal(first.results[0].cursor, 'c-read:1')
+  await ws.activateTab(independent)
+  await ws.flip(1)
+  assert.equal(requests.at(-1).action, 'fetch')
+  assert.equal(requests.at(-1).cursor, 'c-pin:2')
+  assert.equal(requests.at(-1).lane, 'pin:2')
+  await ws.transaction('commit')
+  assert.equal(ws.session.independentTransaction, false)
+  ws.closeTab(independent)
+  assert.equal(requests.at(-1).action, 'releaseLane')
+  assert.equal(requests.at(-1).lane, 'pin:2')
+  assert.equal(first.results[0].cursor, 'c-read:1')
+})
+
+test('a lost transaction never silently becomes autocommit or replays a write', async t => {
+  const calls = []
+  const ws = pooled(t, async (_, req) => {
+    calls.push(req)
+    if (req.action === 'begin') return response({ inTransaction: true })
+    if (req.action === 'query') {
+      throw Object.assign(new DatabaseError('transaction disconnected'), { result: response({ lost: true, transactionLost: true }) })
+    }
+    return response()
+  })
+  await ws.transaction('begin')
+  await ws.execute(ws.tab.value, splitSQL('UPDATE books SET id = 2; DELETE FROM books'), 'script')
+  assert.equal(ws.session.transaction, true)
+  assert.equal(ws.transactionLost.value, true)
+  await ws.transaction('commit')
+  await ws.execute(ws.tab.value, splitSQL('SELECT 2'), 'statement')
+  assert.deepEqual(calls.map(q => q.action), ['begin', 'query'])
+  await ws.resetLane()
+  assert.equal(ws.session.transaction, false)
+  assert.equal(ws.transactionLost.value, false)
+  assert.deepEqual(calls.map(q => q.action), ['begin', 'query', 'resetLane'])
+})
+
+test('pinned context and pooled reads never overwrite shared context, SET keeps subsequent reads on main', async t => {
+  const requests = []
+  const ws = pooled(t, async (_, req) => {
+    requests.push(req)
+    return response({ catalog: req.lane ? 'private' : 'shared' })
+  })
+  const pin = ws.tab.value
+  ws.changeMode(pin, 'independent')
+  await ws.execute(pin, splitSQL('USE private; SELECT 1;'), 'script')
+  assert.equal(ws.contextFor(pin).catalog, 'private')
+  assert.equal(ws.session.connection.catalog, 'shop')
+  const main = ws.newTab('query')
+  await ws.execute(main, splitSQL('SET foo = 1'), 'statement')
+  await ws.execute(main, splitSQL('SELECT 2'), 'statement')
+  assert.deepEqual(requests.map(r => r.lane), ['pin:1', 'pin:1', '', ''])
+  assert.equal(ws.session.connection.catalog, 'shared')
+  assert.equal(requests[2].sticky, true)
+  ws.session.expired = true
+  assert.equal(canAutoReconnect(ws.session), false)
+})
+
+test('losing a pooled worker only invalidates its own cursors and retains every cached page', async t => {
+  const ws = pooled(t, async (_, req) => {
+    if (req.sql === 'SELECT 3') throw Object.assign(new DatabaseError('lost worker'), {
+      result: response({ lost: true, invalidCursors: ['c-read:1'] }),
+    })
+    return response({ cursor: 'c-' + req.lane, more: true })
+  })
+  const a = ws.tab.value
+  await ws.execute(a, splitSQL('SELECT 1'), 'statement')
+  const b = ws.newTab('query')
+  await ws.execute(b, splitSQL('SELECT 2'), 'statement')
+  await ws.execute(ws.newTab('query'), splitSQL('SELECT 3'), 'statement')
+  assert.equal(a.results[0].cursor, '')
+  assert.equal(a.results[0].pages.length, 1)
+  assert.equal(a.results[0].pages[0].response.more, false)
+  assert.equal(b.results[0].cursor, 'c-read:2')
+  assert.equal(ws.transactionLost.value, false)
+})
+
+test('sticky contexts require acknowledgement on loss and reset to the original database', async t => {
+  const ws = pooled(t, async (_, req) => {
+    if (req.action === 'resetLane') return response()
+    if (req.sql === 'USE other') return response({ catalog: 'other' })
+    throw Object.assign(new DatabaseError('lost sticky worker'), {
+      result: response({ lost: true, resetRequired: true }),
+    })
+  })
+  await ws.execute(ws.tab.value, splitSQL('USE other'), 'statement')
+  assert.equal(ws.session.connection.catalog, 'other')
+  await ws.execute(ws.tab.value, splitSQL('SELECT 1'), 'statement')
+  assert.equal(ws.transactionLost.value, true)
+  await ws.resetLane()
+  assert.equal(ws.session.connection.catalog, 'shop')
+})
+
+test('reconnect guard excludes lost transactions, unconfirmed writes and disabled profiles', async t => {
+  let release
+  const ws = pooled(t, async () => await new Promise(resolve => { release = resolve }))
+  const { session } = ws
+  const run = ws.execute(ws.tab.value, splitSQL('UPDATE books SET id = 1'), 'statement')
+  session.expired = true
+  release(response())
+  await run
+  assert.equal(session.unconfirmed, true)
+  assert.equal(canAutoReconnect(session), false)
+  session.unconfirmed = false
+  assert.equal(canAutoReconnect(session), true)
+  session.independentTransaction = true
+  assert.equal(canAutoReconnect(session), false)
+  session.independentTransaction = false
+  session.transaction = true
+  assert.equal(canAutoReconnect(session), false)
+  session.transaction = false
+  session.profile.pool = { disableReconnect: true }
+  assert.equal(canAutoReconnect(session), false)
+})
+
+test('single-connection pools keep serialized legacy behavior with operation IDs', async t => {
+  const requests = []
+  const ws = pooled(t, async (_, req) => { requests.push(req); return response() }, 1)
+  ws.changeMode(ws.tab.value, 'independent')
+  await ws.execute(ws.tab.value, splitSQL('SELECT 1'), 'statement')
+  await ws.metadata({ action: 'tables' })
+  assert.deepEqual(requests.map(r => r.lane), ['', ''])
+  assert.ok(requests.every(r => r.operationId))
+})
 
 function tableOp(kind) {
   return { kind, table, sessionId: 'a', engine: 'mysql', catalog: 'shop', schema: '', transaction: false, includeRows: true }
@@ -904,6 +1130,11 @@ test('whole exports require a single SELECT, preserve filters and distinguish a 
   assert.equal(build('table').sql, 'SELECT * FROM `shop`.`books`')
   assert.deepEqual(build('table').rows, [])
   assert.deepEqual(build('query').columns, [])
+  const pinned = { ...response(), lane: 'pin:7', sessionId: 'a', workerId: 'physical-1' }
+  const from = id => exportRequest(id, 'mysql', undefined, sql, pinned, selection, exportOptions, 'query', true)
+  assert.equal(from('a').lane, 'pin:7')
+  assert.equal(from('a').workerId, 'physical-1')
+  assert.throws(() => from('b'), /独立连接已失效/)
 })
 test('import mapping flags conflicting targets, generated columns, invalid values and skipped non-null fields', () => {
   const report = inspectMapping('mysql', rowColumns,

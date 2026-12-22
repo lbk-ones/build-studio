@@ -6,6 +6,7 @@ import Modal from '../components/Modal.vue'
 import { api, errorText, formatBytes, type AgentNode } from '../studio'
 import { db, localDatabaseID, type Driver, type DriverProgress, type Profile, type Settings } from './api'
 import { certificatePem, connectionDefaults, driverOptions, engineMatches, engineNames as names, requiredJava } from './connection'
+import { poolFields, poolOverrides, poolValues } from './connectionPool'
 import { formatJdbc, parseJdbc } from './jdbc'
 import { connectionTemplate, profileEngine } from './engineTemplate'
 
@@ -36,10 +37,15 @@ const policy = computed(() => selected.value?.capabilities.database)
 const generic = computed(() => model.engine === 'generic')
 const template = computed(() => connectionTemplate(driver.value?.engine ?? profileEngine(model), driver.value))
 const isFile = computed(() => !!template.value.file)
+const pool = reactive(poolValues(model.pool))
+const optionsPool = computed(() => poolOverrides(pool, isFile.value))
+const sharedLimit = computed(() => local.value ? 6 : policy.value?.maxSessions)
+const connectionLimit = computed(() => Math.min(pool.maxConnections || 5, sharedLimit.value || 12))
 const databasePlaceholder = computed(() => isFile.value ? (local.value ? '绝对路径、文件名或 :memory:' : '文件名或 :memory:')
   : template.value.placeholder ?? '默认连接的数据库名')
 const canUseTLS = computed(() => !!template.value.tls)
 const online = computed(() => local.value || selected.value?.connection === 'ONLINE' && !!policy.value?.enabled && selected.value.address.startsWith('https://'))
+const legacyAgent = computed(() => !local.value && online.value && !loading.value && !policy.value?.pooled)
 const products = computed(() => {
   const q = search.value.trim().toLowerCase()
   return [...new Set(['generic', ...catalog.value.map(d => d.engine), ...Object.keys(names)])]
@@ -206,7 +212,7 @@ onBeforeUnmount(() => {
   abort?.()
   password.value = ''
 })
-watch([model, password, clearPassword], () => { problem.value = ''; success.value = '' }, { deep: true })
+watch([model, pool, password, clearPassword], () => { problem.value = ''; success.value = '' }, { deep: true })
 watch(() => [model.agentId, model.host, model.port], () => { password.value = '' })
 watch(() => model.ssl, enabled => {
   if (!enabled) { model.trustedCertificate = ''; certificateName.value = '' }
@@ -246,7 +252,7 @@ async function act(action: 'save' | 'test' | 'connect') {
   if (invalidAddress.value || optionIssue.value) { problem.value = invalidAddress.value || optionIssue.value; return }
   if ((!local.value && !selected.value) || !driver.value) { problem.value = local.value ? '请选择驱动版本' : '请选择 Agent 和驱动版本'; return }
   if (changed.value && !password.value && !clearPassword.value) { problem.value = '连接目标发生变化，请重新输入密码或选择清除原密码'; return }
-  const settings: Settings = { profile: { ...model, name: model.name.trim() || fallbackName.value },
+  const settings: Settings = { profile: { ...model, pool: optionsPool.value, name: model.name.trim() || fallbackName.value },
     password: password.value, clearPassword: clearPassword.value }
   busy.value = action
   try {
@@ -290,7 +296,7 @@ async function pickFile() {
           </el-form-item>
         </div>
         <div v-if="local" class="agent-line">
-          <p class="plain"><Server :size="14" />本机直连 · 无需 Agent <template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template> · 空闲 30 分钟断开</p>
+          <p class="plain"><Server :size="14" />本机直连 · 无需 Agent <template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template> · 会话空闲 30 分钟断开</p>
           <el-button :loading="loading && !busy" aria-label="刷新本机驱动" title="刷新本机驱动" @click="refresh"><RefreshCw :size="15" /></el-button>
         </div>
         <el-form-item v-else label="中转 Agent">
@@ -303,7 +309,7 @@ async function pickFile() {
           </div>
         </el-form-item>
         <p v-if="warning" class="warning"><CircleAlert :size="14" />{{ warning }}</p>
-        <p v-else-if="online && !local" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · {{ policy?.maxSessions }} 个连接上限 · 空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template></p>
+        <p v-else-if="online && !local" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · 最多 {{ policy?.maxSessions }} 个会话 · 会话空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template></p>
         <section class="driver">
           <div v-if="generic" class="generic-info">
             <strong>标准通用 JDBC</strong>
@@ -410,6 +416,29 @@ async function pickFile() {
           <p v-if="optionIssue" class="jdbc-error">{{ optionIssue }}</p>
         </section>
         <p v-else-if="!local && online && !loading && !policy?.jdbcOptions" class="plain">使用额外 JDBC 参数需要升级 Agent。</p>
+        <details class="pool-settings">
+          <summary>
+            连接池与恢复
+            <span v-if="legacyAgent">升级 Agent 后生效</span>
+            <span v-else>{{ isFile ? '文件库单连接' : '最多 ' + connectionLimit + ' 个连接' }} · {{ pool.disableReconnect ? '手动重连' : '自动重连' }}</span>
+          </summary>
+          <p v-if="legacyAgent">当前 Agent 仅支持单连接，设置保存在本机，升级 Agent 后生效。</p>
+          <p v-else-if="isFile">文件库仅使用一个连接。内存库断开后无法恢复原数据。</p>
+          <p v-else>每个工作区按需建立连接，空闲回收会跳过事务和分页游标。<template v-if="sharedLimit">{{ location }}所有工作区共用 {{ sharedLimit }} 个连接名额。</template></p>
+          <div class="pool-grid">
+            <template v-for="field in poolFields" :key="field.key">
+              <label v-if="!isFile || (field.key !== 'maxConnections' && field.key !== 'idleMinutes')">
+                {{ field.label }}
+                <el-input-number v-model="pool[field.key]" :min="1" :max="field.max" :precision="0" size="small"
+                  :value-on-clear="field.initial" :aria-label="field.label + '（' + field.unit + '）'" controls-position="right" />
+                <span>{{ field.unit }}</span>
+              </label>
+            </template>
+            <el-checkbox :model-value="!pool.disableReconnect" @update:model-value="value => pool.disableReconnect = !value">自动重连</el-checkbox>
+          </div>
+          <p>取消超时后会强制断开对应连接。重连不会重放 SQL，也无法恢复原事务或游标。</p>
+          <button v-if="optionsPool" class="terms" type="button" :disabled="!!busy" @click="Object.assign(pool, poolValues())">恢复连接池默认值</button>
+        </details>
         <div class="colors" aria-label="连接标记颜色">
           连接标记
           <button v-for="c in colors" :key="c" type="button" :style="{ background: c }" :disabled="!!busy" :aria-label="'标记为 ' + c"
@@ -466,6 +495,13 @@ aside { min-height: 0; display: flex; flex-direction: column; gap: 10px; border-
 .jdbc-option code { font-size: 12px; overflow-wrap: anywhere; color: #54607d; }
 .jdbc-option button { width: 24px; height: 24px; display: grid; place-items: center; color: var(--muted); border: 0; background: transparent; border-radius: 4px; }
 .jdbc-option button:hover { color: #a53a46; background: #fff0f3; }
+.pool-settings { font-size: 12px; color: var(--text); }
+.pool-settings summary { padding: 8px 10px; background: var(--canvas); border-radius: 6px; cursor: pointer; font-weight: 600; }
+.pool-settings summary span { margin-left: 10px; color: var(--muted); font-weight: 400; }
+.pool-settings p, .pool-settings button { margin-top: 7px; }
+.pool-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(210px,1fr)); margin-top: 8px; gap: 6px 18px; }
+.pool-grid label:not(.ep-checkbox) { display: grid; align-items: center; grid-template-columns: 1fr 76px 26px; gap: 6px; color: var(--muted); }
+.pool-grid .ep-input-number { width: 100%; }
 .terms { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; font: inherit; }
 p, .cert-line, .colors { font-size: 12px; line-height: 1.5; color: var(--muted); }
 .installed, .warning, .plain, .cert-line, .options, .actions, .colors { display: flex; gap: 7px; align-items: center; }

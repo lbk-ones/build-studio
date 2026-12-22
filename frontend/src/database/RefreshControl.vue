@@ -25,10 +25,11 @@ const reason = computed(() => {
   const { session, result } = props
   const source = result.refresh
   if (!props.active || session.closing || session.expired) return '结果页已隐藏'
-  if (session.transaction) return '事务期间不定时刷新'
+  if (props.tab.mode === 'independent' ? props.tab.transaction : session.transaction) return '事务期间不定时刷新'
   if (result.pages[result.page]?.number !== 1) return '请回到第一页后启动'
+  const context = props.tab.context ?? session.connection
   if (!source || source.sessionId !== session.connection.sessionId ||
-      source.catalog !== session.connection.catalog || source.schema !== session.connection.schema)
+      source.catalog !== context.catalog || source.schema !== context.schema)
     return '连接或范围已改变，请重新查询'
   return ''
 })

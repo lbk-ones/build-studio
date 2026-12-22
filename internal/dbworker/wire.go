@@ -176,6 +176,8 @@ func readReply(src io.Reader, id uint32, out *p.DBResponse) error {
 	out.SQLState = r.text()
 	out.ErrorCode = r.number()
 	out.InTransaction = r.flag()
+	out.Lost = r.flag()
+	out.ServerID = r.text()
 	out.Message = r.text()
 	out.Product = r.text()
 	out.Version = r.text()

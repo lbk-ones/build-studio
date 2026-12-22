@@ -3,14 +3,15 @@ import { computed, markRaw, onActivated, onBeforeUnmount, onDeactivated, onMount
 import { useRoute } from 'vue-router'
 import { Window } from '@wailsio/runtime'
 import {
-  ArrowRight, Cable, ChevronRight, CircleAlert, Database, FileCode2, FolderOpen, Laptop, LoaderCircle,
+  ArrowRight, Cable, ChevronRight, CircleAlert, Copy, Database, FileCode2, FolderOpen, Laptop, LoaderCircle, Square,
   LockKeyhole, Maximize2, Minimize2, Minus, Pencil, Plus, PlugZap, RefreshCw, Search, Server, ShieldCheck, Trash2, X,
 } from 'lucide-vue-next'
 import { api, errorText, useStudio, type AgentNode } from '../studio'
+import { maximised, toggleMaximise, windowState } from '../windowControls'
 import { db, localDatabaseID, type Profile } from '../database/api'
 import ScriptLibrary from '../database/ScriptLibrary.vue'
 import { connectionMatches, connectionEngineName } from '../database/connection'
-import type { Session } from '../database/workspace'
+import { canAutoReconnect, type Session } from '../database/workspace'
 import Modal from '../components/Modal.vue'
 import ConnectionDialog from '../database/ConnectionDialog.vue'
 import SessionPanel from '../database/SessionPanel.vue'
@@ -25,6 +26,7 @@ const store = useStudio()
 const route = useRoute()
 const active = ref(true)
 const expanded = ref(false)
+watch(expanded, visible => { if (visible) void windowState() })
 async function closeWindow() {
   if (!store.info?.tray) { store.closeRequest = 'quit'; return }
   refreshTasks.stopAll('窗口已隐藏')
@@ -99,12 +101,13 @@ async function saved(profile: Profile, connect: boolean) {
   else { current.value = ''; store.tell('数据库连接已保存') }
 }
 
-async function open(profile: Profile, reconnect = false) {
+async function open(profile: Profile, reconnect = false, background = false) {
   if (opening.value.has(profile.id)) return
   const existing = getSession(profile)
   if (existing && !reconnect) { current.value = profile.id; return }
   if (existing?.busy || existing?.closing) return
-  error.value = ''
+  if (!background) error.value = ''
+  if (existing) existing.reconnecting = true
   opening.value.add(profile.id)
   try {
     const connection = markRaw(await db.open(profile.id))
@@ -116,17 +119,51 @@ async function open(profile: Profile, reconnect = false) {
       existing.connection = connection
       existing.expired = false
       existing.transaction = connection.inTransaction
+      existing.unconfirmed = false
+      if (background && current.value === profile.id) store.tell('连接已恢复，已保留编辑内容和缓存结果。旧游标无法继续使用。')
     } else {
       sessions.value.push({ profile, connection, transaction: connection.inTransaction,
         busy: '', expired: false, drafts: false, closing: false })
     }
-    current.value = profile.id
-  } catch (reason) { error.value = profile.name + ' · ' + errorText(reason) }
-  finally { opening.value.delete(profile.id) }
+    if (!reconnect) current.value = profile.id
+  } catch (reason) {
+    if (!background) error.value = profile.name + ' · ' + errorText(reason)
+  } finally {
+    if (existing) existing.reconnecting = false
+    opening.value.delete(profile.id)
+  }
 }
+// Recover only the visible workspace. Waiting for an offline Agent does not
+// consume a database login attempt. Never resubmit SQL, even on recovery.
+watch(() => {
+  if (!active.value || !current.value) return
+  const session = sessions.value.find(item => item.profile.id === current.value)
+  return session && canAutoReconnect(session) ? session : undefined
+}, (session, _, cleanup) => {
+  if (!session) return
+  let attempts = 0, stopped = false
+  let timer: ReturnType<typeof setTimeout>
+  const retry = async () => {
+    if (stopped || disposed || !canAutoReconnect(session)) return
+    if (!props.local) {
+      const nodes = await api.Agents().catch(() => null)
+      if (stopped || disposed || !canAutoReconnect(session)) return
+      if (!nodes?.some(node => node.id === session.profile.agentId && node.connection === 'ONLINE')) {
+        timer = setTimeout(retry, 5000)
+        return
+      }
+    }
+    await open(session.profile, true, true)
+    if (stopped || disposed || !canAutoReconnect(session)) return
+    if (++attempts < 3) timer = setTimeout(retry, attempts * 3000)
+  }
+  timer = setTimeout(retry, 1000)
+  cleanup(() => { stopped = true; clearTimeout(timer) })
+})
+
 function disconnect(session: Session) {
   if (session.busy || session.closing || opening.value.has(session.profile.id)) return
-  if (session.transaction || session.drafts) confirm.value = { session, profile: session.profile }
+  if (session.transaction || session.independentTransaction || session.drafts) confirm.value = { session, profile: session.profile }
   else void close(session)
 }
 async function close(session: Session) {
@@ -184,7 +221,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="database-studio" :class="{ 'database-expanded': expanded }">
-    <header class="db-header">
+    <header class="db-header" @dblclick.self="expanded && toggleMaximise()">
       <button class="db-home" :class="{ selected: !current }" @click="current = ''" title="连接管理">
         <Database :size="17" />{{ local ? '本地数据库' : 'Agent 数据库' }}<span v-if="sessions.length">{{ sessions.length }}</span>
       </button>
@@ -196,6 +233,9 @@ onBeforeUnmount(() => {
       </button>
       <div v-if="expanded" class="db-window-controls">
         <button class="db-btn" title="最小化" aria-label="最小化" @click="Window.Minimise()"><Minus :size="16" /></button>
+        <button class="db-btn" :title="maximised ? '还原' : '最大化'" :aria-label="maximised ? '还原' : '最大化'" @click="toggleMaximise">
+          <Copy v-if="maximised" :size="14" /><Square v-else :size="13" />
+        </button>
         <button class="db-btn quit" :title="store.info?.tray ? '隐藏到托盘' : '退出程序'"
           :aria-label="store.info?.tray ? '隐藏到托盘' : '退出程序'" @click="closeWindow"><X :size="16" /></button>
       </div>
@@ -277,7 +317,7 @@ onBeforeUnmount(() => {
     <Modal v-if="confirm && active" :title="confirm.session ? '断开数据库连接' : '删除数据库连接'" :busy="removing || confirm.session?.closing" @close="confirm = undefined">
       <p class="db-warning" v-if="confirm.session">
         确定断开“{{ confirm.profile.name }}”？
-        <template v-if="confirm.session.transaction">尚未提交的事务可能回滚。</template>
+        <template v-if="confirm.session.transaction || confirm.session.independentTransaction">尚未提交的事务可能回滚。</template>
         当前连接的草稿、已关闭脚本的临时编辑记录和执行历史将被清除。脚本库中保存的内容会保留。
       </p>
       <p class="db-warning" v-else>确定删除“{{ confirm.profile.name }}”及本地保存的凭据、脚本和 SQL 收藏？数据库中的数据不受影响。</p>

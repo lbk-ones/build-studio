@@ -4,8 +4,18 @@ import type { SQLScript } from '../../bindings/build-studio/internal/studio/mode
 
 export const localDatabaseID = 'local'
 export type Script = SQLScript & { sql: string }
+export type PoolSettings = {
+  maxConnections?: number; idleMinutes?: number; acquireSeconds?: number; validationSeconds?: number
+  cancelSeconds?: number; disableReconnect?: boolean
+}
+export type ConnectionInfo = {
+  workerId: string; lane: string; label: string; operationId: string; sql: string; serverId: string
+  busy: boolean; inTransaction: boolean; cursors: number; elapsedMs: number; lastActive: number
+  createdAt: number; stopping: boolean
+}
 
 export type Profile = {
+  pool?: PoolSettings
   id: string; agentId: string; name: string; engine: string; driverId: string
   host: string; port: number; database: string; user: string; ssl: boolean
   readOnly: boolean; hasPassword: boolean; color: string; group: string; trustedCertificate?: string
@@ -19,6 +29,8 @@ export type Driver = {
 }
 export type Cell = string | null
 export type Request = {
+  sticky?: boolean
+  lane?: string; label?: string; operationId?: string; workerId?: string; lastActive?: number
   action: string; sql?: string; catalog?: string; schema?: string; table?: string; objectType?: string
   cursor?: string; search?: string; params?: Cell[]; batch?: Cell[][]; paramTypes?: string[]
   limit?: number; offset?: number; timeout?: number
@@ -35,6 +47,10 @@ export type DBForeignKey = {
   columns: string[]; referencedColumns: string[]
 }
 export type Response = {
+  workerId?: string
+  resetRequired?: boolean; invalidCursors?: string[] | null
+  pooled?: boolean; lane?: string; lost?: boolean; transactionLost?: boolean
+  connections?: ConnectionInfo[] | null; maxConnections?: number; lostLanes?: string[] | null
   compatibility: string
   sessionId: string; cursor: string; message: string; ddl: string; catalog: string; schema: string
   product: string; version: string; more: boolean; truncated: boolean; inTransaction: boolean

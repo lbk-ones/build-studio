@@ -4,9 +4,11 @@
 export type {
     Capabilities,
     DBColumn,
+    DBConnectionInfo,
     DBForeignKey,
     DBIndex,
     DBObject,
+    DBPoolSettings,
     DBRequest,
     DBResponse,
     DatabasePolicy,

@@ -9,6 +9,7 @@ import { Activity, Box, Braces, CheckCircle2, ChevronRight, CircleAlert, Cpu, Da
   Terminal, Copy, X } from 'lucide-vue-next'
 import { api, errorText, useStudio } from './studio'
 import { useUpdate } from './update'
+import { maximised, toggleMaximise, windowState } from './windowControls'
 import ImportDialog from './components/ImportDialog.vue'
 import RunDialog from './components/RunDialog.vue'
 import Modal from './components/Modal.vue'
@@ -39,7 +40,6 @@ function terminalShortcut(event: KeyboardEvent) {
   else void cycle(event.key === 'PageUp' ? -1 : 1)
 }
 const explicitQuit = computed(() => store.closeRequest === 'quit')
-const maximised = ref(false)
 const emptyValues = [undefined, null]
 const mac = computed(() => store.info ? store.info.platform === 'darwin' : /Mac/.test(navigator.userAgent))
 const closeToTray = computed(() => store.info?.tray && !store.info.quitOnClose)
@@ -93,15 +93,6 @@ function toggleGroup(id: string) {
 
 function selected(path: string) {
   return route.path === path || route.path.startsWith(path + '/')
-}
-
-function windowState() {
-  if (!mac.value) void Window.IsMaximised().then(state => { maximised.value = state }).catch(() => {})
-}
-
-async function toggleMaximise() {
-  await Window.ToggleMaximise()
-  windowState()
 }
 
 let refreshTimer: ReturnType<typeof setTimeout>
