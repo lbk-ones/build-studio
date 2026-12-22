@@ -1,7 +1,7 @@
 import type { DBObject } from './api'
 import { baseTable, qualified } from './dialect.ts'
 
-export type TableMutation = 'copy' | 'drop' | 'truncate'
+export type TableMutation = 'copy' | 'drop' | 'dropView' | 'truncate'
 export type TableAction = TableMutation | 'view' | 'alter'
 export type TableOperation = {
   kind: TableMutation
@@ -19,16 +19,30 @@ export function copyTarget(table: DBObject) {
   return { ...table, name: table.name + '_copy' }
 }
 
+export function isView(table?: DBObject) {
+  return !!table && /^(MATERIALIZED )?VIEW$/i.test(table.type)
+}
+
 // Keep each action to one server statement. In particular, never follow a
 // failed CREATE with an INSERT into a previously existing _copy table.
-export function tableCommand({ engine, table, kind, includeRows }: TableOperation) {
-  if (!baseTable(table) || !table.name) throw new Error('仅可操作普通数据表')
+export function tableCommand({ engine, table, kind, includeRows, catalog }: TableOperation) {
+  if (kind === 'dropView') {
+    if (!isView(table) || !table.name) throw new Error('仅可删除视图或物化视图')
+  } else if (!baseTable(table) || !table.name) throw new Error('仅可操作普通数据表')
   for (const part of [table.catalog, table.schema, table.name]) {
     if (!part) continue
     if (/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(part) ||
         (engine === 'hive' && part.includes('${')) || (engine === 'clickhouse' && part.includes('\\')) ||
         (engine.endsWith('-b') && part.includes('`')))
       throw new Error('对象名含特殊字符，请在编辑器中核对后操作')
+  }
+  if (kind === 'dropView') {
+    // SQL Server accepts only [schema].[view] in the current database.
+    if (engine === 'sqlserver' && table.catalog && table.catalog !== catalog)
+      throw new Error('请先连接目标数据库 ' + table.catalog + ' 后再删除视图')
+    const name = qualified(engine, engine === 'sqlserver' ? { ...table, catalog: '' } : table)
+    const materialized = engine !== 'clickhouse' && table.type.toUpperCase() === 'MATERIALIZED VIEW'
+    return (materialized ? 'DROP MATERIALIZED VIEW ' : 'DROP VIEW ') + name
   }
   const source = qualified(engine, table)
   if (kind === 'drop') return 'DROP TABLE ' + source

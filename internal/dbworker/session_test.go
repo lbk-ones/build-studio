@@ -242,9 +242,9 @@ func val(s string) *string { return &s }
 
 func testBrowse(t *testing.T, s *Session, info p.DBResponse, engine string) {
 	exec := func(sql string) { run(t, s, p.DBRequest{Action: "query", SQL: sql}) }
-	exec(`CREATE TABLE "paged" (n INTEGER PRIMARY KEY)`)
-	exec(`INSERT INTO "paged" VALUES (1),(2),(3),(4),(5)`)
-	exec(`CREATE VIEW "paged_view" AS SELECT n FROM "paged"`)
+	exec(`CREATE TABLE "paged" (n INTEGER PRIMARY KEY, "a, b" INT DEFAULT 7, extra INT DEFAULT 9)`)
+	exec(`INSERT INTO "paged" (n) VALUES (1),(2),(3),(4),(5)`)
+	exec(`CREATE VIEW "paged_view" AS SELECT n, "a, b", extra FROM "paged"`)
 	req := p.DBRequest{Action: "tables", ObjectType: "VIEW", Search: "paged", Limit: 1}
 	if page := run(t, s, req); len(page.Objects) != 1 || page.Objects[0].Name != "paged_view" || page.More {
 		t.Fatalf("view folder: %+v", page)
@@ -282,6 +282,25 @@ func testBrowse(t *testing.T, s *Session, info p.DBResponse, engine string) {
 		req.SQL += "\n; DELETE FROM " + quoted
 		if _, err := s.Call(t.Context(), req); err == nil {
 			t.Fatal("accepted multiple statements")
+		}
+		field, secondary := `"N"`, `"a, b"`
+		if engine == "sqlite" {
+			field, secondary = "`n`", "`a, b`"
+		}
+		req.SQL = "SELECT " + field + ", " + secondary + " FROM " + quoted + "\nORDER BY " + field + " DESC, " + secondary + " ASC"
+		page = run(t, s, req)
+		if len(page.Columns) != 2 || len(page.Rows) != 2 || *page.Rows[0][0] != "5" || *page.Rows[0][1] != "7" || !page.More {
+			t.Fatalf("projected table page: %+v", page)
+		}
+		page = run(t, s, p.DBRequest{Action: "fetch", Cursor: page.Cursor, Limit: 3})
+		if len(page.Rows) != 3 || *page.Rows[0][0] != "3" || page.More {
+			t.Fatalf("projected continuation: %+v", page)
+		}
+		for _, projection := range []string{"count(*)", field + ", 1", field + " AS a", "(SELECT 1)"} {
+			req.SQL = "SELECT " + projection + " FROM " + quoted
+			if _, err := s.Call(t.Context(), req); err == nil {
+				t.Fatalf("accepted unexpected projection %q", projection)
+			}
 		}
 	}
 }

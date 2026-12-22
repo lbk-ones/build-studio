@@ -1,9 +1,10 @@
 import type { qualified, quote } from './dialect'
 import type { Column, DBObject, Response } from './api'
+import { olapIndexIssue, olapLayout, olapModifyColumn, olapTypeChoices, type OlapColumnEdit } from './olapAlter.ts'
 
 // All identifiers are rendered with the editor's dialect rules. The designer
 // accepts typed literals and a small set of expressions, never free-form SQL.
-type Identifiers = { quote: typeof quote; qualified: typeof qualified }
+export type Identifiers = { quote: typeof quote; qualified: typeof qualified }
 export type Target = { engine: string; catalog: string; schema: string }
 export type DefaultMode = 'none' | 'literal' | 'null' | 'now' | 'today' | 'identity'
 export const defaultLabels: Record<DefaultMode, string> = {
@@ -429,8 +430,8 @@ export function changeTargetIssue(target: ChangeTarget) {
   return ''
 }
 
-export function changeIssue(target: ChangeTarget) {
-  const { table, description: meta, engine, ddl } = target
+export function changeIssue(target: ChangeTarget, olap = isOlap(target.engine) ? olapLayout(target) : undefined) {
+  const { table, description: meta, engine } = target
   const blocked = changeTargetIssue(target)
   if (blocked) return blocked
   if (target.error || !meta?.columns?.length || meta.error || meta.more || meta.truncated)
@@ -442,13 +443,7 @@ export function changeIssue(target: ChangeTarget) {
   if (meta.columns.some(c => !c.name || invalidIdentifier(c.name) || !c.type?.trim()) ||
       new Set(meta.columns.map(c => c.name)).size !== meta.columns.length)
     return '列名或类型信息不完整，请刷新表结构'
-  // The worker only marks OLAP columns as primary for unique/primary models.
-  // Aggregate tables also require an aggregation function for value columns.
-  if (isOlap(engine) && !meta.columns.some(c => c.primaryKey)) {
-    if (!ddl?.nativeDdl || ddl.truncated || !ddl.ddl) return '请先查看原生 DDL，确认表的键模型'
-    if (!/^\s*(?:DUPLICATE|PRIMARY|UNIQUE)\s+KEY\s*\(/im.test(ddl.ddl))
-      return '聚合表或未知键模型需按表定义配置聚合方式，请手动编写 DDL'
-  }
+  if (olap?.external) return '外部表需按实际存储引擎变更，请核对原生 DDL'
   return ''
 }
 
@@ -468,9 +463,34 @@ function renameIssue(engine: string, version = '') {
   return '当前方言的字段重命名需核对版本、列定义和依赖关系'
 }
 
-export function operationIssue(target: ChangeTarget, kind: ChangeKind) {
+export function operationIssue(target: ChangeTarget, kind: ChangeKind,
+  olap = isOlap(target.engine) ? olapLayout(target) : undefined) {
   const { description, engine } = target
   const standard = target.standardTemplate && needsStandardTemplate(engine)
+  if (olap) {
+    const { model, hasKeyClause, lightDisabled } = olap
+    const doris = engine === 'doris'
+    const version = target.version?.match(/\d+\.\d+(?:\.\d+)?/)?.[0]
+    if (kind === 'tableName') return ''
+    if (kind === 'tableComment') return !doris && version && !versionAtLeast(version, 3, 1) ? '表注释需要 StarRocks 3.1 及以上版本' : ''
+    if (kind === 'comment') return description?.message?.includes('已省略全部字段注释') ? '字段注释过大，请手动核对原始注释' : ''
+    if (kind === 'rename') {
+      if (doris && lightDisabled) return '重命名字段需要开启 light_schema_change'
+      if (version && !(doris ? versionAtLeast(version, 1, 2) : versionAtLeast(version, 3, 3, 2)))
+        return doris ? '需要 Doris 1.2 及以上版本' : '需要 StarRocks 3.3.2 及以上版本'
+      return ''
+    }
+    if (kind === 'default' && doris) return 'Doris 修改字段需保留原有默认值'
+    if (!model) return '请先查看原生 DDL，确认表的键模型'
+    if (kind === 'add') return model === 'AGGREGATE' ? '聚合表新增值列需明确聚合方式，请按原生 DDL 添加' : ''
+    if (kind === 'index' || kind === 'drop') {
+      if (kind === 'index' && doris && version && !versionAtLeast(version, 2, 0)) return '倒排索引需要 Doris 2.0 及以上版本'
+      if (!description?.indexes || description.message?.includes('索引') || description.indexes.some(i => !i.name?.trim() || !i.columns?.length))
+        return '未获取完整索引信息，请查看原生 DDL'
+      if (kind === 'index') return ''
+    }
+    return hasKeyClause ? '' : '修改或删除字段需要完整的原生建表语句'
+  }
   if (kind === 'add') return ''
   if (kind === 'index') {
     if (!standard && !relational.has(engine)) return '当前引擎使用专用索引，不支持此类普通或唯一索引'
@@ -514,6 +534,12 @@ export function operationIssue(target: ChangeTarget, kind: ChangeKind) {
 export function indexColumnIssue(engine: string, column: Column) {
   if (engine === 'sqlite') return ''
   const type = column.type.toUpperCase().split(/[ (]/)[0]
+  if (isOlap(engine)) {
+    if (column.generated || column.autoIncrement) return '请先核对生成列或自增列的索引限制'
+    if (!/^(?:TINYINT|SMALLINT|INT|INTEGER|BIGINT|LARGEINT|BOOLEAN|DECIMAL(?:V[23])?|CHAR|VARCHAR|STRING|DATE(?:TIME)?(?:V2)?)$/.test(type))
+      return engine === 'doris' ? '此类型不适用倒排索引' : '此类型不适用位图索引'
+    return ''
+  }
   if (['mysql', 'mariadb', 'tidb', 'oceanbase'].includes(engine) && /(?:TEXT|BLOB|JSON|GEOMETRY)$/.test(type))
     return '此列需要索引前缀、表达式或专用索引'
   if (engine === 'sqlserver' && (/^(?:N?TEXT|IMAGE|XML|GEOGRAPHY|GEOMETRY)$/.test(type) ||
@@ -535,15 +561,17 @@ export function fieldForChange(engine: string, column: Column): Field {
   const aliases = new Map([['INT2', 'SMALLINT'], ['INT4', 'INTEGER'], ['INT8', 'BIGINT'], ['FLOAT4', 'REAL'],
     ['FLOAT8', 'DOUBLE PRECISION'], ['BPCHAR', 'CHAR'], ['CHARACTER VARYING', 'VARCHAR'], ['CHARACTER', 'CHAR'],
     ['BOOL', 'BOOLEAN'], ['NUMERIC', 'DECIMAL'], ['INTEGER', 'INT'], ['INT', 'INTEGER']])
-  const name = column.type.toUpperCase().replace(/\s*(?:\(.*|\bUNSIGNED\b.*)$/, '').trim()
+  let name = column.type.toUpperCase().replace(/\s*(?:\(.*|\bUNSIGNED\b.*)$/, '').trim()
+  if (isOlap(engine)) name = name.replace(/^(DATE|DATETIME|DECIMAL)V[23]$/, '$1')
   const types = fieldTypes(engine)
   const type = types.find(t => t.toUpperCase() === name) ?? types.find(t => t === aliases.get(name)) ?? ''
   setFieldType(engine, field, type)
   field.name = column.name
   field.nullable = !!column.nullable
   const dims = dimensions(engine, type)
-  if (dims.max) field.size = column.size > 0 ? String(column.size) : ''
-  if (dims.scaleMax) field.scale = column.scale == null ? '' : String(column.scale)
+  const nativeDims = isOlap(engine) && /\((\d+)(?:,\s*(\d+))?\)/.exec(column.type)
+  if (dims.max) field.size = column.size > 0 ? String(column.size) : nativeDims ? nativeDims[1] : ''
+  if (dims.scaleMax) field.scale = column.scale != null ? String(column.scale) : nativeDims && nativeDims[2] || ''
   return field
 }
 
@@ -570,6 +598,10 @@ function changeComment(target: ChangeTarget, ids: Identifiers, comment: string, 
   const value = sqlString(comment)
   const name = ids.qualified(engine, table)
   const col = column && ids.quote(engine, column.name)
+  if (isOlap(engine)) {
+    const clause = col ? 'MODIFY COLUMN ' + col + ' COMMENT ' : engine === 'doris' ? 'MODIFY COMMENT ' : 'COMMENT = '
+    return statement('ALTER TABLE ' + name + ' ' + clause + value)
+  }
   if (engine === 'sqlserver') {
     if (comment.length > 3750) return invalid('SQL Server 扩展属性不能超过 7500 字节')
     const action = !comment ? 'drop' : previous ? 'update' : 'add'
@@ -629,7 +661,8 @@ function mysqlModify(target: ChangeTarget, ids: Identifiers, column: Column,
 export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: Identifiers): DesignResult {
   const { engine, table, description } = target
   const fail = (issue: string) => ({ sql: '', issue })
-  const issue = changeIssue(target) || operationIssue(target, change.kind)
+  const olap = isOlap(engine) ? olapLayout(target) : undefined
+  const issue = changeIssue(target, olap) || operationIssue(target, change.kind, olap)
   if (issue || !description) return fail(issue || '缺少表结构')
   const columns = description.columns
   const existing = (name: string) => columns.some(c => fold(c.name) === fold(name))
@@ -645,6 +678,7 @@ export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: I
     if (fold(to) === fold(table.name)) return fail('请输入不同的新表名')
     if (engine === 'sqlite' && /^sqlite_/i.test(to)) return fail('SQLite 保留 sqlite_ 前缀')
     if (engine === 'sqlserver') return sqlServerRename(table, ids, to)
+    if (olap) return alter('RENAME ' + quoteName(to))
     if (engine === 'db2') return statement('RENAME TABLE ' + name + ' TO ' + quoteName(to))
     if (mysqlFamily.has(engine) || engine === 'clickhouse')
       return statement('RENAME TABLE ' + name + ' TO ' + ids.qualified(engine, { ...table, name: to }))
@@ -673,24 +707,31 @@ export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: I
       const bad = columnIssue(to)
       if (bad) return fail('新字段名 · ' + bad)
       if (engine === 'sqlserver') return sqlServerRename(table, ids, to, from)
+      if (olap) return alter('RENAME COLUMN ' + col + ' ' + quoteName(to))
       return alter('RENAME COLUMN ' + col + ' TO ' + quoteName(to))
     }
     if (change.kind === 'comment' && !mysqlFamily.has(engine)) return changeComment(target, ids, change.comment, column)
     if (column.generated || column.autoIncrement) return fail('生成列或自增列需核对生成表达式和依赖关系，请手动变更')
     if (change.kind === 'comment') return changeComment(target, ids, change.comment, column)
     if (column.primaryKey) return fail('主键列需要同时处理键约束，请手动变更')
+    const modifyOlap = olap && ((edit: OlapColumnEdit) => olapModifyColumn(target, olap, column, ids, edit))
     if (change.kind === 'drop') {
       if (columns.length === 1) return fail('不能删除表中最后一个字段')
       const refers = (c: string) => fold(c) === fold(from)
       if (description.indexes?.some(i => i.columns?.some(refers))) return fail('此列已用于索引，请先处理相关索引')
       if (description.foreignKeys?.some(fk => fk.columns?.some(refers))) return fail('此列已用于外键，请先处理相关约束')
-      return alter('DROP COLUMN ' + col)
+      return modifyOlap ? modifyOlap({ drop: true }) : alter('DROP COLUMN ' + col)
     }
     const current = fieldForChange(engine, column)
     const prefix = 'ALTER COLUMN ' + col + ' '
     if (change.kind === 'default') {
       const { mode, value } = change.modify
       if (!current.type || !addColumnModes(engine, current).includes(mode)) return fail('原字段类型与默认值方式不匹配')
+      if (modifyOlap) {
+        if (mode === 'none' && !column.default) return fail('请选择新默认值')
+        try { return modifyOlap({ defaults: defaultSQL(engine, { ...current, mode, value }) }) }
+        catch (error) { return fail((error as Error).message) }
+      }
       if (mode === 'none') return column.default ? alter(prefix + 'DROP DEFAULT') : fail('请选择新默认值')
       try { return alter(prefix + 'SET' + defaultSQL(engine, { ...current, mode, value })) }
       catch (error) { return fail((error as Error).message) }
@@ -699,9 +740,13 @@ export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: I
     const changingType = change.kind === 'type'
     const nullable = changingType ? column.nullable : change.modify.nullable
     if (changingType) {
+      if (olap && current.type !== 'VARCHAR' && olapTypeChoices(engine, current.type).length < 2)
+        return fail('当前类型没有可安全自动生成的转换，请核对原生 DDL')
       if (type.issue) return type
       if (type.sql === sqlTypeOf(engine, current).sql) return fail('字段类型、长度和精度尚未更改')
-    } else if (nullable === column.nullable) return fail('空值约束尚未更改')
+    } else if (olap && column.nullable) return fail('此字段已允许空值，当前引擎不支持改为非空')
+    else if (nullable === column.nullable) return fail('空值约束尚未更改')
+    if (modifyOlap) return modifyOlap(changingType ? { type: type.sql } : { nullable })
     if (mysqlFamily.has(engine)) return mysqlModify(target, ids, column, changingType ? { type: type.sql } : { nullable })
     const constraint = nullable ? 'NULL' : 'NOT NULL'
     if (engine === 'sqlserver') {
@@ -725,12 +770,13 @@ export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: I
   if (description.indexes.some(i => fold(i.name) === fold(index.name))) return fail('该表已有同名索引')
   if (engine === 'sqlite' && /^sqlite_/i.test(index.name)) return fail('SQLite 保留 sqlite_ 前缀')
   if (!index.columns.length) return fail('请至少选择一个索引字段')
+  if (olap && (index.unique || index.columns.length !== 1)) return fail('此专用索引只支持单个字段，不能指定唯一索引')
   if (new Set(index.columns).size !== index.columns.length) return fail('索引字段不能重复')
   const byName = new Map(columns.map(c => [c.name, c]))
   for (const key of index.columns) {
     const column = byName.get(key)
     if (!column) return fail('所选字段不存在，请重新选择')
-    const problem = indexColumnIssue(engine, column)
+    const problem = indexColumnIssue(engine, column) || (olap && olapIndexIssue(olap, column))
     if (problem) return fail(key + ' · ' + problem)
   }
   // SQLite attaches the schema to the index only. PostgreSQL-family
@@ -739,5 +785,6 @@ export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: I
   const indexName = qualifiedIndex ? ids.qualified(engine, { ...table, name: index.name }) : quoteName(index.name)
   const on = engine === 'sqlite' ? quoteName(table.name) : name
   const keys = index.columns.map(quoteName).join(', ')
+  if (olap) return statement(`CREATE INDEX ${indexName} ON ${on} (${keys}) USING ${engine === 'doris' ? 'INVERTED' : 'BITMAP'}`)
   return { issue: '', sql: `CREATE ${index.unique ? 'UNIQUE ' : ''}INDEX ${indexName} ON ${on} (${keys});` }
 }

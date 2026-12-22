@@ -56,6 +56,8 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 .title-brand { display: flex; align-items: center; gap: 9px; flex: 0 0 var(--sidebar-width); padding-inline: 16px; font-size: 12px; font-weight: 700; }
 .title-brand img { width: 18px; height: 18px; }
 .title-drag { position: relative; display: flex; align-items: center; flex: 1; min-width: 0; padding-inline: 28px; }
+// Keep the hit target on the draggable title even on the logo, text and icons.
+.title-brand > :is(img, span), .title-drag > :is(.breadcrumb, .mac-title) { pointer-events: none; }
 .breadcrumb { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .breadcrumb strong { color: var(--text); font-weight: 600; }
 .mac-title { position: absolute; left: 50%; translate: -50%; color: #434960; font-weight: 700; font-size: 12px; }

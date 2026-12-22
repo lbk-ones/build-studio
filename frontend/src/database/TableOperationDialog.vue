@@ -3,7 +3,7 @@ import { computed, nextTick, ref } from 'vue'
 import { CopyPlus, Database, TriangleAlert } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { errorText, useStudio } from '../studio'
-import { qualified } from './dialect'
+import { qualified, viewKind } from './dialect'
 import { confirmationText, copyTarget, tableCommand, type TableOperation } from './tableActions'
 
 const props = defineProps<{
@@ -16,8 +16,9 @@ const emit = defineEmits<{ close: []; stop: [] }>()
 const studio = useStudio()
 const { kind, engine, table } = props.operation
 const copying = kind === 'copy'
-const dropping = kind === 'drop'
-const title = copying ? '复制表' : dropping ? '删除表 · DROP' : '清空表 · TRUNCATE'
+const dropping = kind === 'drop' || kind === 'dropView'
+const objectType = kind === 'dropView' ? viewKind(table) : '表'
+const title = copying ? '复制表' : dropping ? '删除' + objectType + ' · DROP' : '清空表 · TRUNCATE'
 const source = qualified(engine, table)
 const destination = qualified(engine, copyTarget(table))
 const includeRows = ref(true)
@@ -35,6 +36,9 @@ const preview = computed(() => {
 const ready = computed(() => !props.disabled && !running.value && !!preview.value.sql &&
   (copying || (secondStep.value && confirmation.value === confirmationText)))
 const warning = computed(() => {
+  if (kind === 'dropView') return table.type.toUpperCase() === 'MATERIALIZED VIEW'
+    ? '将删除物化视图定义，已存储的结果也可能被删除。依赖此视图的查询可能失效。'
+    : '将删除视图定义，保留来源表和数据。依赖此视图的查询可能失效。'
   if (dropping) return '将删除整张表及其全部数据、索引和约束，依赖此表的对象也可能受影响。'
   if (engine === 'sqlite') return 'SQLite 不支持 TRUNCATE。将用 DELETE 删除所有行，保留表结构和自增计数，可能触发删除触发器或外键级联。'
   return '将清空表内的所有数据，保留表结构。自增计数和关联分区可能受影响。'
@@ -82,7 +86,7 @@ async function execute() {
       <p v-if="operation.transaction" class="risk">当前已开启事务，部分数据库执行 DDL 时会隐式提交此前的操作。</p>
       <pre v-if="preview.sql" aria-label="即将执行的 SQL">{{ preview.sql }};</pre>
       <label v-if="secondStep && !running" class="verify">
-        <span>请手动输入 <b>{{ confirmationText }}</b> 以{{ dropping ? '删除此表' : '清空所有行' }}</span>
+        <span>请手动输入 <b>{{ confirmationText }}</b> 以{{ dropping ? '删除此' + objectType : '清空所有行' }}</span>
         <input ref="input" v-model="confirmation" autocomplete="off" spellcheck="false" aria-label="手动输入我确认"
           placeholder="我确认" @paste.prevent @drop.prevent @keydown.enter.stop />
       </label>
@@ -97,7 +101,7 @@ async function execute() {
         <el-button @click="emit('close')">取消</el-button>
         <el-button v-if="copying" type="primary" :disabled="!ready" @click="execute">确认复制</el-button>
         <el-button v-else-if="!secondStep" type="danger" plain :disabled="disabled || !preview.sql" @click="review">下一步</el-button>
-        <el-button v-else type="danger" :disabled="!ready" @click="execute">{{ dropping ? '确认删除表' : '确认清空表' }}</el-button>
+        <el-button v-else type="danger" :disabled="!ready" @click="execute">{{ dropping ? '确认删除' + objectType : '确认清空表' }}</el-button>
       </template>
     </template>
   </Modal>

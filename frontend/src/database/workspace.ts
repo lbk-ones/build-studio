@@ -2,7 +2,8 @@ import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { errorText } from '../studio'
 import { db, DatabaseError, type Column, type DBObject, type Profile, type Request, type Response, type Script } from './api'
 import { dialect, objectKey, quote, sqlEngine, tableSQL } from './dialect'
-import { appendPage, dropCursor, makeResult, touch, trimResults, type Result } from './paging'
+import { appendPage, defaultPageSize, dropCursor, makeResult, resizeCachedPages, touch, trimResults, type Result } from './paging'
+import { parseOrder } from './gridSql'
 import { splitSQL, type RunMode, type Statement } from './sqlScript'
 import { confirmationText, tableCommand, type TableOperation } from './tableActions'
 
@@ -106,7 +107,7 @@ export function useWorkspace(session: Session) {
   const result = computed(() => tab.value?.results[tab.value.selected])
   const page = computed(() => result.value?.pages[result.value.page])
   const history = ref<QueryLog[]>([])
-  const pageSize = ref(50)
+  const pageSize = ref(defaultPageSize)
   const timeout = ref(60)
   const gridBusy = ref(false)
   const cancelled = ref(false)
@@ -362,7 +363,7 @@ export function useWorkspace(session: Session) {
     if (cut >= 0) history.value.splice(Math.max(1, cut))
   }
 
-  async function execute(item: Tab, statements: Statement[], mode: RunMode, applied = { filter: item.filter, order: item.order }) {
+  async function execute(item: Tab, statements: Statement[], mode: RunMode, applied = { filter: item.filter, order: item.order, fields: [] as string[] }) {
     if (busy.value || !statements.length) return
     if (item.kind === 'query') item.resultsCollapsed = false
     const total = statements.length
@@ -372,7 +373,9 @@ export function useWorkspace(session: Session) {
       // SELECT * may return no rows. Describe separately to retain constraints,
       // key identity and generated-column flags for inserts into empty tables.
       const previous = item.results[item.selected]
-      const cachedColumns = item.kind === 'table' && completeColumns(item.description, previous?.pages[previous.page]?.response)
+      const limit = item.kind === 'table' && previous ? previous.pageSize : pageSize.value
+      const cachedColumns = item.kind === 'table' && completeColumns(item.description,
+        previous?.appliedFields?.length ? undefined : previous?.pages[previous.page]?.response)
       if (item.kind === 'table' && item.table && !cachedColumns) {
         await readColumns(item)
         if (waiting.value && waiting.value !== item) return
@@ -388,6 +391,12 @@ export function useWorkspace(session: Session) {
         const title = mode === 'explain' ? '执行计划' : total > 1 ? `${i + 1} · ${verb}` : '结果'
         const started = performance.now()
         const entry = makeResult(title, sql)
+        entry.pageSize = limit
+        if (item.kind === 'table') {
+          entry.appliedFilter = applied.filter
+          entry.appliedOrder = applied.order
+          entry.appliedFields = applied.fields
+        }
         if (item.kind === 'query') {
           const { catalog, schema } = session.connection
           entry.scope = { catalog, schema }
@@ -396,22 +405,24 @@ export function useWorkspace(session: Session) {
         try {
           // Keep the editable/exportable statement separate from server paging.
           // pgJDBC streams a single snapshot inside an explicit transaction.
-          const operation: Request = { action, sql, limit: pageSize.value, timeout: timeout.value }
+          const operation: Request = { action, sql, limit, timeout: timeout.value }
           if (mode === 'statement' && item.kind === 'table' && item.table &&
               !(engine.value === 'postgresql' && inTransaction)) {
             Object.assign(operation, objectRequest(item.table), { action: 'browse' })
-            if (!applied.order.trim() && engine.value !== 'postgresql') {
-              const keys = item.description?.columns.filter(c => c.primaryKey).map(c => quote(engine.value, c.name))
-              if (keys?.length) operation.sql += '\nORDER BY ' + keys.join(', ')
+            if (engine.value !== 'postgresql') {
+              const columns = item.description?.columns ?? []
+              const sorted = parseOrder(engine.value, applied.order, columns)
+              // Implicit tie-breakers keep pagination stable, but aren't fields
+              // chosen by the user and don't belong in a projected SELECT.
+              const keys = sorted && columns.filter((c, i) => c.primaryKey && !sorted.some(t => t.index === i))
+              if (keys?.length) operation.sql += (sorted?.length ? ', ' : '\nORDER BY ') + keys.map(c => quote(engine.value, c.name)).join(', ')
             }
           }
           const response = await request(operation)
           appendPage(entry, response)
           if (item.kind === 'table') {
             item.tableSessionId = session.connection.sessionId
-            entry.appliedFilter = applied.filter
-            entry.appliedOrder = applied.order
-            if (cachedColumns && !cancelled.value && !completeColumns(item.description, response)) await readColumns(item)
+            if (!applied.fields.length && cachedColumns && !cancelled.value && !completeColumns(item.description, response)) await readColumns(item)
           }
           if (action === 'query' && !write && !statements[i].unsafeReplay && /^(SELECT|WITH)$/.test(verb) && response.columns.length) {
             const { sessionId, catalog, schema } = session.connection
@@ -439,20 +450,45 @@ export function useWorkspace(session: Session) {
     if (changed) await resetMetadata()
   }
 
-  async function refreshResult(entry: Result, signal: AbortSignal, editing: () => boolean) {
+  async function resizeResult(entry: Result, limit: number) {
+    if (entry !== result.value || gridBusy.value || busy.value || metadataBusy.value ||
+        !Number.isInteger(limit) || limit < 1 || limit > 1000 || limit === entry.pageSize) return
+    issue.value = ''
+    if (!entry.refresh) {
+      resizeCachedPages(entry, limit)
+      enforceLimits()
+      return
+    }
+    try {
+      await refreshResult(entry, new AbortController().signal, () => false, limit)
+    } catch (error) {
+      if (!cancelled.value && entry === result.value) issue.value = errorText(error)
+    }
+  }
+
+  async function refreshResult(entry: Result, signal: AbortSignal, editing: () => boolean, newLimit?: number) {
     if (busy.value || metadataBusy.value || editing() || signal.aborted) return false
     const source = entry.refresh
     const { sessionId, catalog, schema } = session.connection
-    const stale = () => signal.aborted || entry !== result.value || entry.pages[entry.page]?.number !== 1 ||
+    const stale = () => signal.aborted || entry !== result.value || (!newLimit && entry.pages[entry.page]?.number !== 1) ||
       disposed || session.expired || session.closing || session.connection.sessionId !== sessionId
-    if (!source || stale() || session.transaction || source.sessionId !== sessionId ||
+    if (!source || stale() || (!newLimit && session.transaction) || source.sessionId !== sessionId ||
         source.catalog !== catalog || source.schema !== schema) throw new Error('连接或查询范围已改变，请重新查询')
     // Use only the original result's request, including server paging and
     // implicit key order. Preserve the last successful page on errors.
-    refreshing.value = true
-    session.busy = '定时刷新'
+    refreshing.value = !newLimit
+    session.busy = newLimit ? '调整每页行数' : '定时刷新'
     try {
-      const response = await request({ ...source.operation, limit: pageSize.value, timeout: timeout.value }, signal)
+      const limit = newLimit ?? entry.pageSize
+      let operation = { ...source.operation, limit, timeout: timeout.value }
+      const table = tab.value?.table
+      // pgJDBC needs the current transaction mode, even when the cached page
+      // predates a commit. Never replay an unbounded SELECT in auto-commit.
+      if (table && engine.value === 'postgresql') {
+        operation = { action: 'query', sql: entry.sql, limit, timeout: timeout.value }
+        if (!session.transaction) Object.assign(operation, objectRequest(table), { action: 'browse' })
+      }
+      const response = await request(operation, signal)
       if (stale() || editing() || cancelled.value || !response.columns.length) {
         release(response.cursor)
         if (!response.columns.length) throw new Error('查询没有返回结果集，已暂停刷新')
@@ -461,6 +497,9 @@ export function useWorkspace(session: Session) {
       const previous = entry.cursor
       const updated = makeResult(entry.title, entry.sql)
       appendPage(updated, response)
+      entry.page = 0
+      entry.pageSize = limit
+      source.operation = operation
       entry.duration = updated.duration
       entry.cursor = updated.cursor
       entry.warning = entry.error = ''
@@ -468,7 +507,7 @@ export function useWorkspace(session: Session) {
       entry.pages = updated.pages
       if (previous !== entry.cursor) release(previous)
       const item = tab.value
-      if (item?.kind === 'table' && item.description && !completeColumns(item.description, response)) await readColumns(item)
+      if (item?.kind === 'table' && !entry.appliedFields?.length && item.description && !completeColumns(item.description, response)) await readColumns(item)
       enforceLimits()
       return true
     } finally {
@@ -480,9 +519,9 @@ export function useWorkspace(session: Session) {
     }
   }
 
-  async function browse(item: Tab, appliedFilter = item.filter, appliedOrder = item.order) {
+  async function browse(item: Tab, appliedFilter = item.filter, appliedOrder = item.order, fields: string[] = []) {
     if (!item.table || busy.value) return
-    const sql = tableSQL(engine.value, item.table) +
+    const sql = tableSQL(engine.value, item.table, fields) +
       (appliedFilter.trim() ? '\nWHERE ' + appliedFilter.trim() : '') +
       (appliedOrder.trim() ? '\nORDER BY ' + appliedOrder.trim() : '')
     const statements = splitSQL(sql, dialect(engine.value).language)
@@ -491,7 +530,7 @@ export function useWorkspace(session: Session) {
       return
     }
     item.sql = statements[0].sql
-    await execute(item, statements, 'statement', { filter: appliedFilter, order: appliedOrder })
+    await execute(item, statements, 'statement', { filter: appliedFilter, order: appliedOrder, fields })
   }
   // One physical connection can execute one statement at a time. Switch
   // immediately and coalesce rapid clicks without cancelling SQL or a transaction.
@@ -542,7 +581,7 @@ export function useWorkspace(session: Session) {
     if (!selected.cursor) return
     await task('读取下一页', async () => {
       try {
-        const response = await request({ action: 'fetch', cursor: selected.cursor, limit: pageSize.value, timeout: timeout.value })
+        const response = await request({ action: 'fetch', cursor: selected.cursor, limit: selected.pageSize, timeout: timeout.value })
         appendPage(selected, response)
         enforceLimits()
       } catch (error) {
@@ -572,7 +611,7 @@ export function useWorkspace(session: Session) {
     const currentTable = tab.value
     const priorPage = result.value
     let notice = ''
-    await task({ copy: '复制表', drop: '删除表', truncate: '清空表' }[kind], async () => {
+    await task({ copy: '复制表', drop: '删除表', dropView: '删除视图', truncate: '清空表' }[kind], async () => {
       // Some drivers hold a schema lock until the table's cursor is closed.
       if (kind !== 'copy') {
         for (const entry of related.flatMap(t => t.results)) {
@@ -594,7 +633,7 @@ export function useWorkspace(session: Session) {
         log(sql, Math.round(performance.now() - started), errorText(error), 'statement', scope, op.transaction)
         throw error
       }
-      if (kind === 'drop') {
+      if (kind === 'drop' || kind === 'dropView') {
         related.forEach(closeTab)
         resetMetadata()
       } else if (kind === 'truncate') {
@@ -606,7 +645,7 @@ export function useWorkspace(session: Session) {
     }, true)
     if (kind === 'truncate' && currentTable && currentTable === tab.value &&
         currentTable.kind === 'table' && related.includes(currentTable))
-      void browse(currentTable, priorPage?.appliedFilter ?? '', priorPage?.appliedOrder ?? '')
+      void browse(currentTable, priorPage?.appliedFilter ?? '', priorPage?.appliedOrder ?? '', priorPage?.appliedFields)
     return notice
   }
 
@@ -645,5 +684,5 @@ export function useWorkspace(session: Session) {
     scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
     activateTab, navigationBlocked, waiting, refreshing, runTableOperation,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns,
-    metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, invalidateFolder }
+    metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, resizeResult, invalidateFolder }
 }

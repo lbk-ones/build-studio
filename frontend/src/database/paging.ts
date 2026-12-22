@@ -1,5 +1,7 @@
 import type { Request, Response } from './api'
 
+export const defaultPageSize = 50
+
 // JDBC cursors are forward-only. Cache server pages without issuing a second
 // SELECT on Previous. A row/byte cap keeps large BLOBs from accumulating.
 export interface ResultPage {
@@ -15,6 +17,8 @@ export interface Result {
   refresh?: { operation: Request; sessionId: string; catalog: string; schema: string }
   appliedFilter?: string
   appliedOrder?: string
+  appliedFields?: string[]
+  pageSize: number
   scope?: { catalog: string, schema: string }
   title: string
   pages: ResultPage[]
@@ -28,7 +32,7 @@ export interface Result {
 
 let sequence = 0
 export function makeResult(title: string, sql: string, error = ''): Result {
-  return { id: ++sequence, sql, title, pages: [], page: 0, cursor: '', warning: '', error,
+  return { id: ++sequence, sql, title, pages: [], page: 0, pageSize: defaultPageSize, cursor: '', warning: '', error,
     duration: 0, touched: sequence }
 }
 export function touch(result: Result) { result.touched = ++sequence }
@@ -56,6 +60,26 @@ export function dropCursor(result: Result, reason: string) {
   const last = result.pages.at(-1)
   if (last) last.response.more = false
   result.warning = reason
+}
+
+// Returning DML, locks, sequence reads and plans must never be run again
+// just to change the page size. Re-slice fetched rows, keeping the one live
+// forward cursor at its existing position for subsequent requests.
+export function resizeCachedPages(result: Result, limit: number) {
+  const first = result.pages[0]
+  if (!first || !Number.isInteger(limit) || limit < 1 || limit > 1000) return
+  const rows = result.pages.flatMap(p => p.response.rows)
+  const truncated = result.pages.some(p => p.response.truncated)
+  const paged = makeResult(result.title, result.sql)
+  for (let offset = 0; offset < Math.max(rows.length, 1); offset += limit) {
+    const more = offset + limit < rows.length || !!result.cursor
+    appendPage(paged, { ...first.response, rows: rows.slice(offset, offset + limit), truncated, more, cursor: result.cursor })
+  }
+  result.page = 0
+  result.pageSize = limit
+  result.pages = paged.pages
+  if (first.number > 1) result.warning = '当前结果仅按缓存重新分页，较早的记录已清理'
+  touch(result)
 }
 
 // Return IDs to release out-of-band. Reserve two of the eight Agent cursors

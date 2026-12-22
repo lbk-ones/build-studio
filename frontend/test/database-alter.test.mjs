@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createServer } from 'vite'
+import vue from '@vitejs/plugin-vue'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import { qualified, quote } from '../src/database/dialect.ts'
 import {
   buildChangeDDL, changeIssue, fieldForChange, fieldTypes, needsStandardTemplate, newChange, operationIssue, setFieldType,
@@ -170,7 +175,8 @@ test('dialect-specific ADD ordering, identifiers and values are deterministic', 
     target.ddl.ddl = 'DUPLICATE KEY (`id`)'
     assert.equal(changeIssue(target), '')
     change.kind = 'index'
-    invalid(/专用索引/)
+    Object.assign(change.index, { name: 'idx_id', columns: ['id'] })
+    assert.equal(sql(), 'CREATE INDEX `idx_id` ON `store`.`orders` (`id`) USING ' + (engine === 'doris' ? 'INVERTED' : 'BITMAP') + ';')
   }
 })
 
@@ -214,7 +220,7 @@ test('rename checks server capabilities and validates source names against live 
     ['mariadb', '10.5.2-MariaDB', false], ['mariadb', '5.5.5-10.5.3-MariaDB', true],
     ['sqlite', '3.24.0', false], ['sqlite', '3.25.0', true],
     ['oracle', '23.0', true], ['db2', '12.1', true], ['h2', '2.3', true], ['opengauss', '', true], ['postgresql', '16', true],
-    ['doris', '4.1', false], ['starrocks', '4.2', false], ['clickhouse', '', false],
+    ['doris', '1.1', false], ['doris', '4.1', true], ['starrocks', '3.3.1', false], ['starrocks', '4.2', true], ['clickhouse', '', false],
   ]) {
     const { target, change, sql, invalid } = setup(engine, version, ['owner'])
     change.kind = 'rename'
@@ -222,11 +228,193 @@ test('rename checks server capabilities and validates source names against live 
     assert.equal(!operationIssue(target, 'rename'), enabled)
     if (!enabled) { invalid(/版本|依赖/); continue }
     assert.equal(sql(), 'ALTER TABLE ' + qualified(engine, target.table) +
-      ' RENAME COLUMN ' + quote(engine, 'owner') + ' TO ' + quote(engine, 'account') + ';')
+      ' RENAME COLUMN ' + quote(engine, 'owner') + (['doris', 'starrocks'].includes(engine) ? ' ' : ' TO ') + quote(engine, 'account') + ';')
     change.rename.to = 'ID'
     invalid(/已存在/)
     change.rename.from = 'owner; DROP TABLE orders'
     invalid(/现有字段/)
+  }
+})
+
+function olapTarget(engine = 'doris') {
+  const fixture = setup(engine, '4.1', ['owner'])
+  const { target, change } = fixture
+  target.table.comment = 'old'
+  const owner = { name: 'owner', type: 'VARCHAR(32)', nullable: false, default: 'A', comment: 'Owner' }
+  target.description = { columns: [{ name: 'id', type: 'INT' }, owner, { name: 'n', type: 'INT', nullable: true }], indexes: [] }
+  target.ddl = { nativeDdl: true, ddl: [
+    'CREATE TABLE `orders` (', '  `id` INT NOT NULL,', '  `owner` VARCHAR(32) NOT NULL DEFAULT "A" COMMENT \'Owner\',',
+    '  `n` INT NULL', ') ENGINE=OLAP', 'DUPLICATE KEY(`id`)', 'DISTRIBUTED BY HASH(`id`) BUCKETS 3',
+    'PROPERTIES ("light_schema_change" = "true");',
+  ].join('\n') }
+  change.modify = fieldForChange(engine, owner)
+  return fixture
+}
+
+for (const engine of ['doris', 'starrocks']) {
+  test(engine + ' table and column changes do not require an additive schema change', () => {
+    const { target, change, sql, invalid } = olapTarget(engine)
+    target.ddl = undefined
+    assert.equal(changeIssue(target), '')
+    change.kind = 'tableName'
+    change.tableName = 'renamed'
+    assert.equal(sql(), 'ALTER TABLE `store`.`orders` RENAME `renamed`;')
+    change.kind = 'tableComment'
+    change.tableComment = "a'; DROP TABLE orders; --"
+    assert.equal(sql(), 'ALTER TABLE `store`.`orders` ' + (engine === 'doris' ? 'MODIFY COMMENT' : 'COMMENT =') +
+      " 'a''; DROP TABLE orders; --';")
+    change.kind = 'comment'
+    change.comment = "O'Brien"
+    assert.equal(sql(), "ALTER TABLE `store`.`orders` MODIFY COLUMN `owner` COMMENT 'O''Brien';")
+    change.comment = ''
+    assert.equal(sql(), "ALTER TABLE `store`.`orders` MODIFY COLUMN `owner` COMMENT '';")
+    change.kind = 'rename'
+    change.rename.to = 'account'
+    assert.equal(sql(), 'ALTER TABLE `store`.`orders` RENAME COLUMN `owner` `account`;')
+    change.kind = 'type'
+    invalid(/原生 DDL/)
+    change.kind = 'add'
+    invalid(/原生 DDL/)
+    change.kind = 'drop'
+    invalid(/原生 DDL/)
+  })
+
+  test(engine + ' MODIFY preserves original attributes and rejects unsafe definitions and unsupported changes', () => {
+    const { target, change, sql, invalid } = olapTarget(engine)
+    assert.equal(change.modify.size, '32')
+    change.kind = 'type'
+    change.modify.size = '80'
+    const prefix = 'ALTER TABLE `store`.`orders` MODIFY COLUMN `owner` '
+    assert.equal(sql(), prefix + 'VARCHAR(80) NOT NULL DEFAULT "A" COMMENT \'Owner\';')
+    change.modify.size = '12'
+    invalid(/扩大/)
+    change.modify.type = 'INT'
+    invalid(/扩宽/)
+    change.kind = 'nullable'
+    change.modify.nullable = true
+    assert.equal(sql(), prefix + 'VARCHAR(32) NULL DEFAULT "A" COMMENT \'Owner\';')
+    change.kind = 'default'
+    Object.assign(change.modify, { mode: 'literal', value: "a'b" })
+    if (engine === 'doris') invalid(/保留原有默认值/)
+    else assert.equal(sql(), prefix + "VARCHAR(32) NOT NULL DEFAULT 'a''b' COMMENT 'Owner';")
+    change.kind = 'nullable'
+    const original = target.ddl.ddl
+    target.ddl.ddl = original.replace('DEFAULT "A"', 'DEFAULT "A"; DROP TABLE x; --')
+    invalid(/特殊属性/)
+    target.ddl.ddl = original.replace('orders', 'other')
+    invalid(/表名/)
+    change.kind = 'drop'
+    invalid(/表名/)
+    change.kind = 'nullable'
+    target.ddl.ddl = original.replace('VARCHAR(32)', 'STRING')
+    invalid(/不一致/)
+    target.ddl.ddl = original
+    target.ddl.truncated = true
+    invalid(/原生/)
+    target.ddl.truncated = false
+    change.rename.from = 'n'
+    change.modify.nullable = false
+    invalid(/改为非空/)
+    change.kind = 'type'
+    change.modify.type = 'BIGINT'
+    assert.equal(sql(), 'ALTER TABLE `store`.`orders` MODIFY COLUMN `n` BIGINT NULL;')
+    change.kind = 'drop'
+    assert.equal(sql(), 'ALTER TABLE `store`.`orders` DROP COLUMN `n`;')
+    change.rename.from = 'id'
+    invalid(/键列/)
+    change.rename.from = 'n'
+    target.ddl.ddl = original.replace('HASH(`id`)', 'HASH(`n`)')
+    invalid(/分桶/)
+    target.ddl.ddl = original.replace('DISTRIBUTED', 'PARTITION BY RANGE(`n`)\nDISTRIBUTED')
+    invalid(/分区/)
+    target.ddl.ddl = original.replace('DUPLICATE KEY', 'AGGREGATE KEY').replace('`n` INT NULL', '`n` INT SUM NULL')
+    change.kind = 'type'
+    assert.equal(sql(), 'ALTER TABLE `store`.`orders` MODIFY COLUMN `n` BIGINT SUM NULL;')
+    change.kind = 'add'
+    invalid(/聚合/)
+    change.kind = 'tableComment'
+    change.tableComment = 'ok'
+    assert.ok(sql().includes("'ok'"))
+  })
+
+  test(engine + ' specialized index accepts one eligible column and enforces the key model', () => {
+    const { target, change, sql, invalid } = olapTarget(engine)
+    change.kind = 'index'
+    change.index.name = 'idx_owner'
+    const expected = 'CREATE INDEX `idx_owner` ON `store`.`orders` (`owner`) USING ' + (engine === 'doris' ? 'INVERTED' : 'BITMAP') + ';'
+    assert.equal(sql(), expected)
+    change.index.unique = true
+    invalid(/唯一/)
+    change.index.unique = false
+    change.index.columns.push('id')
+    invalid(/单个/)
+    change.index.columns = ['id; DROP TABLE t']
+    invalid(/不存在/)
+    change.index.columns = ['owner']
+    target.description.indexes.push({ name: 'idx2', columns: ['owner'] })
+    invalid(/已配置索引/)
+    target.description.indexes = []
+    target.description.columns[1].type = 'DOUBLE'
+    invalid(/类型/)
+    target.description.columns[1].type = 'VARCHAR(32)'
+    target.ddl.ddl = target.ddl.ddl.replace('DUPLICATE KEY', 'UNIQUE KEY')
+    invalid(/键列/)
+    target.ddl.ddl = target.ddl.ddl.replace('Owner', '"enable_unique_key_merge_on_write" = "true"')
+    invalid(/键列/)
+    target.ddl.ddl = target.ddl.ddl.replace('"light_schema_change"', '"enable_unique_key_merge_on_write"')
+    if (engine === 'doris') assert.equal(sql(), expected)
+    else invalid(/键列/)
+    target.ddl.ddl = target.ddl.ddl.replace('UNIQUE KEY', 'AGGREGATE KEY')
+    invalid(/键列/)
+    change.index.columns = ['id']
+    assert.ok(sql().includes('(`id`) USING '))
+  })
+}
+
+test('Doris explicit version, light schema and engine restrictions are operation specific', () => {
+  const { target, change, invalid, sql } = olapTarget()
+  change.kind = 'rename'
+  change.rename.to = 'customer'
+  target.ddl.ddl = target.ddl.ddl.replace('"true"', '"false"')
+  invalid(/light_schema_change/)
+  change.kind = 'index'
+  change.index.name = 'ix_owner'
+  target.version = '1.2'
+  invalid(/2.0/)
+  change.kind = 'tableName'
+  change.tableName = 'customers'
+  assert.ok(sql().includes('RENAME'))
+  target.ddl.ddl = target.ddl.ddl.replace('ENGINE=OLAP', 'ENGINE=MYSQL')
+  invalid(/外部表/)
+})
+
+test('OLAP alter dialog exposes table, field and dedicated index operations', async t => {
+  const server = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'silent',
+    server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
+    plugins: [vue({ template: { compilerOptions: { isCustomElement: tag => tag === 'el-button' } } })],
+  })
+  t.after(() => server.close())
+  const { default: AlterTable } = await server.ssrLoadModule('/src/database/AlterTable.vue')
+  for (const engine of ['doris', 'starrocks']) {
+    const { target } = olapTarget(engine)
+    const render = selected => {
+      const app = createSSRApp(AlterTable, { target, selected })
+      app.component('el-dialog', { inheritAttrs: false, setup: (_, { slots }) => () => slots.default() })
+      return renderToString(app)
+    }
+    const table = await render([])
+    assert.match(table, /aria-label="新表名"/)
+    const groups = table.match(/<button[^>]*aria-pressed="(?:true|false)"[^>]*>/g)
+    assert.equal(groups.length, 6)
+    assert.ok(groups.every(g => !g.includes('disabled')))
+    const field = await render(['owner'])
+    assert.match(field, /aria-label="新字段名"/)
+    assert.doesNotMatch(field, /VARCHAR\(32\)\(32\)/)
+    const index = await render(['owner', 'id'])
+    assert.match(index, /aria-label="索引字段"/)
+    assert.match(index, engine === 'doris' ? /INVERTED/ : /BITMAP/)
+    assert.doesNotMatch(index, /唯一索引/)
   }
 })
 

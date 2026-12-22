@@ -8,6 +8,7 @@ const shortcuts = computed(() => [
   ...(props.connected ? [
     { label: '运行当前语句或选区', keys: [mod, 'Enter'] },
     { label: '运行整个脚本', keys: [mod, 'Shift', 'Enter'] },
+    { label: '侧栏预览表结构', keys: [mod, 'Shift', 'O'] },
   ] : []),
   { label: '代码补全', keys: ['Ctrl', '空格'], alternative: [alt, '/'] },
   { label: '格式化选区或脚本', keys: [mod, 'Shift', 'F'] },

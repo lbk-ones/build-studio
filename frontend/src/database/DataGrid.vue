@@ -10,7 +10,10 @@ import { completeColumns } from './workspace'
 import { baseTable, quote, sqlEngine, tableSQL, viewKind } from './dialect'
 import { columnWindow, copyRange, filterDraft, gridLayout, gutter, headerHeight, inside, measuredWidth, rectangle,
   prettyJSON, rowHeight, rowWindow, searchRows, selectionStats, sortedPage, type CopyFormat, type GridSort, type LayoutColumn, type Point } from './grid'
-import { appliedOrder, copyInserts, tableOrder } from './gridSql'
+import { copyInserts, formatOrder, parseOrder, updateOrder } from './gridSql'
+import PageSizeSelect from './PageSizeSelect.vue'
+import SortChoice from './SortChoice.vue'
+import { isView } from './tableActions'
 import { editBlock, generated, type EditMode } from './gridEdit'
 import GridRowEditor from './GridRowEditor.vue'
 import TransferDialog from './TransferDialog.vue'
@@ -18,12 +21,13 @@ import TransferDialog from './TransferDialog.vue'
 const props = defineProps<{
   result: Response; profile: Profile; sessionId: string; table?: DBObject; description?: Response
   loadingColumns?: boolean; columnsError?: string; previousSession?: boolean
+  order?: string; appliedOrder?: string; projected?: boolean; pageSize?: number; cachedOnly?: boolean
   sourceSql?: string; references?: string[][]; busy: boolean; page: number; canPrevious: boolean; inTransaction: boolean
 }>()
 const emit = defineEmits<{
   next: []; previous: []; refresh: []; sql: [text: string]; running: [active: boolean]; transaction: [active: boolean]
   reloadColumns: []
-  sort: [clause: string]; applySort: [clause: string]; filter: [clause: string]
+  sort: [clause: string]; filter: [clause: string]; pageSize: [size: number]; allFields: []; dropView: []
 }>()
 const store = useStudio()
 const databaseActive = inject('databaseActive', computed(() => true))
@@ -50,9 +54,25 @@ const transfer = ref<'import' | 'export'>()
 const editing = ref<EditMode>()
 const insertTarget = ref<string>()
 const targetPath = computed(() => insertTarget.value?.split('.').map(part => part.trim()))
-const pageSort = ref<GridSort>()
+const pageSort = ref<GridSort[]>([])
+const draftSort = ref<GridSort[]>([])
+const chooseFields = ref(false)
 const engine = computed(() => sqlEngine(props.profile, props.result.compatibility))
-const activeSort = computed(() => props.table ? appliedOrder(engine.value, props.sourceSql || '', props.result.columns) : pageSort.value)
+const sortColumns = computed(() => props.description?.columns.length ? props.description.columns : props.result.columns)
+const tableDraft = computed(() => parseOrder(engine.value, props.order ?? '', sortColumns.value))
+const pending = computed(() => props.table ? props.order !== props.appliedOrder : !sameOrder(draftSort.value, pageSort.value))
+const activeSort = computed(() => props.table ? parseOrder(engine.value, props.appliedOrder ?? '', sortColumns.value) ?? [] : pageSort.value)
+function sameOrder(a: GridSort[], b: GridSort[]) {
+  return a.length === b.length && a.every((t, i) => t.index === b[i].index && t.direction === b[i].direction)
+}
+function sortIndex(field: LayoutColumn) {
+  return props.table ? sortColumns.value.findIndex(c => c.name === field.column.name) : field.index
+}
+function directionOf(field: LayoutColumn, applied = false) {
+  const terms = applied ? activeSort.value : props.table ? tableDraft.value : draftSort.value
+  const index = sortIndex(field)
+  return terms?.find(term => term.index === index)?.direction
+}
 const rows = computed(() => props.table ? props.result.rows : sortedPage(props.result.rows, props.result.columns, pageSort.value))
 const displayed = computed(() => rows.value === props.result.rows ? props.result : { ...props.result, rows: rows.value })
 const menu = ref<{ x: number; y: number }>()
@@ -73,7 +93,7 @@ const rowIds = computed(() => rowWindow(props.result.rows.length, pos.top, pos.h
 const visible = computed(() => columnWindow(layout.value.fields, pos.left, pos.width, pin.value))
 const pinWidth = computed(() => layout.value.fields[0]?.index === pin.value ? layout.value.fields[0].width : 0)
 const hasRows = computed(() => !!props.result.rows.length)
-const writable = computed(() => baseTable(props.table)
+const writable = computed(() => !props.projected && baseTable(props.table)
   && !props.profile.readOnly && !props.result.readOnly && !props.description?.readOnly)
 const metadata = computed(() => props.description?.columns ?? [])
 const ready = computed(() => writable.value && !props.previousSession && !props.loadingColumns &&
@@ -213,7 +233,9 @@ watch([() => props.result, () => props.page], ([result, page], [previous, previo
   const sameColumns = previous && previous.columns.length === result.columns.length &&
     result.columns.every((c, i) => c.name === previous.columns[i].name)
   if (!sameColumns) {
-    pageSort.value = undefined
+    pageSort.value = []
+    draftSort.value = []
+    chooseFields.value = false
     const sample = result.rows.slice(0, 40)
     widths.value = result.columns.map((column, i) => measuredWidth(column, sample, i))
     hidden.value.clear()
@@ -258,22 +280,34 @@ async function insert(path?: string[]) {
     store.tell('已复制 ' + selected.length + ' 条 INSERT' + (omitted ? '，已跳过 ' + omitted + ' 个自动生成列' : ''))
   } catch (error) { store.tell(errorText(error)) }
 }
-function nextDirection(field: LayoutColumn) {
-  const direction = activeSort.value?.index === field.index ? activeSort.value.direction : undefined
+function nextDirection(field: LayoutColumn): GridSort['direction'] | undefined {
+  const direction = directionOf(field)
   return direction === 'ASC' ? 'DESC' : direction === 'DESC' ? undefined : 'ASC'
 }
 function sortLabel(field: LayoutColumn) {
   const next = nextDirection(field)
   return (props.table ? '全表' : '当前页') + (next === 'ASC' ? '升序' : next === 'DESC' ? '降序' : '取消排序') + ' · ' + field.column.name
 }
-function sortColumn(field: LayoutColumn) {
-  const next = nextDirection(field)
+function sortColumn(field: LayoutColumn, next = nextDirection(field)) {
   if (props.table) {
-    if (!props.busy) emit('applySort', next ? tableOrder(engine.value, field.column.name, next, metadata.value) : '')
+    if (props.busy) return
+    if (!tableDraft.value || sortIndex(field) < 0) {
+      store.tell('请先在 ORDER BY 框中修改或清空现有排序表达式')
+      return
+    }
+    const terms = updateOrder(tableDraft.value, sortIndex(field), next)
+    emit('sort', formatOrder(engine.value, terms, sortColumns.value))
     return
   }
-  pageSort.value = next && { index: field.index, direction: next }
-  place({ row: 0, col: field.order }, false, true)
+  draftSort.value = updateOrder(draftSort.value, field.index, next)
+}
+function applyPageSort(only: boolean) {
+  chooseFields.value = false
+  pageSort.value = draftSort.value
+  const show = new Set(pageSort.value.map(t => t.index))
+  hidden.value = new Set(only ? props.result.columns.flatMap((_, i) => show.has(i) ? [] : [i]) : [])
+  if (hidden.value.has(pin.value)) pin.value = -1
+  place({ row: 0, col: 0 }, false, true)
   match.value = 0
   if (filter.value) find(0)
 }
@@ -328,7 +362,7 @@ function draft(direction?: 'ASC' | 'DESC') {
   if (!props.table || !focused.value) return
   const column = focused.value.column
   const name = quote(engine.value, column.name)
-  if (direction) { emit('sort', name + ' ' + direction); return }
+  if (direction) { sortColumn(focused.value, direction); return }
   const { top, bottom } = range.value
   const cells = props.result.rows.slice(top, bottom + 1).map(row => row[focused.value!.index])
   try { emit('filter', filterDraft(engine.value, name, column, cells)) }
@@ -339,6 +373,12 @@ function draft(direction?: 'ASC' | 'DESC') {
   <section ref="surface" class="db-grid">
     <div class="tools">
       <button v-if="table" title="刷新表数据" aria-label="刷新表数据" :disabled="busy" @click="emit('refresh')"><RefreshCw :size="14" /></button>
+      <button v-if="projected" :disabled="busy" title="保留已应用的筛选和排序，重新查询全部字段" @click="emit('allFields')">恢复全部字段</button>
+      <button v-if="!table && hidden.size && pageSort.length" @click="hidden.clear()">显示全部字段</button>
+      <template v-if="!table && pending">
+        <button class="active" @click="draftSort.length ? chooseFields = true : applyPageSort(false)"><Check :size="14" />应用排序</button>
+        <button @click="draftSort = pageSort">撤销排序更改</button>
+      </template>
       <template v-if="writable">
         <button title="新增行" aria-label="新增行" :disabled="!ready || busy" @click="editing = 'insert'"><Plus :size="15" /></button>
         <button :title="blocked || '编辑行 · F2'" aria-label="编辑行" :disabled="!ready || busy || !!blocked" @click="editing = 'update'"><Pencil :size="14" /></button>
@@ -371,7 +411,7 @@ function draft(direction?: 'ASC' | 'DESC') {
           <div class="heads" role="row">
             <button class="gutter corner" title="选择全部 · Ctrl+A" @click="whole()"><Table2 :size="14" /></button>
             <div v-for="f in visible" :key="f.index" class="field head" role="columnheader" :aria-colindex="f.order+1"
-              :aria-sort="activeSort?.index !== f.index ? 'none' : activeSort.direction === 'ASC' ? 'ascending' : 'descending'"
+              :aria-sort="!directionOf(f, true) ? 'none' : directionOf(f, true) === 'ASC' ? 'ascending' : 'descending'"
               :class="{ pinned: f.index === pin, marked: f.order >= range.left && f.order <= range.right }"
               :style="fieldStyle(f)" :title="[f.column.name, f.column.type, byName.get(f.column.name)?.comment].filter(Boolean).join(' · ')"
               @click="whole(-1, f.order)" @contextmenu.prevent="whole(-1, f.order); openMenu($event)">
@@ -380,10 +420,10 @@ function draft(direction?: 'ASC' | 'DESC') {
               </b>
               <small>{{ f.column.type }}</small>
               <button :aria-label="'复制列名 ' + f.column.name" title="复制列名" class="copy-name" @click.stop="copy('header', f.column.name)"><Copy :size="12" /></button>
-              <button :aria-label="sortLabel(f)" :title="sortLabel(f)" class="sort-column" :class="{ active: activeSort?.index === f.index }"
+              <button :aria-label="sortLabel(f)" :title="sortLabel(f)" class="sort-column" :class="{ active: directionOf(f), pending: directionOf(f) !== directionOf(f, true) }"
                 :disabled="!!table && busy" @click.stop="sortColumn(f)" @keydown.enter.stop>
-                <ArrowUpDown v-if="activeSort?.index !== f.index" :size="13" />
-                <ArrowUp v-else-if="activeSort.direction === 'ASC'" :size="14" />
+                <ArrowUpDown v-if="!directionOf(f)" :size="13" />
+                <ArrowUp v-else-if="directionOf(f) === 'ASC'" :size="14" />
                 <ArrowDown v-else :size="14" />
               </button>
               <div class="resize" title="拖动调整列宽，双击自适应" @click.stop
@@ -439,8 +479,9 @@ function draft(direction?: 'ASC' | 'DESC') {
     </div>
     <footer class="grid-footer">
       <span>本页 {{ result.rows.length.toLocaleString() }} 行 · {{ layout.fields.length }} 列</span>
-      <span v-if="activeSort" class="light" :title="table ? '按当前筛选范围在数据库中排序' : '每页单独排序，不改变查询和翻页顺序'">
-        {{ table ? '全表' : '当前页' }}{{ activeSort.direction === 'ASC' ? '升序' : '降序' }}
+      <span v-if="pending" class="light">排序待应用</span>
+      <span v-else-if="activeSort.length" class="light" :title="table ? '按当前筛选范围在数据库中排序' : '每页单独排序，不改变查询和翻页顺序'">
+        {{ table ? '全表' : '当前页' }}{{ activeSort.length > 1 ? activeSort.length + ' 列排序' : activeSort[0].direction === 'ASC' ? '升序' : '降序' }}
       </span>
       <button v-if="hasRows" title="查看选区统计" aria-label="查看选区统计" @click="statsOpen = true">
         <Sigma :size="13" /><span class="selection-count">{{ range.bottom - range.top + 1 }} × {{ range.right - range.left + 1 }} 已选</span>
@@ -452,13 +493,17 @@ function draft(direction?: 'ASC' | 'DESC') {
           <RefreshCw :size="12" />{{ stalePage ? '刷新表数据' : '重读列定义' }}
         </button>
       </template>
+      <span v-else-if="projected" class="light">部分字段 · 只读</span>
       <span v-else-if="table && viewKind(table)" class="light">{{ viewKind(table) }} · 只读</span>
       <span v-else-if="result.readOnly || profile.readOnly" class="light">只读</span>
       <span class="spacer" />
+      <PageSizeSelect v-if="pageSize" :size="pageSize" :cached-only="cachedOnly" :disabled="busy || !!editing || !!transfer" @change="emit('pageSize', $event)" />
       <button title="上一页" aria-label="上一页" :disabled="busy || !canPrevious || page <= 1" @click="emit('previous')"><ChevronLeft :size="15" /></button>
       <span>第 {{ page }} 页</span>
       <button title="下一页" aria-label="下一页" :disabled="busy || !result.more" @click="emit('next')"><ChevronRight :size="15" /></button>
     </footer>
+    <SortChoice v-if="chooseFields && databaseActive" local :names="draftSort.map(t => result.columns[t.index].name)"
+      @cancel="chooseFields = false" @apply="applyPageSort" />
     <div v-if="menu" class="grid-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px', maxHeight: 'calc(100% - ' + menu.y + 'px)' }">
       <template v-if="table && focused">
         <button :disabled="busy || !hasRows || result.truncated || range.left !== range.right" @click="draft()">用选中值填入筛选条件</button>
@@ -478,6 +523,8 @@ function draft(direction?: 'ASC' | 'DESC') {
       <button v-if="table" @click="sqlForColumns">生成所选列的 SELECT</button>
       <button v-if="focused" @click="togglePin(focused.index)">{{ pin === focused.index ? '取消固定' : '固定当前列' }}</button>
       <button v-if="focused && layout.fields.length > 1" @click="toggleColumn(focused.index); menu = undefined">隐藏当前列</button>
+      <button v-if="table && isView(table)" class="danger" :disabled="busy || previousSession || result.readOnly || profile.readOnly"
+        @click="menu = undefined; emit('dropView')"><Trash2 :size="13" />删除{{ viewKind(table) }}</button>
     </div>
     <Modal v-if="insertTarget !== undefined && databaseActive" title="复制为 INSERT 语句" @close="insertTarget = undefined">
       <p>选区共 {{ selection.rows.length }} 行、{{ selection.columns.length }} 列。请确认目标表，列名将使用结果集的列名。</p>
@@ -575,6 +622,7 @@ function draft(direction?: 'ASC' | 'DESC') {
 }
 .db-grid .head button.sort-column { right: 5px; color: #828da4; }
 .db-grid .head button.sort-column.active { color: var(--accent-dark); background: #e2dcff; }
+.db-grid .head button.sort-column.pending { color: #935900; background: #ffedbd; }
 .db-grid .head button.copy-name { display: none; right: 26px; background: inherit; }
 .head:hover b, .head:hover small { padding-right: 20px; }
 .db-grid .head:hover button.copy-name { display: flex; }
@@ -596,7 +644,12 @@ function draft(direction?: 'ASC' | 'DESC') {
 .value.found { background: #fff0c2; }
 .value.current { box-shadow: inset 0 0 0 1.5px #7162db; }
 .empty { position: sticky; left: 0; color: var(--muted); padding: 20px; text-align: center; }
-.grid-footer { border-bottom: 0; border-top: 1px solid var(--line); min-height: 30px; padding-block: 1px; font-size: 11px; color: #69738a; gap: 9px; white-space: nowrap; }
+.grid-footer { border-bottom: 0; border-top: 1px solid var(--line); min-height: 30px; padding-block: 1px; font-size: 11px; color: #69738a; gap: 7px; white-space: nowrap; overflow-x: auto; }
+.grid-footer > :deep(.ep-dropdown) { flex: none; }
+@container (max-width: 620px) {
+  .grid-footer { gap: 2px; }
+  .grid-footer .light, .grid-footer .selection-count { display: none; }
+}
 .grid-footer .warn { color: #a06b19; overflow: hidden; text-overflow: ellipsis; }
 .grid-footer .light { color: #5343be; }
 .grid-stats { display: grid; grid-template-columns: auto 1fr; gap: 10px 14px; margin: 0 0 14px; max-height: 49vh; overflow: auto; }

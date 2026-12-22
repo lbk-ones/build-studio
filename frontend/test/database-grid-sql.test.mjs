@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { copyRange, gridLayout, sortedPage } from '../src/database/grid.ts'
-import { appliedOrder, copyInserts, tableOrder } from '../src/database/gridSql.ts'
+import { appliedOrder, copyInserts, formatOrder, parseOrder, tableOrder, updateOrder } from '../src/database/gridSql.ts'
 
 const id = { name: 'id', type: 'BIGINT', jdbcType: -5, primaryKey: true }
 const title = { name: 'title', type: 'VARCHAR', jdbcType: 12 }
@@ -31,6 +31,25 @@ test('table sort quotes identifiers, includes primary key tie-breakers, and dete
   assert.deepEqual(appliedOrder('sqlserver', 'SELECT * FROM [t]\nORDER BY [a]]b] DESC, [id], [key]', columns),
     { index: 1, direction: 'DESC' })
   assert.equal(appliedOrder('sqlserver', 'SELECT * FROM [t]', columns), undefined)
+})
+
+test('multi-column drafts preserve priority, cycle independently and only project known identifiers', () => {
+  const columns = [id, { ...title, name: 'book, title]' }, { ...title, name: '中文' }]
+  const one = updateOrder([], 1, 'ASC')
+  const two = updateOrder(one, 0, 'DESC')
+  const three = updateOrder(two, 1, 'DESC')
+  assert.equal(formatOrder('sqlserver', three, columns), '[book, title]]] DESC, [id] DESC')
+  assert.deepEqual(parseOrder('sqlserver', '[book, title]]] DESC, id desc', columns), three)
+  assert.deepEqual(updateOrder(two, 0), one)
+  assert.deepEqual(parseOrder('mysql', '中文, ID ASC', columns), [{index: 2, direction: 'ASC'}, {index: 0, direction: 'ASC'}])
+  for (const dialect of ['mysql', 'postgresql', 'sqlserver']) {
+    assert.deepEqual(parseOrder(dialect, formatOrder(dialect, two, columns), columns), two)
+    for (const input of ['func(id)', 'id,', 'id, id', 'missing', '1', 'id; SELECT 1', 'id --']) {
+      assert.equal(parseOrder(dialect, input, columns), undefined)
+    }
+  }
+  const rows = [['1', 'B'], ['2', 'A'], ['3', 'B'], ['1', 'A']]
+  assert.deepEqual(sortedPage(rows, columns, two), [['2', 'A'], ['1', 'A'], ['3', 'B'], ['1', 'B']])
 })
 
 test('INSERT preserves selected order, NULL, escaped text, empty strings and integer precision', () => {

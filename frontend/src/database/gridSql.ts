@@ -1,6 +1,39 @@
 import type { Cell, Column, DBObject } from './api'
 import { dialect, qualified, quote } from './dialect.ts'
-import { numericColumn, type SortDirection } from './grid.ts'
+import { numericColumn, type GridSort, type SortDirection } from './grid.ts'
+
+// Only offer a SELECT list for unambiguous column names. Expressions remain
+// valid in the free-form ORDER BY box but are never copied into SELECT.
+export function parseOrder(engine: string, clause: string, columns: Column[]): GridSort[] | undefined {
+  const terms: GridSort[] = []
+  let rest = clause.trim()
+  while (rest) {
+    const part = /^("(?:""|[^"])+"|\[(?:\]\]|[^\]])+\]|`(?:``|[^`])+`|[\p{L}_$][\p{L}\p{N}_$]*)(?:\s+(ASC|DESC))?\s*(,|$)/iu.exec(rest)
+    if (!part) return
+    const token = part[1]
+    const raw = /^[\p{L}_$]/u.test(token)
+    let index = columns.findIndex(c => (raw ? c.name : quote(engine, c.name)) === token)
+    if (raw && index < 0) {
+      const matches = columns.flatMap((c, i) => c.name.toLowerCase() === token.toLowerCase() ? [i] : [])
+      if (matches.length === 1) index = matches[0]
+    }
+    if (index < 0 || terms.some(t => t.index === index)) return
+    terms.push({ index, direction: part[2]?.toUpperCase() === 'DESC' ? 'DESC' : 'ASC' })
+    rest = rest.slice(part[0].length).trimStart()
+    if (!rest && part[3]) return
+  }
+  return terms
+}
+
+export function updateOrder(terms: GridSort[], index: number, direction?: SortDirection): GridSort[] {
+  if (!direction) return terms.filter(term => term.index !== index)
+  if (!terms.some(term => term.index === index)) return [...terms, { index, direction }]
+  return terms.map(term => term.index === index ? { index, direction } : term)
+}
+
+export function formatOrder(engine: string, terms: GridSort[], columns: Column[]) {
+  return terms.map(t => quote(engine, columns[t.index].name) + ' ' + t.direction).join(', ')
+}
 
 // Browsing runs a new bounded server query. Stabilize equal values across
 // OFFSET pages whenever the table has a primary key.

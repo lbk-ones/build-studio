@@ -91,7 +91,9 @@ function numberKey(raw: string) {
 
 // Never mutate the cursor's page. Repeated clicks can restore its original order
 // and navigation keeps using the server's cursor, even for non-replayable SQL.
-export function sortedPage(rows: Cell[][], columns: Column[], sort?: GridSort) {
+export function sortedPage(rows: Cell[][], columns: Column[], sort?: GridSort | GridSort[]): Cell[][] {
+  // Stable sorts from the least to the most significant column preserve ties.
+  if (Array.isArray(sort)) return sort.reduceRight((page, term) => sortedPage(page, columns, term), rows)
   if (!sort || !columns[sort.index]) return rows
   const { index, direction } = sort
   const numeric = numericColumn(columns[index])

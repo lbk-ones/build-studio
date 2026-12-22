@@ -1,3 +1,4 @@
+import type { DBObject } from './api'
 import { dialect } from './engineTemplate.ts'
 
 const labels = {
@@ -11,4 +12,19 @@ export function objectFolders(engine: string) {
   return kinds.map(kind => ({
     kind, label: labels[kind], relation: kind.endsWith('TABLE') || kind.endsWith('VIEW'),
   }))
+}
+
+// Use the same grouping as the metadata worker, including JDBC's BASE TABLE.
+export function relationFolder(table: DBObject) {
+  const kind = table.type.toUpperCase()
+  if (kind === 'FOREIGN TABLE' || kind === 'MATERIALIZED VIEW') return kind
+  if (kind.endsWith('VIEW')) return 'VIEW'
+  if (kind.endsWith('TABLE')) return 'TABLE'
+}
+
+export function browserScope(engine: string, table: DBObject, connection: Pick<DBObject, 'catalog' | 'schema'>) {
+  const { namespace } = dialect(engine)
+  const catalog = (namespace !== 'schema' && table.catalog) || connection.catalog || (engine === 'sqlite' ? 'main' : '')
+  const schema = (namespace !== 'catalog' && table.schema) || (catalog === connection.catalog ? connection.schema : '')
+  return { catalog, schema }
 }

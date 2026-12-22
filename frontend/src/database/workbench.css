@@ -54,6 +54,11 @@ body:has(.database-studio) .studio-dialog .ep-dialog__footer > .ep-button + .ep-
   display: flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap;
 }
 .database-studio .db-header { height: 46px; padding: 0 12px; background: #fff; border-bottom: 1px solid var(--line); }
+/* The expanded panel replaces the native drag area. Leave a grip even when
+   the connection tabs overflow, and keep their controls and popup interactive. */
+.database-expanded > .db-header { --wails-draggable: drag; user-select: none; }
+.database-expanded > .db-header .session-switch { margin-right: clamp(42px, 5vw, 84px); }
+.database-expanded > .db-header :is(button, .session-chip, .session-popup, input) { --wails-draggable: no-drag; }
 .platform-mac .database-expanded .db-header { padding-left: 88px; }
 .db-window-controls { display: flex; align-items: center; gap: 2px; border-left: 1px solid var(--line); padding-left: 7px; --wails-draggable: no-drag; }
 .db-window-controls .db-btn { width: 34px; height: 28px; }

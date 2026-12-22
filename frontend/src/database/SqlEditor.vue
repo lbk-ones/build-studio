@@ -15,7 +15,7 @@ import SqlEditorHints from './SqlEditorHints.vue'
 import { useSqlHover } from './sqlHover'
 import { sqlFontSize, zoomSqlFont } from './sqlFont'
 import { lineBelow, mirrorEdits, primaryHistory, sharedHistory } from './sqlSplit'
-import { sqlLineSelection } from './sqlSelection'
+import { sqlStatementSelection } from './sqlSelection'
 import { codeOnly, expandStar, irisCompletion, metadataSource, parserFor, type Hints } from './sqlCompletion'
 import { formatSQL } from './sqlFormat'
 import { cleanupSQL, type SQLCleanup } from './sqlCleanup'
@@ -192,7 +192,7 @@ const phrases = EditorState.phrases.of({
 })
 function createState(doc: string | EditorState['doc'], peer = false) {
   const extensions: Extension[] = [
-    phrases, sqlMouse, EditorView.mouseSelectionStyle.of(sqlLineSelection), lineNumbers(), foldGutter(),
+    phrases, sqlMouse, EditorView.mouseSelectionStyle.of((view, event) => sqlStatementSelection(view, event, language)), lineNumbers(), foldGutter(),
     drawSelection(), bracketMatching(), rectangularSelection(),
     parser.extension, syntaxHighlighting(theme), search({ top: true }),
     EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': props.readonly ? '对象 DDL' : peer ? 'SQL 编辑器右侧' : 'SQL 编辑器' }),
@@ -206,7 +206,7 @@ function createState(doc: string | EditorState['doc'], peer = false) {
     EditorState.allowMultipleSelections.of(true), peer ? sharedHistory(() => primary) : primaryHistory,
     props.describe ? hoverEvents : [], highlightActiveLine(), highlightActiveLineGutter(),
     highlightSelectionMatches(), indentOnInput(), closeBrackets(),
-    placeholder('输入 SQL，双击选词，三击选中整行'),
+    placeholder('输入 SQL，双击选词，三击选中整条语句'),
     autocompletion({
       override: [codeOnly(keywordCompletionSource(parser, true)), metadata, codeOnly(snippetSource),
         ...(language === 'iris' ? [codeOnly(irisCompletion)] : [])],

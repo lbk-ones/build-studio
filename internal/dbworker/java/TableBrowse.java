@@ -17,12 +17,36 @@ final class TableBrowse implements PageSource {
     }
 
     static boolean checkSource(DbSession db, Request req, SqlText.Parsed parsed) throws SQLException {
-        String base = "SELECT * FROM " + db.qualified(req);
         String sql = parsed.sql();
+        int end = projectionEnd(db,sql);
+        String base = sql.substring(0,end) + " FROM " + db.qualified(req);
         if (req.params.length != 0 || req.batch.length != 0 || !parsed.verb().equals("SELECT") ||
                 !(sql.equals(base) || sql.startsWith(base+"\nWHERE ") || sql.startsWith(base+"\nORDER BY ")))
             throw new SQLException("分页浏览仅支持对象浏览器生成的单表查询");
-        return sql.equals(base);
+        // Keyset paging needs all primary-key values in the returned rows.
+        return sql.startsWith("SELECT * ") && sql.equals(base);
+    }
+
+    // The controller generates either * or canonical quoted column names.
+    // Never accept expressions, functions or subqueries in this position.
+    private static int projectionEnd(DbSession db, String sql) throws SQLException {
+        if (sql.startsWith("SELECT * ")) return 8;
+        char open = db.identifierQuote(), close = open == '[' ? ']' : open;
+        int i = "SELECT ".length();
+        while (sql.startsWith("SELECT ") && i < sql.length() && sql.charAt(i) == open) {
+            int start = ++i;
+            while (i < sql.length()) {
+                if (sql.charAt(i++) != close) continue;
+                if (i < sql.length() && sql.charAt(i) == close) { i++; continue; }
+                String delimiter = String.valueOf(close);
+                String name = sql.substring(start,i-1).replace(delimiter+delimiter,delimiter);
+                if (!sql.substring(start-1,i).equals(db.quote(name))) break;
+                if (!sql.startsWith(", ",i)) return i;
+                i += 2;
+                break;
+            }
+        }
+        throw new SQLException("分页浏览仅支持完整列名");
     }
 
     static String pageSQL(String engine, String sql, boolean ordered, long offset, int count) {

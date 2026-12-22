@@ -6,7 +6,7 @@ import { EditorState, EditorSelection, Transaction } from '@codemirror/state'
 import { autocompletion, completionStatus, startCompletion } from '@codemirror/autocomplete'
 import { undo, redo } from '@codemirror/commands'
 import { lineBelow, mirrorEdits, primaryHistory } from '../src/database/sqlSplit.ts'
-import { sqlLineSelection } from '../src/database/sqlSelection.ts'
+import { sqlStatementSelection } from '../src/database/sqlSelection.ts'
 import { sqlFontSize, zoomSqlFont } from '../src/database/sqlFont.ts'
 import { objectKey } from '../src/database/dialect.ts'
 
@@ -18,42 +18,64 @@ after(() => server.close())
 const { identifierInfo } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
 
 test('SQL selection leaves double-click words, single-click drags and modified gestures to CodeMirror', () => {
-  const view = { posAtCoords: () => assert.fail('native gestures should not be intercepted') }
+  const view = { posAndSideAtCoords: () => assert.fail('native gestures should not be intercepted') }
   const button = { button: 0, detail: 3 }
   for (const event of [{ detail: 1 }, { detail: 2 }, { button: 2 }, { shiftKey: true }, { altKey: true }, { ctrlKey: true }, { metaKey: true }])
-    assert.equal(sqlLineSelection(view, { ...button, ...event }), null)
+    assert.equal(sqlStatementSelection(view, { ...button, ...event }), null)
 })
 
-test('triple-click selects one physical SQL line without its newline, regardless of statement boundaries', () => {
-  const lines = ['SELECT 用户_编号,', '  author_id  ', 'FROM books; SELECT 2;', '', '-- 末行']
-  const state = EditorState.create({ doc: lines.join('\r\n') })
-  const view = { state, posAtCoords: ({ x }) => x }
-  for (const [i, text] of lines.entries()) {
-    const line = state.doc.line(i + 1)
-    for (const clientX of [line.from, line.to]) {
-      const start = { button: 0, detail: 3, clientX }
-      const selection = sqlLineSelection(view, start).get(start)
-      assert.equal(state.sliceDoc(selection.main.from, selection.main.to), text)
-      const selected = state.update({ selection }).state
-      const changed = selected.update(selected.replaceSelection('updated')).state
-      assert.equal(changed.doc.toString(), lines.map((s, j) => i === j ? 'updated' : s).join('\n'))
-    }
+function triple(doc, language, pos, assoc = 1) {
+  const view = { state: EditorState.create({ doc }), posAndSideAtCoords: ({ x }) => ({ pos: x, assoc }) }
+  const start = { button: 0, detail: 3, clientX: pos }
+  const selection = sqlStatementSelection(view, start, language).get(start)
+  return view.state.sliceDoc(selection.main.from, selection.main.to)
+}
+
+test('triple-click selects the complete multiline statement, keeping its semicolon and excluding adjacent SQL', () => {
+  const query = "SELECT 用户_编号, 'a;b' AS title,\n  author_id  -- ignore ; here\nFROM books\nWHERE id IN (SELECT id FROM users);"
+  const doc = 'SELECT 0; ' + query + ' SELECT 2;\n\n-- end'
+  for (const word of ['用户_编号', 'a;b', 'author_id', 'ignore', 'FROM books', 'WHERE', 'users', ');']) {
+    assert.equal(triple(doc, 'postgresql', doc.indexOf(word)), query)
+  }
+  assert.equal(triple(doc, 'postgresql', doc.indexOf('SELECT 2')), 'SELECT 2;')
+  assert.equal(triple(doc, 'postgresql', doc.indexOf('\n\n') + 1), '')
+  assert.equal(triple(doc, 'postgresql', doc.length), '-- end')
+  assert.equal(triple('SELECT 1;\r\nSELECT\r\n  id FROM books\r\n', 'sql', 20), 'SELECT\n  id FROM books')
+  assert.equal(triple('SELECT 1;SELECT 2;', 'sql', 9), 'SELECT 2;')
+  assert.equal(triple('SELECT 1;SELECT 2;', 'sql', 9, -1), 'SELECT 1;')
+  const trailing = 'SELECT 1;SELECT 2;   -- tail ;'
+  assert.equal(triple(trailing, 'sql', trailing.length), 'SELECT 2;')
+  assert.equal(triple(trailing + '\nSELECT 3;', 'sql', trailing.length), 'SELECT 2;')
+  assert.equal(triple(trailing + '\nSELECT 3;', 'sql', trailing.length + 5), 'SELECT 3;')
+})
+
+test('triple-click respects dialect strings, batch separators, custom delimiters and compound statements', () => {
+  for (const [language, before, statement, after, word] of [
+    ['postgresql', '', 'SELECT $$a;b$$,\n  2;', '\nSELECT 3', '2'],
+    ['mysql', 'DELIMITER //\n', 'CREATE PROCEDURE p()\nBEGIN\nSELECT 1;\nEND', '//\nDELIMITER ;\nSELECT 2;', 'SELECT 1'],
+    ['tsql', 'SELECT 1\nGO\n', 'SELECT [a;b]\nFROM [dbo].[t]', '\nGO\nSELECT 2;', 'dbo'],
+    ['sql', 'SELECT 1;\n', '/* query hint ; */\nSELECT a\nFROM t;', '\nSELECT 2;', 'FROM'],
+  ]) {
+    const sql = before + statement + after
+    assert.equal(triple(sql, language, sql.indexOf(word)), statement)
   }
 })
 
-test('triple-click drag extends in either direction without consuming the next line break', () => {
-  const view = { state: EditorState.create({ doc: 'SELECT\n  book_id\nFROM books;\nSELECT 2;' }), posAtCoords: ({ x }) => x }
-  const style = sqlLineSelection(view, { button: 0, detail: 3, clientX: 10 })
+test('triple-click drag selects whole statements in either direction and maps the anchor through edits', () => {
+  const query = 'SELECT\n  book_id\nFROM books;'
+  const view = { state: EditorState.create({ doc: 'SELECT 0;\n' + query + '\nSELECT 2;' }), posAndSideAtCoords: ({ x }) => ({ pos: x, assoc: 1 }) }
+  const style = sqlStatementSelection(view, { button: 0, detail: 3, clientX: 20 })
   const selectionAt = clientX => {
     const { from, to } = style.get({ clientX }).main
     return view.state.sliceDoc(from, to)
   }
-  assert.equal(selectionAt(2), 'SELECT\n  book_id')
-  assert.equal(selectionAt(18), '  book_id\nFROM books;')
+  assert.equal(selectionAt(2), 'SELECT 0;\n' + query)
+  assert.equal(selectionAt(29), query)
+  assert.equal(selectionAt(view.state.doc.length), query + '\nSELECT 2;')
   const edit = view.state.update({ changes: { from: 0, insert: '-- preceding line\n' } })
   view.state = edit.state
   style.update(edit)
-  assert.equal(selectionAt(view.state.doc.line(3).from), '  book_id')
+  assert.equal(selectionAt(view.state.doc.line(4).from), query)
 })
 
 test('SQL font zoom handles both modifier keys and leaves normal scrolling alone', () => {

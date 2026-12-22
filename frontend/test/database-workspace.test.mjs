@@ -240,6 +240,120 @@ test('periodic table refresh reuses the applied filter and order, leaving unsent
   assert.equal(item.filter, 'id =')
 })
 
+test('each result inherits the connection page size then refreshes independently from its original SQL', async t => {
+  const requests = []
+  const ws = open(t, async (_, req) => {
+    requests.push(req)
+    if (req.limit === 99) throw new Error('resize failed')
+    return response({ cursor: 'cursor-' + requests.length, more: true })
+  })
+  const item = ws.tab.value
+  assert.equal(ws.pageSize.value, 50)
+  ws.pageSize.value = 200
+  await ws.execute(item, splitSQL('SELECT 1; SELECT 2'), 'script')
+  const [other, entry] = item.results
+  item.sql = 'DELETE FROM books'
+  await ws.flip(1)
+  assert.equal(ws.page.value.number, 2)
+  ws.pageSize.value = 500
+  for (const n of [0, -1, 1001, 1.5, NaN, 200]) await ws.resizeResult(entry, n)
+  await ws.resizeResult(other, 100)
+  assert.equal(requests.length, 3)
+  await ws.resizeResult(entry, 73)
+  assert.equal(requests[3].sql, 'SELECT 2')
+  assert.equal(requests[3].limit, 73)
+  assert.equal(entry.pages.length, 1)
+  assert.equal(ws.page.value.number, 1)
+  assert.equal(other.pageSize, 200)
+  assert.equal(entry.pageSize, 73)
+  assert.equal(ws.pageSize.value, 500)
+  await ws.refreshResult(entry, new AbortController().signal, () => false)
+  assert.equal(requests.filter(q => q.action === 'query').at(-1).limit, 73)
+  await ws.flip(1)
+  assert.equal(requests.at(-1).limit, 73)
+  const before = entry.cursor
+  await ws.resizeResult(entry, 99)
+  assert.match(ws.issue.value, /resize failed/)
+  assert.equal(entry.pageSize, 73)
+  assert.equal(entry.cursor, before)
+  assert.equal(ws.page.value.number, 2)
+  assert.equal(ws.history.value.length, 2)
+})
+
+test('read projections omit implicit keys and survive page-size changes without running draft filters', async t => {
+  const calls = []
+  const columns = [{ name: 'id', primaryKey: true }, { name: 'title' }]
+  const ws = open(t, async (_, req) => {
+    calls.push(req)
+    return response({ columns: req.sql?.startsWith('SELECT `title`') ? columns.slice(1) : columns })
+  })
+  await ws.openObject(table, 'data')
+  const item = ws.tab.value
+  item.order = '`title` DESC'
+  item.filter = 'id > 0'
+  assert.equal(calls.length, 2)
+  await ws.browse(item, item.filter, item.order, ['title'])
+  const query = 'SELECT `title` FROM `shop`.`books`\nWHERE id > 0\nORDER BY `title` DESC, `id`'
+  assert.equal(calls[2].sql, query)
+  assert.equal(calls[2].action, 'browse')
+  assert.deepEqual(ws.result.value.appliedFields, ['title'])
+  item.order = 'unfinished,'
+  item.filter = 'id ='
+  await ws.resizeResult(ws.result.value, 1000)
+  assert.equal(calls[3].sql, query)
+  assert.equal(calls[3].limit, 1000)
+  assert.equal(calls.length, 4)
+  assert.equal(item.description.columns.length, 2)
+  await ws.browse(item, '', '')
+  assert.equal(calls[4].limit, 1000)
+  assert.match(calls[4].sql, /^SELECT \* FROM/)
+})
+
+test('PostgreSQL page-size reloads choose the paging strategy for the current transaction', async t => {
+  const sent = []
+  const ws = open(t, async (_, req) => {
+    sent.push(req)
+    return response({ schema: 'public', inTransaction: ws.session.transaction })
+  })
+  ws.session.profile.engine = 'postgresql'
+  ws.session.connection.schema = 'public'
+  await ws.openObject({ ...table, schema: 'public' }, 'data')
+  const entry = ws.result.value
+  assert.equal(sent.at(-1).action, 'browse')
+  ws.session.transaction = true
+  await ws.resizeResult(entry, 200)
+  assert.equal(sent.at(-1).action, 'query')
+  ws.session.transaction = false
+  await ws.resizeResult(entry, 100)
+  assert.equal(sent.at(-1).action, 'browse')
+  assert.equal(sent.at(-1).table, 'books')
+  assert.equal(sent.at(-1).limit, 100)
+})
+
+test('page-size changes for non-replayable SQL only repaginate cached rows and preserve the cursor', async t => {
+  const calls = []
+  const ws = open(t, async (_, req) => {
+    calls.push(req)
+    if (req.action === 'fetch') return response({ rows: [['4']] })
+    return response({ rows: [['1'], ['2'], ['3']], more: true, cursor: 'c' })
+  })
+  await ws.execute(ws.tab.value, splitSQL('SELECT * FROM books FOR UPDATE'), 'statement')
+  const entry = ws.result.value
+  assert.equal(entry.refresh, undefined)
+  await ws.resizeResult(entry, 2)
+  assert.deepEqual(ws.page.value.response.rows, [['1'], ['2']])
+  await ws.flip(1)
+  assert.deepEqual(ws.page.value.response.rows, [['3']])
+  assert.equal(calls.length, 1)
+  await ws.flip(1)
+  assert.equal(calls[1].action, 'fetch')
+  assert.equal(calls[1].limit, 2)
+  await ws.resizeResult(entry, 50)
+  assert.deepEqual(ws.page.value.response.rows, [['1'], ['2'], ['3'], ['4']])
+  assert.equal(ws.page.value.response.more, false)
+  assert.equal(calls.length, 2)
+})
+
 test('mock rules skip generated and default columns and validate bounded requests', async () => {
   const { makeRule, mockColumns, mockIssue } = await server.ssrLoadModule('/src/database/mockData.ts')
   const fields = [

@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
   Check, ChevronLeft, ChevronRight, Copy, DatabaseZap, FileCode2, Folder, FolderOpen, ListTree, LoaderCircle, Code2,
-  MousePointer2, RefreshCw, Search, SquareSigma, Table2, TableProperties, View, X,
+  LocateFixed, MousePointer2, RefreshCw, Search, SquareSigma, Table2, TableProperties, View, X,
 } from 'lucide-vue-next'
 import { copyText, errorText } from '../studio'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { DBObject, Request, Response } from './api'
 import { baseTable, dialect, objectKey, qualified, sqlEngine, tableSQL, viewKind } from './dialect'
 import type { Detail, Session } from './workspace'
-import { objectFolders } from './objectFolders'
+import { browserScope, objectFolders, relationFolder } from './objectFolders'
 import ScopePicker from './ScopePicker.vue'
 import TableDesigner from './TableDesigner.vue'
 
@@ -19,9 +19,12 @@ const props = defineProps<{
   request: (req: Request) => Promise<Response>
   disabled: boolean
   busy: boolean
+  canLocate?: boolean
 }>()
 const emit = defineEmits<{
   update: [tables: DBObject[]]
+  locate: []
+  preview: [table: DBObject]
   open: [table: DBObject, detail: Detail | 'data']
   query: [sql: string]
   insert: [text: string]
@@ -42,7 +45,13 @@ const folders = reactive(objectFolders(engine).map(folder => ({
   entries: [] as DBObject[], offset: 0, previous: [] as number[], more: false,
 })))
 type FolderState = typeof folders[number]
+const list = ref<HTMLElement>()
 const selected = shallowRef<DBObject>()
+let selectionSerial = 0
+function select(table: DBObject) {
+  selectionSerial++
+  selected.value = table
+}
 const hover = shallowRef<{ item: DBObject, left: number, top: number }>()
 function preview(event: Event, item: DBObject) {
   const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
@@ -53,6 +62,7 @@ function preview(event: Event, item: DBObject) {
 }
 const isRelation = computed(() => folders.some(f => f.relation && selected.value && f.entries.includes(selected.value)))
 const search = ref('')
+const exactName = ref('')
 const loading = computed(() => folders.some(f => f.loading))
 const designing = ref(false)
 const pageSize = 100
@@ -107,7 +117,7 @@ async function lookup(path: string[], exact = false) {
   completions.set(key, pending)
   return pending
 }
-defineExpose({ lookup })
+defineExpose({ lookup, locate })
 
 async function load(folder: FolderState, start = 0) {
   if (props.busy || folder.loading) return
@@ -117,7 +127,9 @@ async function load(folder: FolderState, start = 0) {
   try {
     const response = await props.request({
       action: folder.relation ? 'tables' : 'objects', objectType: folder.kind,
-      catalog: catalog.value, schema: schema.value, search: search.value.trim(), limit: pageSize, offset: start,
+      catalog: catalog.value, schema: schema.value, limit: pageSize, offset: start,
+      search: folder.relation && exactName.value ? '' : search.value.trim(),
+      table: (folder.relation && exactName.value) || undefined,
     })
     if (token !== serial) return
     if (selected.value && folder.entries.includes(selected.value)) selected.value = undefined
@@ -173,26 +185,88 @@ function resetFolders() {
     folder.problem = ''
   }
 }
-function refreshScope(catalogChanged = false) {
+function resetScope(catalogChanged = false) {
   clearTimeout(searchTimer)
   if (catalogChanged) schema.value = ''
   resetFolders()
   hints.clear()
   completions.clear()
   emit('update', [])
+}
+function refreshScope(catalogChanged = false) {
+  resetScope(catalogChanged)
   void loadOpen()
+}
+async function locate(table: DBObject) {
+  if (props.disabled || props.busy) return false
+  const kind = relationFolder(table)
+  const folder = folders.find(f => f.kind === kind && f.relation)
+  if (!folder || !table.name) {
+    emit('error', '找不到该对象的目录')
+    return false
+  }
+  const scope = browserScope(engine, table, props.session.connection)
+  const changed = scope.catalog !== catalog.value || scope.schema !== schema.value
+  if (changed) {
+    catalog.value = scope.catalog
+    schema.value = scope.schema
+    search.value = ''
+    resetScope()
+    for (const f of folders) f.open = f === folder
+  }
+  hover.value = undefined
+  folder.open = true
+  // A later click or another locate can supersede this request even if
+  // the catalog and schema didn't change.
+  const selection = ++selectionSerial
+  const loadTarget = async () => {
+    const token = serial
+    await load(folder)
+    return token === serial && selection === selectionSerial && folder.open && !folder.problem
+  }
+  const find = () => folder.entries.find(item => item.name === table.name &&
+    (!hasCatalog || !table.catalog || item.catalog === table.catalog) &&
+    (!hasSchema || !table.schema || item.schema === table.schema))
+  // Preserve the current page when possible. A distant match uses one
+  // exact-name request, never a walk through every page of a large schema.
+  if (!folder.loaded && !folder.loading && !search.value) {
+    if (!await loadTarget()) return false
+  }
+  if (folder.loading || !find()) {
+    clearTimeout(searchTimer)
+    resetFolders()
+    exactName.value = table.name
+    search.value = table.name
+    for (const f of folders) f.open = f === folder
+    if (!await loadTarget()) return false
+  }
+  const match = find()
+  if (!match) {
+    emit('error', '未找到对象 ' + qualified(engine, table) + '，请检查名称和访问权限')
+    return false
+  }
+  selected.value = match
+  await nextTick()
+  if (selection !== selectionSerial || selected.value !== match) return false
+  list.value?.querySelector('.object-row[aria-selected="true"]')?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  return true
 }
 function activate(table: DBObject, target: keyof typeof titles) {
   if (props.disabled) return
-  selected.value = table
+  select(table)
   emit('open', table, target)
 }
+function selectItem(event: MouseEvent, folder: FolderState, table: DBObject) {
+  select(table)
+  if (event.altKey && event.detail <= 1 && folder.relation && !props.disabled && !props.busy)
+    emit('preview', table)
+}
 function tableMenu(event: MouseEvent | KeyboardEvent, folder: FolderState, table: DBObject) {
-  if (folder.kind !== 'TABLE' || !baseTable(table)) return
+  if (!folder.relation) return
   event.preventDefault()
   if (props.disabled) return
   hover.value = undefined
-  selected.value = table
+  select(table)
   emit('tableMenu', event, table)
 }
 async function copyName() {
@@ -206,12 +280,14 @@ async function copyName() {
 function selectRelative(event: KeyboardEvent, folder: FolderState, index: number) {
   const next = index + (event.key === 'ArrowDown' ? 1 : -1)
   if (!folder.entries[next]) return
-  selected.value = folder.entries[next]
+  select(folder.entries[next])
   const el = event.currentTarget as HTMLElement
   ;(el.parentElement?.children[next] as HTMLElement)?.focus()
 }
 
 watch(search, () => {
+  if (exactName.value && exactName.value === search.value) return
+  exactName.value = ''
   clearTimeout(searchTimer)
   resetFolders()
   if (search.value.trim()) for (const folder of folders) if (folder.relation) folder.open = true
@@ -232,6 +308,8 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
     <div class="object-top">
       <div class="object-head">
         <ListTree :size="15" /><b>对象浏览器</b>
+        <button title="定位当前结果表" aria-label="定位当前结果表" class="db-btn"
+          :disabled="!canLocate || disabled || busy" @click="emit('locate')"><LocateFixed :size="14" /></button>
         <button v-if="!session.connection.readOnly && !session.profile.readOnly" title="新建表，生成 SQL 预览" aria-label="新建表" class="db-btn" :disabled="disabled" @click="designing = true">
           <TableProperties :size="14" />
         </button>
@@ -247,11 +325,12 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
         <small v-if="differentScope" class="scope-note">未限定的 SQL 表名仍使用 {{ defaultName }}</small>
       </div>
       <label class="db-search"><Search :size="13" />
+        <small v-if="exactName">精确</small>
         <input v-model="search" aria-label="搜索对象" placeholder="搜索对象，展开分类查看" :disabled="disabled" @keydown.enter="loadOpen" />
         <button v-if="search" class="db-btn" aria-label="清空搜索" @click="search = ''"><X :size="12" /></button>
       </label>
     </div>
-    <div class="object-list" :aria-label="title" :aria-busy="loading" @scroll="hover = undefined" @keydown.esc="hover = undefined">
+    <div ref="list" class="object-list" :aria-label="title" :aria-busy="loading" @scroll="hover = undefined" @keydown.esc="hover = undefined">
       <section v-for="folder in folders" :key="folder.kind">
         <el-dropdown class="folder-menu" trigger="contextmenu" placement="bottom-start" :tabindex="-1">
           <!-- The menu sets aria-expanded on its trigger. The folder has its own independent open state. -->
@@ -281,10 +360,10 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
               @mouseenter="preview($event, item)" @mouseleave="hover = undefined"
               @focus.self="preview($event, item)" @blur.capture="hover = undefined" @pointerdown="hover = undefined"
               :tabindex="selected === item || (i === 0 && (!selected || !folder.entries.includes(selected))) ? 0 : -1"
-              :aria-selected="selected === item" @click="selected = item"
-              :aria-haspopup="folder.kind === 'TABLE' && baseTable(item) ? 'menu' : undefined"
+              :aria-selected="selected === item" @click="selectItem($event, folder, item)"
+              :aria-haspopup="folder.relation ? 'menu' : undefined"
               @contextmenu="tableMenu($event, folder, item)" @keydown.shift.f10="tableMenu($event, folder, item)"
-              @dblclick="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
+              @dblclick="folder.relation ? !$event.altKey && activate(item, 'data') : emit('insert', item.name)"
               @keydown.enter.self="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
               @keydown.up.self.prevent="selectRelative($event, folder, i)" @keydown.down.self.prevent="selectRelative($event, folder, i)">
               <Code2 v-if="!folder.relation" :size="14" class="code-icon" />
@@ -327,7 +406,7 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
         <button v-for="(label, key) in titles" :key="key" class="db-btn" :disabled="disabled" @click="activate(selected, key)">{{ label }}</button>
       </div>
     </div>
-    <small v-else class="object-tip">双击浏览数据，单击查看更多操作</small>
+    <small v-else class="object-tip">双击浏览数据，Alt + 单击快速预览</small>
     <TableDesigner v-if="designing" :engine="engine" :catalog="catalog" :schema="schema" @close="designing = false"
       @sql="text => { designing = false; emit('query', text) }" />
   </aside>
@@ -353,7 +432,7 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
 .code-icon { color: #956039; }
 .object-row { padding: 0 3px 0 27px; height: 28px; border-radius: 5px; cursor: pointer; outline-offset: -2px; gap: 3px; }
 .object-row:hover { background: #eff1f9; }
-.object-row[aria-selected=true] { color: #4b3db3; background: #eae7fd; font-weight: 600; }
+.object-row[aria-selected=true] { color: #4b3db3; background: #eae7fd; box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
 .object-row span { flex: 1; padding-left: 4px; }
 .object-preview { position: fixed; z-index: 20; pointer-events: none; max-width: min(320px, 92vw); padding: 9px 12px; color: #383758;
   background: white; border: 1px solid #dcdfef; border-radius: 7px; box-shadow: 0 4px 18px #27304d20; line-height: 1.55; overflow-wrap: anywhere; }

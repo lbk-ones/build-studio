@@ -5,6 +5,7 @@ import {
 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { qualified, quote } from './dialect'
+import { olapIndexIssue, olapLayout, olapTypeChoices } from './olapAlter'
 import {
   addColumnModes, buildChangeDDL, defaultLabels as labels, dimensions, fieldTypes, indexColumnIssue, isDolphin, isOlap,
   fieldForChange, newChange, operationIssue, setFieldType, templateNote, type ChangeKind, type ChangeTarget,
@@ -14,6 +15,8 @@ const props = defineProps<{ target: ChangeTarget; selected: string[] }>()
 const emit = defineEmits<{ close: []; copy: [text: string]; sql: [text: string] }>()
 const databaseActive = inject('databaseActive', computed(() => true))
 const engine = computed(() => props.target.engine)
+const olap = computed(() => isOlap(engine.value) ? olapLayout(props.target) : undefined)
+const indexType = computed(() => engine.value === 'doris' ? '倒排索引 · INVERTED' : '位图索引 · BITMAP')
 const table = computed(() => qualified(engine.value, props.target.table))
 const actions = [
   { label: '表属性', icon: Table2, operations: ['tableName', 'tableComment'] },
@@ -26,16 +29,21 @@ const operationNames: Record<ChangeKind, string> = {
   rename: '重命名字段', type: '数据类型', nullable: '空值约束', default: '默认值', comment: '字段注释', drop: '删除字段',
 }
 const options = computed(() => actions.map(({ label, icon, operations }) => {
-  const items = operations.map(id => ({ id, label: operationNames[id], issue: operationIssue(props.target, id) }))
+  const items = operations.map(id => ({ id, label: operationNames[id], issue: operationIssue(props.target, id, olap.value) }))
   const available = items.find(item => !item.issue)
   return { label, icon, items, first: available?.id, issue: available ? '' : items[0].issue }
 }))
 const change = reactive(newChange(engine.value, props.selected))
 const { field, index, rename } = change
+const indexedColumn = computed({
+  get: () => index.columns.length === 1 ? index.columns[0] : '',
+  set: (name: string) => { index.columns = name ? [name] : [] },
+})
 const activeGroup = computed(() => options.value.find(group => group.items.some(item => item.id === change.kind))!)
 change.tableName = props.target.table.name
 change.tableComment = props.target.table.comment || ''
-change.kind = (props.selected.length > 1 ? options.value[3] : props.selected.length ? options.value[2] : options.value[0]).first ?? 'add'
+change.kind = (props.selected.length > 1 ? options.value[3] : props.selected.length ? options.value[2] : options.value[0]).first
+  ?? options.value.find(group => group.first)?.first ?? 'add'
 const dims = computed(() => dimensions(engine.value, field.type))
 const editDims = computed(() => dimensions(engine.value, change.modify.type))
 const types = computed(() => fieldTypes(engine.value))
@@ -44,6 +52,8 @@ const search = ref('')
 const columns = computed(() => props.target.description?.columns ?? [])
 const column = computed(() => columns.value.find(c => c.name === rename.from))
 const original = computed(() => column.value && fieldForChange(engine.value, column.value))
+const editTypes = computed(() => olap.value && original.value
+  ? olapTypeChoices(engine.value, original.value.type).filter(Boolean) : types.value)
 const editModes = computed(() => original.value ? addColumnModes(engine.value, original.value) : [])
 watch(column, item => {
   if (!item) return
@@ -52,7 +62,8 @@ watch(column, item => {
   change.comment = item.comment || ''
 }, { immediate: true })
 const candidates = computed(() => columns.value.map(column => ({
-  name: column.name, type: column.type, issue: indexColumnIssue(engine.value, column),
+  name: column.name, type: column.type, issue: indexColumnIssue(engine.value, column) ||
+    (olap.value && olapIndexIssue(olap.value, column)),
 })))
 const matches = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -63,6 +74,16 @@ const result = computed(() => buildChangeDDL(props.target, change, { qualified, 
 const ready = computed(() => !!result.value.sql && databaseActive.value)
 const note = computed(() => {
   const engineNote = templateNote(engine.value)
+  if (olap.value) {
+    if (change.kind === 'index') return (engine.value === 'doris'
+      ? '单列倒排索引默认不分词。请核对存储格式与历史数据的索引构建进度。'
+      : '单列位图索引适合经常参与等值过滤的字段。') + (olap.value.keyIndexOnly ? '当前键模型只能选择键列。' : '')
+    if (change.kind === 'rename') return (engine.value === 'doris'
+      ? 'Doris 1.2 起支持字段重命名，需要启用 light_schema_change。'
+      : 'StarRocks 3.3.2 起支持字段重命名。') + '请核对物化视图、其他视图与应用中的引用。'
+    if (change.kind === 'type') return '仅提供整数扩宽、FLOAT 转 DOUBLE、DATE 转 DATETIME 和 VARCHAR 扩长。保留原有默认值、聚合方式和注释。'
+    if (change.kind === 'nullable') return '仅支持放宽非空约束。操作可能重写数据，请在结构变更任务结束后刷新。'
+  }
   if (change.kind === 'index') return engineNote + (index.unique ? '唯一索引会检查已有数据是否重复。' : '') +
     '复合索引按右侧顺序创建。大表建索引可能耗时或锁表。'
   if (change.kind === 'tableName' || change.kind === 'rename') return '请先核对视图、触发器、存储过程和应用中的引用。执行后请刷新对象浏览器。'
@@ -146,9 +167,18 @@ function send() {
       <template v-else-if="change.kind === 'index'">
         <div class="row">
           <label>索引名<input v-model="index.name" aria-label="索引名" placeholder="输入索引名" spellcheck="false" /></label>
-          <label class="check"><input v-model="index.unique" type="checkbox" />唯一索引</label>
+          <template v-if="olap">
+            <label>索引类型<input :value="indexType" aria-label="索引类型" readonly /></label>
+            <label>索引字段<select v-model="indexedColumn" aria-label="索引字段">
+              <option value="" disabled>选择单个字段</option>
+              <option v-for="c in candidates" :key="c.name" :value="c.name" :disabled="!!c.issue">
+                {{ c.name }} · {{ c.type }}{{ c.issue ? ' · ' + c.issue : '' }}
+              </option>
+            </select></label>
+          </template>
+          <label v-else class="check"><input v-model="index.unique" type="checkbox" />唯一索引</label>
         </div>
-        <div class="picker">
+        <div v-if="!olap" class="picker">
           <div>
             <div class="heading"><b>可选字段</b><input v-model="search" aria-label="搜索索引字段" placeholder="搜索字段名" type="search" /></div>
             <div class="list">
@@ -184,17 +214,17 @@ function send() {
           </select></label>
           <label v-if="change.kind === 'rename'">新字段名<input v-model="rename.to" aria-label="新字段名" placeholder="输入新字段名" spellcheck="false" /></label>
           <template v-if="column && change.kind === 'type'">
-            <label>新类型<select :value="change.modify.type" aria-label="新类型" @change="setType">
+            <label>新类型<select :value="change.modify.type" aria-label="新类型" :disabled="!!olap && editTypes.length < 2" @change="setType">
               <option value="" disabled>选择字段类型</option>
-              <option v-for="type in types" :key="type">{{ type }}</option>
+              <option v-for="type in editTypes" :key="type">{{ type }}</option>
             </select></label>
-            <label v-if="editDims.max" class="size">{{ editDims.scaleMax ? '精度' : '长度' }}
+            <label v-if="editDims.max && (!olap || change.modify.type === 'VARCHAR')" class="size">{{ editDims.scaleMax ? '精度' : '长度' }}
               <input v-model="change.modify.size" :aria-label="editDims.scaleMax ? '精度' : '长度'" inputmode="numeric" maxlength="8" />
             </label>
-            <label v-if="editDims.scaleMax" class="size">小数位<input v-model="change.modify.scale" aria-label="小数位" inputmode="numeric" maxlength="3" /></label>
+            <label v-if="editDims.scaleMax && !olap" class="size">小数位<input v-model="change.modify.scale" aria-label="小数位" inputmode="numeric" maxlength="3" /></label>
           </template>
           <label v-if="column && change.kind === 'nullable'" class="check">
-            <input v-model="change.modify.nullable" type="checkbox" />允许空值
+            <input v-model="change.modify.nullable" type="checkbox" :disabled="!!olap && column.nullable" />允许空值
           </label>
           <template v-if="column && change.kind === 'default'">
             <label>新默认值<select v-model="change.modify.mode" aria-label="新默认值">
@@ -203,7 +233,7 @@ function send() {
             <label v-if="change.modify.mode === 'literal'">固定值<input v-model="change.modify.value" aria-label="固定值" placeholder="无需 SQL 引号" /></label>
           </template>
         </div>
-        <p v-if="column" class="original">当前定义　{{ column.type }}{{ original?.size ? '(' + original.size + (original.scale ? ', ' + original.scale : '') + ')' : '' }}
+        <p v-if="column" class="original">当前定义　{{ column.type }}{{ original?.size && !column.type.includes('(') ? '(' + original.size + (original.scale ? ', ' + original.scale : '') + ')' : '' }}
           · {{ column.nullable ? '允许空值' : '非空' }} · 默认值 {{ column.default || '无' }}{{ column.primaryKey ? ' · 主键' : '' }}</p>
         <div v-if="column && change.kind === 'comment'" class="row">
           <label>字段注释<textarea v-model="change.comment" rows="3" aria-label="字段注释" placeholder="输入字段注释" /></label>

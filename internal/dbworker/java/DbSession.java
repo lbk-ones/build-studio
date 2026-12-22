@@ -212,14 +212,19 @@ final class DbSession {
         return out;
     }
 
+    char identifierQuote() {
+        if (engine.equals("sqlserver")) return '[';
+        return usesCatalog() || compatibility.equals("B") ? '`' : '"';
+    }
+
     String quote(String identifier) throws SQLException {
         if (identifier == null || identifier.isEmpty() || identifier.indexOf(0) >= 0 || identifier.length() > 1024)
             throw new SQLException("对象名称无效");
         if (engine.equals("hive") && identifier.contains("${"))
             throw new SQLException("Hive 对象名称不能含变量替换表达式");
-        String mark = usesCatalog() || compatibility.equals("B") ? Character.toString((char)96) : "\"";
-        if (engine.equals("sqlserver")) return "[" + identifier.replace("]","]]") + "]";
-        return mark + identifier.replace(mark, mark+mark) + mark;
+        char open = identifierQuote();
+        String end = open == '[' ? "]" : String.valueOf(open);
+        return open + identifier.replace(end, end+end) + end;
     }
 
     String qualified(Request req) throws SQLException {
