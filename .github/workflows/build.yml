@@ -103,6 +103,10 @@ jobs:
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, build-agent]
+    # Only serialize the final Latest decision, never individual uploads.
+    concurrency:
+      group: buildstudio-release-promotion
+      queue: max
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -138,4 +142,11 @@ jobs:
           }
           JS
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber
-          gh release edit "$GITHUB_REF_NAME" --prerelease=false
+          # Promoting a pre-release alone can leave Latest on the previous tag.
+          # An older build finishing late must not displace a newer stable version.
+          stable=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          newest=$(printf '%s\n' "$stable" "$GITHUB_REF_NAME" | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+          latest=false
+          if [[ "$newest" == "$GITHUB_REF_NAME" ]]; then latest=true; fi
+          gh release edit "$GITHUB_REF_NAME" --prerelease=false --latest="$latest"
