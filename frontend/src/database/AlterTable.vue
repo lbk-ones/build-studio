@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, inject, reactive, ref } from 'vue'
+import { computed, inject, reactive, ref, watch } from 'vue'
 import {
   AlertCircle, ArrowDown, ArrowUp, Columns3, Copy, FileCode2, Info, ListTree, PencilLine, Table2, X,
 } from 'lucide-vue-next'
@@ -7,7 +7,7 @@ import Modal from '../components/Modal.vue'
 import { qualified, quote } from './dialect'
 import {
   addColumnModes, buildChangeDDL, defaultLabels as labels, dimensions, fieldTypes, indexColumnIssue, isDolphin, isOlap,
-  newChange, operationIssue, setFieldType, templateNote, type ChangeKind, type ChangeTarget,
+  fieldForChange, newChange, operationIssue, setFieldType, templateNote, type ChangeKind, type ChangeTarget,
 } from './tableDesigner'
 
 const props = defineProps<{ target: ChangeTarget; selected: string[] }>()
@@ -15,19 +15,42 @@ const emit = defineEmits<{ close: []; copy: [text: string]; sql: [text: string] 
 const databaseActive = inject('databaseActive', computed(() => true))
 const engine = computed(() => props.target.engine)
 const table = computed(() => qualified(engine.value, props.target.table))
-const operations = [
-  { id: 'add', label: '新增字段', icon: Columns3 },
-  { id: 'index', label: '创建索引', icon: ListTree },
-  { id: 'rename', label: '重命名字段', icon: PencilLine },
+const actions = [
+  { label: '表属性', icon: Table2, operations: ['tableName', 'tableComment'] },
+  { label: '新增字段', icon: Columns3, operations: ['add'] },
+  { label: '修改字段', icon: PencilLine, operations: ['rename', 'type', 'nullable', 'default', 'comment', 'drop'] },
+  { label: '创建索引', icon: ListTree, operations: ['index'] },
 ] as const
-const options = computed(() => operations.map(item => ({ ...item, issue: operationIssue(props.target, item.id) })))
+const operationNames: Record<ChangeKind, string> = {
+  tableName: '重命名表', tableComment: '表注释', add: '新增字段', index: '创建索引',
+  rename: '重命名字段', type: '数据类型', nullable: '空值约束', default: '默认值', comment: '字段注释', drop: '删除字段',
+}
+const options = computed(() => actions.map(({ label, icon, operations }) => {
+  const items = operations.map(id => ({ id, label: operationNames[id], issue: operationIssue(props.target, id) }))
+  const available = items.find(item => !item.issue)
+  return { label, icon, items, first: available?.id, issue: available ? '' : items[0].issue }
+}))
 const change = reactive(newChange(engine.value, props.selected))
 const { field, index, rename } = change
+const activeGroup = computed(() => options.value.find(group => group.items.some(item => item.id === change.kind))!)
+change.tableName = props.target.table.name
+change.tableComment = props.target.table.comment || ''
+change.kind = (props.selected.length > 1 ? options.value[3] : props.selected.length ? options.value[2] : options.value[0]).first ?? 'add'
 const dims = computed(() => dimensions(engine.value, field.type))
+const editDims = computed(() => dimensions(engine.value, change.modify.type))
 const types = computed(() => fieldTypes(engine.value))
 const modes = computed(() => addColumnModes(engine.value, field))
 const search = ref('')
 const columns = computed(() => props.target.description?.columns ?? [])
+const column = computed(() => columns.value.find(c => c.name === rename.from))
+const original = computed(() => column.value && fieldForChange(engine.value, column.value))
+const editModes = computed(() => original.value ? addColumnModes(engine.value, original.value) : [])
+watch(column, item => {
+  if (!item) return
+  change.modify = fieldForChange(engine.value, item)
+  rename.to = item.name
+  change.comment = item.comment || ''
+}, { immediate: true })
 const candidates = computed(() => columns.value.map(column => ({
   name: column.name, type: column.type, issue: indexColumnIssue(engine.value, column),
 })))
@@ -42,18 +65,21 @@ const note = computed(() => {
   const engineNote = templateNote(engine.value)
   if (change.kind === 'index') return engineNote + (index.unique ? '唯一索引会检查已有数据是否重复。' : '') +
     '复合索引按右侧顺序创建。大表建索引可能耗时或锁表。'
-  if (change.kind === 'rename') return '请先核对视图、触发器、存储过程和应用中的字段引用。'
+  if (change.kind === 'tableName' || change.kind === 'rename') return '请先核对视图、触发器、存储过程和应用中的引用。执行后请刷新对象浏览器。'
+  if (change.kind === 'comment' || change.kind === 'tableComment') return '清空输入可移除已有注释。' +
+    (engine.value === 'sqlserver' ? 'SQL Server 使用 MS_Description 扩展属性，请确认具有写入权限。' : '')
+  if (change.kind === 'type') return '缩短长度、降低精度或转换类型可能丢失数据。请先核对已有值、默认值、排序规则和索引。'
+  if (change.kind === 'nullable') return '改为非空前，请先处理已有的 NULL 值。'
+  if (change.kind === 'default') return '仅修改后续写入的默认值。现有行保持不变。'
+  if (change.kind === 'drop') return '删除字段将永久移除这一列的数据。请先备份并检查外键、视图、触发器和应用依赖。'
   if (isOlap(engine.value)) return '仅在表尾新增值列。结构变更可能异步完成，请在任务结束后刷新。'
   if (engine.value === 'clickhouse') return '仅修改当前节点上的表，请核对集群范围和分布式表定义。'
   if (!field.nullable) return engineNote + '非空字段需指定默认值。执行前请核对历史数据的填充方式。'
   return engineNote + '新字段默认追加在表尾。请在执行前核对已有数据的默认值和锁表影响。'
 })
 
-function select(kind: ChangeKind) {
-  if (!operationIssue(props.target, kind)) change.kind = kind
-}
 function setType(event: Event) {
-  setFieldType(engine.value, field, (event.target as HTMLSelectElement).value)
+  setFieldType(engine.value, change.kind === 'type' ? change.modify : field, (event.target as HTMLSelectElement).value)
 }
 function reconcile() {
   if (!modes.value.includes(field.mode)) field.mode = 'none'
@@ -80,13 +106,25 @@ function send() {
       <div class="context"><Table2 :size="15" /><strong :title="table">{{ table }}</strong>
         <span>{{ columns.length }} 列</span><b>{{ isDolphin(engine) ? 'B 兼容模式' : engine }}</b>
       </div>
+      <p v-if="target.standardTemplate" class="note"><Info :size="14" />当前数据库使用通用 SQL 模板，请在编辑器中核对语法和版本兼容性。</p>
       <div class="switch" role="group" aria-label="变更类型">
-        <button v-for="item in options" :key="item.id" type="button" :disabled="!!item.issue" :title="item.issue"
-          :aria-pressed="change.kind === item.id" @click="select(item.id)">
+        <button v-for="item in options" :key="item.label" type="button" :disabled="!!item.issue" :title="item.issue"
+          :aria-pressed="activeGroup === item" @click="item.first && (change.kind = item.first)">
           <component :is="item.icon" :size="15" />{{ item.label }}
         </button>
       </div>
-      <template v-if="change.kind === 'add'">
+      <div v-if="activeGroup.items.length > 1" class="operations" role="group" :aria-label="activeGroup.label">
+        <button v-for="item in activeGroup.items" :key="item.id" type="button" :disabled="!!item.issue" :title="item.issue"
+          :aria-pressed="change.kind === item.id" :class="{ danger: item.id === 'drop' }" @click="change.kind = item.id">{{ item.label }}</button>
+      </div>
+      <div v-if="change.kind === 'tableName'" class="row">
+        <label>原表名<input :value="target.table.name" readonly /></label>
+        <label>新表名<input v-model="change.tableName" aria-label="新表名" spellcheck="false" /></label>
+      </div>
+      <div v-else-if="change.kind === 'tableComment'" class="row">
+        <label>表注释<textarea v-model="change.tableComment" rows="3" aria-label="表注释" placeholder="输入表注释" /></label>
+      </div>
+      <template v-else-if="change.kind === 'add'">
         <div class="row">
           <label>新字段名<input v-model="field.name" aria-label="新字段名" placeholder="输入字段名" autofocus spellcheck="false" /></label>
           <label>数据类型<select :value="field.type" aria-label="数据类型" @change="setType">
@@ -138,14 +176,40 @@ function send() {
           </div>
         </div>
       </template>
-      <div v-else class="row">
-        <label>原字段<select v-model="rename.from" aria-label="原字段">
-          <option disabled value="">选择字段</option>
-          <option v-for="column in columns" :key="column.name" :value="column.name">{{ column.name }} · {{ column.type }}</option>
-        </select></label>
-        <label>新字段名<input v-model="rename.to" aria-label="新字段名" placeholder="输入新字段名" spellcheck="false" /></label>
-      </div>
-      <p class="note"><Info :size="14" />{{ note }}</p>
+      <template v-else>
+        <div class="row">
+          <label>原字段<select v-model="rename.from" aria-label="原字段">
+            <option disabled value="">选择字段</option>
+            <option v-for="c in columns" :key="c.name" :value="c.name">{{ c.name }} · {{ c.type }}</option>
+          </select></label>
+          <label v-if="change.kind === 'rename'">新字段名<input v-model="rename.to" aria-label="新字段名" placeholder="输入新字段名" spellcheck="false" /></label>
+          <template v-if="column && change.kind === 'type'">
+            <label>新类型<select :value="change.modify.type" aria-label="新类型" @change="setType">
+              <option value="" disabled>选择字段类型</option>
+              <option v-for="type in types" :key="type">{{ type }}</option>
+            </select></label>
+            <label v-if="editDims.max" class="size">{{ editDims.scaleMax ? '精度' : '长度' }}
+              <input v-model="change.modify.size" :aria-label="editDims.scaleMax ? '精度' : '长度'" inputmode="numeric" maxlength="8" />
+            </label>
+            <label v-if="editDims.scaleMax" class="size">小数位<input v-model="change.modify.scale" aria-label="小数位" inputmode="numeric" maxlength="3" /></label>
+          </template>
+          <label v-if="column && change.kind === 'nullable'" class="check">
+            <input v-model="change.modify.nullable" type="checkbox" />允许空值
+          </label>
+          <template v-if="column && change.kind === 'default'">
+            <label>新默认值<select v-model="change.modify.mode" aria-label="新默认值">
+              <option v-for="mode in editModes" :key="mode" :value="mode">{{ mode === 'none' ? '移除默认值' : labels[mode] }}</option>
+            </select></label>
+            <label v-if="change.modify.mode === 'literal'">固定值<input v-model="change.modify.value" aria-label="固定值" placeholder="无需 SQL 引号" /></label>
+          </template>
+        </div>
+        <p v-if="column" class="original">当前定义　{{ column.type }}{{ original?.size ? '(' + original.size + (original.scale ? ', ' + original.scale : '') + ')' : '' }}
+          · {{ column.nullable ? '允许空值' : '非空' }} · 默认值 {{ column.default || '无' }}{{ column.primaryKey ? ' · 主键' : '' }}</p>
+        <div v-if="column && change.kind === 'comment'" class="row">
+          <label>字段注释<textarea v-model="change.comment" rows="3" aria-label="字段注释" placeholder="输入字段注释" /></label>
+        </div>
+      </template>
+      <p class="note" :class="{ danger: change.kind === 'drop' }"><Info :size="14" />{{ note }}</p>
       <div class="heading"><FileCode2 :size="15" /><b>DDL 预览</b>
         <button type="button" :disabled="!ready" @click="ready && emit('copy', result.sql)"><Copy :size="14" />复制 SQL</button>
       </div>
@@ -180,16 +244,23 @@ function send() {
 .switch { background: #f3f4f9; padding: 4px; border-radius: 8px; }
 .switch button { flex: 1; height: 30px; color: #525e76; font-weight: 550; }
 .switch button[aria-pressed=true] { color: var(--accent-dark); background: white; box-shadow: 0 1px 5px #2835561c; }
+.operations { display: flex; flex-wrap: wrap; gap: 6px; }
+.operations button { color: #525e76; }
+.operations button[aria-pressed=true] { background: #eeecfd; color: var(--accent-dark); }
+.alter .danger { color: var(--ep-color-danger); }
+.operations .danger[aria-pressed=true] { color: var(--ep-color-danger); background: #fff0f3; }
+.original { color: var(--muted); overflow-wrap: anywhere; max-height: 60px; overflow: auto; line-height: 1.65; margin: 0; }
 .row { gap: 10px; align-items: end; flex-wrap: wrap; }
 .row label { display: flex; flex-direction: column; gap: 5px; flex: 1 1 154px; min-width: 0; color: #525c74; }
 .row .size { flex: 0 1 80px; }
 .row .option { flex: 0 1 174px; }
 .row .check { flex: none; flex-direction: row; align-items: center; padding: 0 6px; height: 31px; }
-.alter input:not([type=checkbox]), .alter select {
+.alter input:not([type=checkbox]), .alter select, .alter textarea {
   width: 100%; min-width: 0; height: 31px; border: 1px solid #dce0ec; border-radius: 5px;
   background: white; padding: 0 8px; color: var(--text); outline: none; text-overflow: ellipsis;
 }
-.alter input:not([type=checkbox]):focus, .alter select:focus { border-color: #8676df; box-shadow: 0 0 0 2px #7160e315; }
+.alter textarea { padding-block: 7px; height: 76px; line-height: 1.55; resize: vertical; }
+.alter input:not([type=checkbox]):focus, .alter select:focus, .alter textarea:focus { border-color: #8676df; box-shadow: 0 0 0 2px #7160e315; }
 .alter input[type=checkbox] { margin: 0; width: 14px; height: 14px; flex-shrink: 0; accent-color: var(--accent); }
 .picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
 .picker > div + div { border-left: 1px solid var(--line); }

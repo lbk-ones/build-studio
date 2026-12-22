@@ -257,18 +257,27 @@ function defaultSQL(engine: string, field: Field) {
 
 // CREATE and ALTER must validate and render identical types, literals and
 // dimensions. Some drivers require a different order for ADD constraints.
-function columnDefinition(engine: string, field: Field, ids: Identifiers, adding = false): DesignResult {
-  const { type, key, size, scale, mode } = field
+function sqlTypeOf(engine: string, field: Field): DesignResult {
+  const { type, size, scale } = field
   const fail = (issue: string) => ({ sql: '', issue })
   if (!fieldTypes(engine).includes(type)) return fail('请从字段类型列表中选择')
-  if (engine === 'hive' && !field.nullable) return fail('此 Hive 模板不生成非空约束')
-  if (key && !keyAllowed(engine, type)) return fail('该类型不能用作键列')
   const { max, scaleMax } = dimensions(engine, type)
   if (max && !isWhole(size, 1, max)) return fail(`${scaleMax ? '精度' : '长度'}应在 1 到 ${max} 之间`)
   if (scaleMax && !isWhole(scale, 0, Math.min(+size, scaleMax)))
     return fail(`小数位应在 0 到 ${Math.min(+size, scaleMax)} 之间`)
   let sqlType = type
   if (max) sqlType += `(${+size}${scaleMax ? ', ' + Number(scale) : ''})`
+  return { sql: sqlType, issue: '' }
+}
+
+function columnDefinition(engine: string, field: Field, ids: Identifiers, adding = false): DesignResult {
+  const { type, key, mode } = field
+  const fail = (issue: string) => ({ sql: '', issue })
+  const validation = sqlTypeOf(engine, field)
+  if (validation.issue) return validation
+  let sqlType = validation.sql
+  if (engine === 'hive' && !field.nullable) return fail('此 Hive 模板不生成非空约束')
+  if (key && !keyAllowed(engine, type)) return fail('该类型不能用作键列')
   if (!defaultModes(engine, field).includes(mode)) return fail('默认值方式与字段类型或约束不匹配')
   let defaults: string
   try { defaults = defaultSQL(engine, field) }
@@ -366,6 +375,7 @@ export function buildTableDDL(target: Target, design: Design, ids: Identifiers):
 
 export type ChangeTarget = {
   engine: string
+  standardTemplate?: boolean
   version?: string
   table: DBObject
   description?: Response
@@ -374,12 +384,16 @@ export type ChangeTarget = {
   busy: boolean
   error?: string
 }
-export type ChangeKind = 'add' | 'index' | 'rename'
+export type ChangeKind = 'add' | 'index' | 'rename' | 'tableName' | 'tableComment' | 'type' | 'nullable' | 'comment' | 'default' | 'drop'
 export type TableChange = {
   kind: ChangeKind
   field: Field
   index: { name: string; unique: boolean; columns: string[] }
   rename: { from: string; to: string }
+  tableName: string
+  tableComment: string
+  comment: string
+  modify: Field
 }
 
 const relational = new Set([
@@ -388,22 +402,37 @@ const relational = new Set([
 ])
 const renameColumn = new Set(['db2', 'h2', 'oracle', 'opengauss', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'postgresql', 'postgres', 'dm'])
 const fold = (s: string) => s.normalize('NFC').toLowerCase()
+const mysqlFamily = new Set(['mysql', 'mariadb', 'tidb', 'oceanbase'])
+const pgFamily = new Set(['postgresql', 'postgres', 'opengauss', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'kingbase'])
 
 export function newChange(engine: string, selected: string[] = []): TableChange {
   return {
     kind: 'add', field: newField(engine, 1),
     index: { name: '', unique: false, columns: [...selected] },
     rename: { from: selected.length === 1 ? selected[0] : '', to: '' },
+    tableName: '', tableComment: '', comment: '', modify: newField(engine, 2),
   }
+}
+
+export function needsStandardTemplate(engine: string) {
+  return !relational.has(engine) && !isOlap(engine) && engine !== 'clickhouse' && engine !== 'hive'
+}
+
+// Both entry points can open before column metadata is fetched.
+export function changeTargetIssue(target: ChangeTarget) {
+  const { table, description: meta, engine } = target
+  if (target.readOnly || meta?.readOnly || target.ddl?.readOnly) return '当前连接为只读模式'
+  if (target.busy) return '请等待当前操作完成'
+  if (!/^(?:BASE )?TABLE$/i.test(table.type)) return '仅支持普通表，不能变更视图或系统对象'
+  if (needsStandardTemplate(engine) && !target.standardTemplate)
+    return '当前方言尚未验证结构变更语法，请在查询编辑器中编写 DDL'
+  return ''
 }
 
 export function changeIssue(target: ChangeTarget) {
   const { table, description: meta, engine, ddl } = target
-  if (target.readOnly || meta?.readOnly) return '当前连接为只读模式'
-  if (target.busy) return '请等待当前操作完成'
-  if (!/^(?:BASE )?TABLE$/i.test(table.type)) return '仅支持普通表，不能变更视图或系统对象'
-  if (!relational.has(engine) && !isOlap(engine) && engine !== 'clickhouse' && engine !== 'hive')
-    return '当前方言尚未验证结构变更语法，请在查询编辑器中编写 DDL'
+  const blocked = changeTargetIssue(target)
+  if (blocked) return blocked
   if (target.error || !meta?.columns?.length || meta.error || meta.more || meta.truncated)
     return '请先在列页签刷新完整的表结构'
   if (isDolphin(engine) && [table.schema, table.name, ...meta.columns.map(c => c.name)].some(s => s?.includes('`')))
@@ -423,35 +452,63 @@ export function changeIssue(target: ChangeTarget) {
   return ''
 }
 
-function renameIssue(engine: string, version = '') {
-  if (renameColumn.has(engine)) return ''
-  if (engine === 'sqlserver') return 'SQL Server 需要使用 sp_rename 并核对依赖对象'
+function versionAtLeast(version = '', major: number, minor: number, patch = 0) {
   const match = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(version.replace(/^5\.5\.5-(?=\d+\.\d+.*MariaDB)/i, ''))
-  const atLeast = (major: number, minor: number, patch = 0) => {
-    if (!match) return false
-    if (+match[1] !== major) return +match[1] > major
-    if (+match[2] !== minor) return +match[2] > minor
-    return Number(match[3] || 0) >= patch
-  }
-  if (engine === 'mysql') return atLeast(8, 0) ? '' : '需要 MySQL 8.0 及以上版本'
-  if (engine === 'mariadb') return atLeast(10, 5, 3) ? '' : '需要 MariaDB 10.5.3 及以上版本'
-  if (engine === 'sqlite') return atLeast(3, 25) ? '' : '需要 SQLite 3.25 及以上版本'
+  if (!match) return false
+  if (+match[1] !== major) return +match[1] > major
+  if (+match[2] !== minor) return +match[2] > minor
+  return Number(match[3] || 0) >= patch
+}
+
+function renameIssue(engine: string, version = '') {
+  if (renameColumn.has(engine) || engine === 'sqlserver') return ''
+  if (engine === 'mysql') return versionAtLeast(version, 8, 0) ? '' : '需要 MySQL 8.0 及以上版本'
+  if (engine === 'mariadb') return versionAtLeast(version, 10, 5, 3) ? '' : '需要 MariaDB 10.5.3 及以上版本'
+  if (engine === 'sqlite') return versionAtLeast(version, 3, 25) ? '' : '需要 SQLite 3.25 及以上版本'
   return '当前方言的字段重命名需核对版本、列定义和依赖关系'
 }
 
 export function operationIssue(target: ChangeTarget, kind: ChangeKind) {
   const { description, engine } = target
+  const standard = target.standardTemplate && needsStandardTemplate(engine)
   if (kind === 'add') return ''
   if (kind === 'index') {
-    if (!relational.has(engine)) return '当前引擎使用专用索引，不支持此类普通或唯一索引'
+    if (!standard && !relational.has(engine)) return '当前引擎使用专用索引，不支持此类普通或唯一索引'
     if (!description?.indexes || description.message?.includes('索引') ||
         description.indexes.some(i => !i.name?.trim() || !i.columns?.length))
       return '未获取完整索引信息，请查看原生 DDL'
     return ''
   }
-  if (kind !== 'rename') return '未知的结构变更操作'
-  if (description?.message) return '驱动未提供完整约束信息，请在原生 DDL 中核对字段依赖'
-  return renameIssue(engine, target.version)
+  if (engine === 'sqlserver' && !target.table.schema) return '请先明确 SQL Server 的表架构'
+  if (kind === 'tableName') return standard || relational.has(engine) && engine !== 'iris' || engine === 'clickhouse' ? '' : '此方言需手动核对表重命名语法'
+  if (kind === 'comment' || kind === 'tableComment') {
+    if (kind === 'comment' && description?.message?.includes('已省略全部字段注释'))
+      return '字段注释过大，当前未加载，请手动核对原始注释'
+    if (!standard && !mysqlFamily.has(engine) && !pgFamily.has(engine) && !['h2', 'oracle', 'dm', 'db2', 'sqlserver', 'clickhouse'].includes(engine))
+      return '此方言没有可用的注释变更模板'
+    if (kind === 'tableComment') return ''
+  }
+  if (kind === 'default') return standard || pgFamily.has(engine) || mysqlFamily.has(engine) || engine === 'h2' ? '' :
+    '此方言修改默认值需核对默认约束或完整列定义'
+  if (kind === 'rename' || kind === 'drop') {
+    if (description?.message && /约束|索引|外键/.test(description.message))
+      return '驱动未提供完整约束信息，请在原生 DDL 中核对字段依赖'
+    if (standard) return ''
+    if (kind === 'rename') return renameIssue(engine, target.version)
+    if (engine === 'sqlite' && !versionAtLeast(target.version, 3, 35)) return '删除列需要 SQLite 3.35 及以上版本'
+    return relational.has(engine) && engine !== 'iris' || engine === 'clickhouse' ? '' : '此方言需手动核对删除列语法及键模型'
+  }
+  if (kind !== 'type' && kind !== 'nullable' && kind !== 'comment') return '未知的结构变更操作'
+  if (engine === 'sqlite') return kind === 'type' ? 'SQLite 修改字段类型需要重建表' :
+    versionAtLeast(target.version, 3, 53) ? '' : '修改空值约束需要 SQLite 3.53 及以上版本'
+  if (mysqlFamily.has(engine)) {
+    const ddl = target.ddl
+    if (!ddl?.nativeDdl || !ddl.ddl || ddl.truncated || ddl.error || ddl.more)
+      return '修改字段需要完整的原生建表语句，以保留原有列属性'
+    return ''
+  }
+  if (standard || kind === 'comment' || pgFamily.has(engine) || ['sqlserver', 'oracle', 'dm', 'db2', 'h2'].includes(engine)) return ''
+  return '此方言修改字段定义需手动核对类型和特殊属性'
 }
 
 export function indexColumnIssue(engine: string, column: Column) {
@@ -471,6 +528,104 @@ export function addColumnModes(engine: string, field: Field) {
     mode !== 'identity' && !(engine === 'sqlite' && (mode === 'now' || mode === 'today')))
 }
 
+// Populate only the attributes that JDBC actually reports. A custom type
+// must never silently turn into the default type for newly added columns.
+export function fieldForChange(engine: string, column: Column): Field {
+  const field = newField(engine, 2)
+  const aliases = new Map([['INT2', 'SMALLINT'], ['INT4', 'INTEGER'], ['INT8', 'BIGINT'], ['FLOAT4', 'REAL'],
+    ['FLOAT8', 'DOUBLE PRECISION'], ['BPCHAR', 'CHAR'], ['CHARACTER VARYING', 'VARCHAR'], ['CHARACTER', 'CHAR'],
+    ['BOOL', 'BOOLEAN'], ['NUMERIC', 'DECIMAL'], ['INTEGER', 'INT'], ['INT', 'INTEGER']])
+  const name = column.type.toUpperCase().replace(/\s*(?:\(.*|\bUNSIGNED\b.*)$/, '').trim()
+  const types = fieldTypes(engine)
+  const type = types.find(t => t.toUpperCase() === name) ?? types.find(t => t === aliases.get(name)) ?? ''
+  setFieldType(engine, field, type)
+  field.name = column.name
+  field.nullable = !!column.nullable
+  const dims = dimensions(engine, type)
+  if (dims.max) field.size = column.size > 0 ? String(column.size) : ''
+  if (dims.scaleMax) field.scale = column.scale == null ? '' : String(column.scale)
+  return field
+}
+
+const sqlString = (text: string) => "'" + text.replaceAll("'", "''") + "'"
+const invalid = (issue: string): DesignResult => ({ issue, sql: '' })
+const statement = (sql: string): DesignResult => ({ issue: '', sql: sql + ';' })
+
+// SQL Server's system procedures resolve @objname inside the database in
+// which the procedure runs. Qualify both the procedure and the object.
+function sqlServerProcedure(table: DBObject, ids: Identifiers, name: string) {
+  return 'EXEC ' + (table.catalog ? ids.quote('sqlserver', table.catalog) + '.' : '') + 'sys.' + name
+}
+function sqlServerRename(table: DBObject, ids: Identifiers, to: string, column?: string) {
+  const from = [table.schema, table.name, ...(column ? [column] : [])].map(n => ids.quote('sqlserver', n)).join('.')
+  return statement(sqlServerProcedure(table, ids, 'sp_rename') +
+    ' @objname=N' + sqlString(from) + ', @newname=N' + sqlString(to) + ", @objtype=N'" + (column ? 'COLUMN' : 'OBJECT') + "'")
+}
+
+function changeComment(target: ChangeTarget, ids: Identifiers, comment: string, column?: Column) {
+  const { engine, table } = target
+  const previous = (column ?? table).comment || ''
+  if (previous === comment) return invalid('注释尚未更改')
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\\]/u.test(comment)) return invalid('注释不能含控制字符或反斜杠')
+  const value = sqlString(comment)
+  const name = ids.qualified(engine, table)
+  const col = column && ids.quote(engine, column.name)
+  if (engine === 'sqlserver') {
+    if (comment.length > 3750) return invalid('SQL Server 扩展属性不能超过 7500 字节')
+    const action = !comment ? 'drop' : previous ? 'update' : 'add'
+    return statement(sqlServerProcedure(table, ids, 'sp_' + action + 'extendedproperty') +
+      " @name=N'MS_Description'" + (comment ? ', @value=N' + value : '') +
+      ",\n  @level0type=N'SCHEMA', @level0name=N" + sqlString(table.schema) +
+      ",\n  @level1type=N'TABLE', @level1name=N" + sqlString(table.name) +
+      (column ? ",\n  @level2type=N'COLUMN', @level2name=N" + sqlString(column.name) : ''))
+  }
+  if (mysqlFamily.has(engine)) {
+    if (Array.from(comment).length > (column ? 1024 : 2048)) return invalid('注释超过数据库允许的长度')
+    if (column) return mysqlModify(target, ids, column, { comment })
+    return statement('ALTER TABLE ' + name + ' COMMENT = ' + value)
+  }
+  if (engine === 'clickhouse') return statement('ALTER TABLE ' + name + (col ? ' COMMENT COLUMN ' + col : ' MODIFY COMMENT') + ' ' + value)
+  const text = !comment && (pgFamily.has(engine) || engine === 'h2') ? 'NULL' : value
+  return statement('COMMENT ON ' + (col ? 'COLUMN ' + name + '.' + col : 'TABLE ' + name) + ' IS ' + text)
+}
+
+// MODIFY replaces the entire column. Accept only a complete, recognized
+// SHOW CREATE TABLE line, preserving signedness, collation, defaults and
+// ON UPDATE. Never splice a free-form SQL fragment or a generated expression.
+const mysqlColumn = new RegExp([
+  /^(?<type>(?:tinyint|smallint|mediumint|int|bigint|decimal|float|double|char|varchar|text|longtext|binary|varbinary|blob|date|time|datetime|timestamp|json)(?:\(\d+(?:,\d+)?\))?)/,
+  /(?<flags>(?: unsigned)?(?: zerofill)?(?: CHARACTER SET \w+)?(?: COLLATE \w+)?)/,
+  /(?<null> (?:NOT )?NULL)?/,
+  /(?<defaults> DEFAULT (?:NULL|CURRENT_TIMESTAMP(?:\(\d*\))?|[-+]?\d+(?:\.\d+)?|'(?:[^'\\]|'')*'))?/,
+  /(?<update> ON UPDATE CURRENT_TIMESTAMP(?:\(\d*\))?)?/,
+  /(?<remark> COMMENT '(?:[^'\\]|'')*')?$/,
+].map(re => re.source).join(''), 'i')
+
+function mysqlModify(target: ChangeTarget, ids: Identifiers, column: Column,
+    edit: { type?: string; nullable?: boolean; comment?: string }): DesignResult {
+  const { table, engine } = target
+  const ddl = target.ddl?.ddl ?? ''
+  const quoted = ids.quote(engine, column.name)
+  const rows = ddl.trim().split(/\r?\n/)
+  const names = [ids.quote(engine, table.name), ids.qualified(engine, table)]
+  const matches = rows.filter(line => line.trimStart().startsWith(quoted + ' '))
+  if (!names.some(name => rows[0] === 'CREATE TABLE ' + name + ' (') || matches.length !== 1)
+    return invalid('无法在原生建表语句中确认该列的完整定义，请手动核对')
+  const original = matches[0].trim().slice(quoted.length + 1).replace(/,$/, '')
+  const parts = mysqlColumn.exec(original)?.groups
+  if (!parts) return invalid('该列含特殊属性，不能安全保留完整定义，请在原生 DDL 中核对')
+  const { type, flags, defaults = '', update = '', remark = '' } = parts
+  if (edit.type && ((/unsigned|zerofill/i.test(flags) && !/^(?:TINYINT|SMALLINT|INT|BIGINT|DECIMAL|DOUBLE|FLOAT)\b/i.test(edit.type)) ||
+      (/character set|collate/i.test(flags) && !/^(?:CHAR|VARCHAR|TEXT|LONGTEXT)\b/i.test(edit.type)) ||
+      (update && !/^(?:DATETIME|TIMESTAMP)$/i.test(edit.type))))
+    return invalid('新类型与原有无符号、字符集或自动更新时间属性不兼容')
+  const constraint = edit.nullable == null ? parts.null ?? '' : edit.nullable ? ' NULL' : ' NOT NULL'
+  const defaultSQL = edit.nullable === false && /^ DEFAULT NULL$/i.test(defaults) ? '' : defaults
+  const comment = edit.comment == null ? remark : edit.comment ? ' COMMENT ' + sqlString(edit.comment) : ''
+  return statement('ALTER TABLE ' + ids.qualified(engine, table) + ' MODIFY COLUMN ' + quoted + ' ' +
+    (edit.type ?? type) + flags + constraint + defaultSQL + update + comment)
+}
+
 export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: Identifiers): DesignResult {
   const { engine, table, description } = target
   const fail = (issue: string) => ({ sql: '', issue })
@@ -483,6 +638,19 @@ export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: I
   const name = ids.qualified(engine, table)
   const alter = (body: string) => ({ issue: '', sql: `ALTER TABLE ${name} ${body};` })
 
+  if (change.kind === 'tableName') {
+    const to = change.tableName
+    const bad = identifierIssue(engine, to)
+    if (bad) return fail('新表名 · ' + bad)
+    if (fold(to) === fold(table.name)) return fail('请输入不同的新表名')
+    if (engine === 'sqlite' && /^sqlite_/i.test(to)) return fail('SQLite 保留 sqlite_ 前缀')
+    if (engine === 'sqlserver') return sqlServerRename(table, ids, to)
+    if (engine === 'db2') return statement('RENAME TABLE ' + name + ' TO ' + quoteName(to))
+    if (mysqlFamily.has(engine) || engine === 'clickhouse')
+      return statement('RENAME TABLE ' + name + ' TO ' + ids.qualified(engine, { ...table, name: to }))
+    return alter('RENAME TO ' + quoteName(to))
+  }
+  if (change.kind === 'tableComment') return changeComment(target, ids, change.tableComment)
   if (change.kind === 'add') {
     const field = change.field
     const bad = columnIssue(field.name)
@@ -496,12 +664,59 @@ export function buildChangeDDL(target: ChangeTarget, change: TableChange, ids: I
     if (engine === 'hive') return alter('ADD COLUMNS (' + definition.sql + ')')
     return alter((engine === 'sqlserver' ? 'ADD ' : 'ADD COLUMN ') + definition.sql)
   }
-  if (change.kind === 'rename') {
+  if (change.kind !== 'index') {
     const { from, to } = change.rename
-    if (!columns.some(c => c.name === from)) return fail('请选择现有字段')
-    const bad = columnIssue(to)
-    if (bad) return fail('新字段名 · ' + bad)
-    return alter(`RENAME COLUMN ${quoteName(from)} TO ${quoteName(to)}`)
+    const column = columns.find(c => c.name === from)
+    if (!column) return fail('请选择现有字段')
+    const col = quoteName(from)
+    if (change.kind === 'rename') {
+      const bad = columnIssue(to)
+      if (bad) return fail('新字段名 · ' + bad)
+      if (engine === 'sqlserver') return sqlServerRename(table, ids, to, from)
+      return alter('RENAME COLUMN ' + col + ' TO ' + quoteName(to))
+    }
+    if (change.kind === 'comment' && !mysqlFamily.has(engine)) return changeComment(target, ids, change.comment, column)
+    if (column.generated || column.autoIncrement) return fail('生成列或自增列需核对生成表达式和依赖关系，请手动变更')
+    if (change.kind === 'comment') return changeComment(target, ids, change.comment, column)
+    if (column.primaryKey) return fail('主键列需要同时处理键约束，请手动变更')
+    if (change.kind === 'drop') {
+      if (columns.length === 1) return fail('不能删除表中最后一个字段')
+      const refers = (c: string) => fold(c) === fold(from)
+      if (description.indexes?.some(i => i.columns?.some(refers))) return fail('此列已用于索引，请先处理相关索引')
+      if (description.foreignKeys?.some(fk => fk.columns?.some(refers))) return fail('此列已用于外键，请先处理相关约束')
+      return alter('DROP COLUMN ' + col)
+    }
+    const current = fieldForChange(engine, column)
+    const prefix = 'ALTER COLUMN ' + col + ' '
+    if (change.kind === 'default') {
+      const { mode, value } = change.modify
+      if (!current.type || !addColumnModes(engine, current).includes(mode)) return fail('原字段类型与默认值方式不匹配')
+      if (mode === 'none') return column.default ? alter(prefix + 'DROP DEFAULT') : fail('请选择新默认值')
+      try { return alter(prefix + 'SET' + defaultSQL(engine, { ...current, mode, value })) }
+      catch (error) { return fail((error as Error).message) }
+    }
+    const type = sqlTypeOf(engine, change.modify)
+    const changingType = change.kind === 'type'
+    const nullable = changingType ? column.nullable : change.modify.nullable
+    if (changingType) {
+      if (type.issue) return type
+      if (type.sql === sqlTypeOf(engine, current).sql) return fail('字段类型、长度和精度尚未更改')
+    } else if (nullable === column.nullable) return fail('空值约束尚未更改')
+    if (mysqlFamily.has(engine)) return mysqlModify(target, ids, column, changingType ? { type: type.sql } : { nullable })
+    const constraint = nullable ? 'NULL' : 'NOT NULL'
+    if (engine === 'sqlserver') {
+      let definition = type.sql
+      if (!changingType) {
+        definition = sqlTypeOf(engine, current).sql
+        if (/^(?:N?VARCHAR|VARBINARY)$/.test(current.type) && (column.size === -1 || column.size >= 1073741823))
+          definition = current.type + '(MAX)'
+        if (!definition || /^(?:DATETIME2|TIME)$/.test(current.type))
+          return fail('无法完整还原 SQL Server 字段类型及精度，请按原生定义变更')
+      }
+      return alter(prefix + definition + ' ' + constraint)
+    }
+    if (engine === 'oracle' || engine === 'dm') return alter('MODIFY (' + col + ' ' + (changingType ? type.sql : constraint) + ')')
+    return alter(prefix + (changingType ? 'SET DATA TYPE ' + type.sql : nullable ? 'DROP NOT NULL' : 'SET NOT NULL'))
   }
 
   const index = change.index

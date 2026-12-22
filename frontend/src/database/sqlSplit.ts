@@ -1,5 +1,5 @@
 import { closeCompletion } from '@codemirror/autocomplete'
-import { history, historyKeymap, insertBlankLine, redo, undo } from '@codemirror/commands'
+import { history, historyKeymap, insertBlankLine, isolateHistory, redo, undo } from '@codemirror/commands'
 import { StateField, Transaction, type EditorState } from '@codemirror/state'
 import { EditorView, keymap, type KeyBinding } from '@codemirror/view'
 
@@ -27,9 +27,11 @@ export function mirrorEdits(state: EditorState, changes: readonly Transaction[])
   const updates: Transaction[] = []
   for (const tr of changes) {
     if (!tr.docChanged) continue
+    const isolation = tr.annotation(isolateHistory)
     const update = state.update({
       changes: tr.changes,
-      annotations: [Transaction.remote.of(true), Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) !== false)],
+      annotations: [Transaction.remote.of(true), Transaction.addToHistory.of(tr.annotation(Transaction.addToHistory) !== false),
+        ...(isolation ? [isolateHistory.of(isolation)] : [])],
     })
     updates.push(update)
     state = update.state

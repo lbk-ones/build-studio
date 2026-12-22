@@ -5,6 +5,7 @@ import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { Session, Tab } from './workspace'
 import { baseTable, sqlEngine } from './dialect'
 import { touch, type Result } from './paging'
+import { mod } from './sqlShortcuts'
 import RefreshControl from './RefreshControl.vue'
 import DataGrid from './DataGrid.vue'
 
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   close: [index: number]
   flip: [step: 1 | -1]
   refresh: []
+  reloadColumns: []
   mock: []
   sql: [text: string]
   sort: [clause: string]
@@ -121,6 +123,9 @@ watch(() => result.value?.id, () => {
     <div v-else-if="data?.columns.length && page" class="grid-host">
       <DataGrid ref="grid" :key="result.id" :result="data" :profile="session.profile" :session-id="session.connection.sessionId"
         :table="tab.kind === 'table' && !changedDialect ? tab.table : undefined" :description="tab.description"
+        :loading-columns="tab.loadingColumns" :columns-error="tab.columnsError"
+        :previous-session="!!tab.tableSessionId && tab.tableSessionId !== session.connection.sessionId"
+        @reload-columns="emit('reloadColumns')"
         :source-sql="result.title === '执行计划' || changedDialect ? '' : result.sql" :busy="busy" :references="references"
         :page="page.number" :can-previous="result.page > 0" :in-transaction="session.transaction"
         @refresh="emit('refresh')" @next="emit('flip', 1)" @previous="emit('flip', -1)"
@@ -140,7 +145,7 @@ watch(() => result.value?.id, () => {
     <div v-else class="result-info">
       <Table2 :size="23" />
       <b>运行 SQL 后在这里查看结果</b>
-      <small><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 运行当前语句或选区　 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd> 运行脚本</small>
+      <small><kbd>{{ mod }}</kbd> + <kbd>Enter</kbd> 运行当前语句或选区　 <kbd>{{ mod }}</kbd> + <kbd>Shift</kbd> + <kbd>Enter</kbd> 运行脚本</small>
     </div>
   </section>
 </template>

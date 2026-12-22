@@ -1,0 +1,45 @@
+<script setup lang="ts">
+import { MessageSquareOff, RemoveFormatting } from 'lucide-vue-next'
+import { useStudio } from '../studio'
+import type { SQLCleanup } from './sqlCleanup'
+
+const props = defineProps<{ disabled: boolean; clean?: (action: SQLCleanup) => boolean }>()
+const studio = useStudio()
+
+function apply(action: SQLCleanup) {
+  if (!props.clean || props.disabled) return
+  if (!props.clean(action)) {
+    studio.tell(action === 'identifiers' ? '未找到可移除的表名或列名引号' : '未找到完整的 -- 行注释')
+  }
+}
+</script>
+
+<template>
+  <div class="sql-cleanup" role="group" aria-label="SQL 清理">
+    <button type="button" :disabled="disabled" aria-label="去除转义"
+      title="移除表名和列名外的反引号、双引号或方括号。优先处理选区，执行前请核对大小写和保留字。"
+      @mousedown.prevent @click="apply('identifiers')">
+      <RemoveFormatting :size="14" />去转义
+    </button>
+    <button type="button" :disabled="disabled" aria-label="去除 -- 行注释"
+      title="删除选区或全文中的 -- 行注释，保留字符串、块注释和优化器提示。"
+      @mousedown.prevent @click="apply('comments')">
+      <MessageSquareOff :size="14" />去注释
+    </button>
+  </div>
+</template>
+
+<style scoped>
+.sql-cleanup, button { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+button {
+  height: 26px; padding: 0 6px; border: 0; border-radius: 5px; background: transparent;
+  font-size: 12px; font-weight: 500; color: #4a536d; white-space: nowrap;
+}
+button:hover:enabled, button:focus-visible { background: #ebe9fb; color: var(--accent-dark); }
+button:disabled { opacity: .47; cursor: default; }
+@container (max-width: 1100px) {
+  svg { display: none; }
+  .sql-cleanup { gap: 2px; }
+  button { padding-inline: 4px; }
+}
+</style>

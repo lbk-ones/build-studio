@@ -38,12 +38,24 @@ function showCreateObject(token: string, language: EditorLanguage) {
 // never sent to JDBC. Preserve comments for optimizer hints and escaped literals.
 type Token = { from: number, to: number, depth: number, word: string, name?: string, path?: string[], aliasOf?: string[] }
 export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?: Token[]): Statement[] {
+  return scanSQL(text, language, tokens)
+}
+
+type ScanVisitor = {
+  lineComment?: (from: number, to: number) => void
+  quotedName?: (from: number, to: number) => void
+}
+
+function scanSQL(text: string, language: EditorLanguage, tokens?: Token[], visitor?: ScanVisitor): Statement[] {
   const olap = language === 'doris' || language === 'starrocks'
   const dolphin = language === 'opengauss-b'
   const mysql = dolphin || olap || language === 'mysql' || language === 'mariadb' || language === 'tidb'
   const clickhouse = language === 'clickhouse'
   const hive = language === 'hive'
-  const names = language === 'iris' ? irisIdent : dolphin ? hashCommentIdent : ident
+  // When cleaning SQL a # adjacent to an identifier still consumes the rest of
+  // the line in MySQL and ClickHouse. Leave normal statement tokenization alone.
+  const names = language === 'iris' ? irisIdent : dolphin || (visitor && (mysql || clickhouse)) ? hashCommentIdent : ident
+  const lineComment = visitor?.lineComment
   const gauss = dolphin || language === 'opengauss'
   const postgres = language === 'postgresql' || gauss
   const oracle = language === 'plsql' || language === 'dm'
@@ -64,7 +76,7 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
   let readArgument: 'function' | 'object' | 'column' | undefined
 
   function finish(to: number, end: number) {
-    const raw = text.slice(start, to)
+    const raw = visitor ? '' : text.slice(start, to)
     const sql = raw.trim()
     if (executable && sql) {
       const from = start + raw.length - raw.trimStart().length
@@ -186,6 +198,10 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
         : mysql && /^DELIMITER\s+(\S+)\s*$/i.exec(line))
       if (command || (tsql && /^GO(?:\s+--.*)?$/i.test(line)) || ((oracle || gauss) && /^\/(?:\s*--.*)?$/.test(line))) {
         if (command) delimiter = command[1]
+        else if (lineComment && line.includes('--')) {
+          const stop = lineEnd < 0 ? text.length : lineEnd
+          lineComment(text.indexOf('--', i), text[stop - 1] === '\r' ? stop - 1 : stop)
+        }
         finish(i, end)
         continue
       }
@@ -197,7 +213,9 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
       continue
     }
     if ((c === '-' && next === '-' && (olap || dolphin || !mysql || !text[i + 2] || /\s/.test(text[i + 2]))) || ((mysql || clickhouse) && c === '#')) {
+      const from = i
       while (i < text.length && text[i] !== '\r' && text[i] !== '\n') i++
+      if (lineComment && c === '-') lineComment(from, i)
       continue
     }
     if (c === '/' && next === '*') {
@@ -242,7 +260,8 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
       path = undefined
       continue
     }
-    if (c === "'" || c === '"' || ((mysql || hive || clickhouse || sqlite) && c === '`') || ((tsql || sqlite) && c === '[')) {
+    if (c === "'" || c === '"' || (c === '`' && (mysql || hive || clickhouse || sqlite || visitor)) ||
+        (c === '[' && (tsql || sqlite || (visitor && pastedBracket(text, i))))) {
       gaussDefinition = false
       const close = c === '[' ? ']' : c
       const escapes = clickhouse || (((mysql && !dolphin) || hive) && c !== '`') ||
@@ -255,6 +274,11 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
         } else if (escapes && text[i] === '\\' && i + 1 < text.length) i += 2
         else i++
       }
+      // In MySQL and Hive, double quotes may delimit literal values. Only
+      // treat them as names in an unambiguous table or qualified path.
+      if (visitor?.quotedName && c !== "'" && text[i - 1] === close &&
+          (c !== '"' || !(mysql || hive) || (component && path) || text[from - 2] === '.' || text[i] === '.'))
+        visitor.quotedName(from - 1, i)
       if (c !== "'" && !(dolphin && c === '"')) {
         const name = text.slice(from, i - 1).replaceAll(close + close, close)
         identifier(name, from - 1, i, true)
@@ -288,6 +312,86 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
   }
   finish(text.length, text.length)
   return statements
+}
+
+type Span = { from: number, to: number }
+type Edit = Span & { insert: string }
+const namePart = /[\p{L}\p{N}\p{M}_$#]/u
+const bracketName = /\[[\p{L}_][\p{L}\p{M}\p{N}_$]*\]/uy
+
+// Pasted SQL may use a different quoting style. Do not turn array
+// subscripts or ARRAY[...] constructors into SQL identifiers.
+function pastedBracket(text: string, from: number) {
+  bracketName.lastIndex = from
+  if (!bracketName.test(text)) return false
+  let end = from
+  while (end && /\s/.test(text[end - 1])) end--
+  if (!end) return true
+  if (/[)\]"'`]/.test(text[end - 1])) return false
+  if (!namePart.test(text[end - 1])) return true
+  return /\b(?:SELECT|DISTINCT|AS|BY|FROM|JOIN|INTO|UPDATE|SET|TABLE|WHERE|ON|AND|OR|WHEN|THEN|ELSE|RETURNING)$/i
+    .test(text.slice(Math.max(0, end - 12), end))
+}
+
+// Scan the whole document even for a selection: its first character may be
+// inside a string, a procedural body or a multi-line comment. All offsets
+// remain in the original document for a single undoable CodeMirror change.
+function containingRange(text: string, ranges?: readonly Span[]) {
+  const selected = ranges ?? [{ from: 0, to: text.length }]
+  let index = 0
+  return (from: number, to: number) => {
+    while (index < selected.length && selected[index].to <= from) index++
+    const range = selected[index]
+    return range && from >= range.from && to <= range.to ? range : undefined
+  }
+}
+
+export function sqlIdentifierQuoteEdits(text: string, language: EditorLanguage, ranges?: readonly Span[]): Edit[] {
+  const edits: Edit[] = []
+  if (!/["`\[]/.test(text) || ranges?.length === 0) return edits
+  const selected = containingRange(text, ranges)
+  const plain = language === 'transactsql' || language === 'tsql'
+    ? /^(?:##?)?[\p{L}_][\p{L}\p{M}\p{N}_$#]*$/u : /^[\p{L}_][\p{L}\p{M}\p{N}_$]*$/u
+  scanSQL(text, language, undefined, { quotedName(from, to) {
+    // Leave names with whitespace, embedded delimiters or dots quoted.
+    if (!selected(from, to) || !plain.test(text.slice(from + 1, to - 1))) return
+    // Edit only the delimiters so a caret inside a name stays on that letter.
+    // Keep adjacent tokens separate in compact SQL such as SELECT[id]FROM[t].
+    edits.push({ from, to: from + 1, insert: namePart.test(text[from - 1] ?? '') ? ' ' : '' },
+      { from: to - 1, to, insert: namePart.test(text[to] ?? '') ? ' ' : '' })
+  } })
+  return edits
+}
+
+export function sqlLineCommentEdits(text: string, language: EditorLanguage, ranges?: readonly Span[]): Edit[] {
+  const edits: Edit[] = []
+  if (!text.includes('--') || ranges?.length === 0) return edits
+  const selected = containingRange(text, ranges)
+  scanSQL(text, language, undefined, { lineComment(from, to) {
+    // Optimizer hints and Db2 client directives can change execution.
+    if (text[from + 2] === '+' || (language === 'db2' && text[from + 2] === '#')) return
+    const range = selected(from, to)
+    if (!range) return
+
+    while (from > range.from && /[^\S\r\n\uFEFF]/.test(text[from - 1])) from--
+    if (!from || text[from - 1] === '\n' || text[from - 1] === '\r' || (from === 1 && text[0] === '\uFEFF')) {
+      // Combine adjacent whole lines so the final comment at EOF can use
+      // the break before the entire group, without overlapping edits.
+      const previous = edits.at(-1)
+      if (previous?.to === from && previous.from >= range.from) {
+        from = previous.from
+        edits.pop()
+      }
+      const end = to + (text.startsWith('\r\n', to) ? 2 : 1)
+      if (end <= range.to) to = end
+      else if (text[from - 1] === '\r' || text[from - 1] === '\n') {
+        const start = from - (from >= 2 && text.startsWith('\r\n', from - 2) ? 2 : 1)
+        if (start >= range.from) from = start
+      }
+    }
+    edits.push({ from, to, insert: '' })
+  } })
+  return edits
 }
 
 export function atCursor(statements: Statement[], pos: number) {

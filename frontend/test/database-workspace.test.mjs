@@ -35,7 +35,7 @@ const server = await createServer({
   }, vue({ template: { compilerOptions: { isCustomElement: tag => tag === 'el-button' } } })],
 })
 after(() => server.close())
-const { useWorkspace, closeTargets } = await server.ssrLoadModule('/src/database/workspace.ts')
+const { useWorkspace, closeTargets, completeColumns } = await server.ssrLoadModule('/src/database/workspace.ts')
 const { metadataSource, parserFor, irisCompletion, expandStar } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
 const { templatesFor } = await server.ssrLoadModule('/src/database/sqlTemplates.ts')
 const { formatSQL, compatibleFormat } = await server.ssrLoadModule('/src/database/sqlFormat.ts')
@@ -56,6 +56,71 @@ function open(t, run, cancel) {
   t.after(() => scope.stop())
   return { session, ...scope.run(() => useWorkspace(session)) }
 }
+
+function tableOp(kind) {
+  return { kind, table, sessionId: 'a', engine: 'mysql', catalog: 'shop', schema: '', transaction: false, includeRows: true }
+}
+
+test('table actions reject missing or incorrect confirmation, changed sessions and read-only connections', async t => {
+  const calls = []
+  const ws = open(t, async (_, req) => { calls.push(req); return response() })
+  for (const kind of ['drop', 'truncate']) {
+    for (const text of ['', '确认', '我确认 ', '我确定', '我确认\n'])
+      await assert.rejects(ws.runTableOperation(tableOp(kind), text), /我确认/)
+  }
+  for (const changed of [{ sessionId: 'b' }, { engine: 'postgresql' }, { schema: 'test' }, { transaction: true }])
+    await assert.rejects(ws.runTableOperation({ ...tableOp('drop'), ...changed }, '我确认'), /变化/)
+  ws.session.connection.readOnly = true
+  for (const kind of ['copy', 'drop', 'truncate'])
+    await assert.rejects(ws.runTableOperation(tableOp(kind), '我确认'), /只读/)
+  assert.deepEqual(calls, [])
+})
+
+test('copy failures preserve open tabs, do not insert into an existing table, and allow a retry', async t => {
+  const calls = []
+  const ws = open(t, async (_, req) => {
+    calls.push(req)
+    if (calls.length === 1) throw new Error('already exists')
+    return response()
+  })
+  const script = ws.tab.value
+  await assert.rejects(ws.runTableOperation(tableOp('copy'), ''), /already exists/)
+  assert.equal(ws.busy.value, false)
+  assert.equal(ws.objectsRevision.value, 0)
+  assert.equal(ws.history.value[0].error, 'already exists')
+  await ws.runTableOperation(tableOp('copy'), '')
+  assert.equal(ws.objectsRevision.value, 1)
+  assert.equal(ws.tab.value, script)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].sql, calls[1].sql)
+  assert.match(calls[1].sql, /^CREATE TABLE .*books_copy/)
+})
+
+test('truncate re-reads the active table with applied clauses, drop closes only matching object tabs', async t => {
+  const calls = []
+  const ws = open(t, async (_, req) => {
+    calls.push(req)
+    return response(req.action === 'browse' ? { cursor: 'c', more: true } : {})
+  })
+  const script = ws.tab.value
+  const unrelated = { ...table, catalog: 'other' }
+  await ws.openObject(unrelated, 'columns')
+  const other = ws.tab.value
+  await ws.openObject(table, 'columns')
+  await ws.openObject(table, 'data')
+  ws.tab.value.filter = 'incomplete ='
+  ws.tab.value.order = 'incomplete,'
+  await ws.runTableOperation(tableOp('truncate'), '我确认')
+  await new Promise(resolve => setImmediate(resolve))
+  const index = calls.findIndex(c => c.sql === 'TRUNCATE TABLE `shop`.`books`')
+  assert.ok(index > 0)
+  assert.equal(calls[index - 1].action, 'release')
+  assert.equal(calls[index + 1].sql, 'SELECT * FROM `shop`.`books`')
+  await ws.runTableOperation(tableOp('drop'), '我确认')
+  assert.deepEqual(ws.tabs.value, [script, other])
+  assert.equal(calls.filter(r => r.sql === 'DROP TABLE `shop`.`books`').length, 1)
+  assert.equal(ws.history.value.length, 2)
+})
 
 test('saved scripts open without executing and only unsaved edits require a disconnect warning', t => {
   const { session, newTab, tab } = open(t, () => assert.fail('script executed'))
@@ -442,6 +507,123 @@ test('empty tables retain insert metadata and inaccessible metadata does not blo
   assert.match(ws.issue.value, /permission denied/)
 })
 
+test('invalidated table definitions are restored without replaying a cached page or unsent filters', async t => {
+  const sent = []
+  const ws = open(t, async (_, req) => {
+    sent.push(req.action)
+    if (req.action === 'describe') return response({ columns: [{ name: 'id', primaryKey: true }] })
+    if (req.action === 'browse' || req.action === 'fetch') return response({ cursor: 'cur', more: true })
+    return response()
+  })
+  const script = ws.tab.value
+  await ws.openObject(table, 'data')
+  const item = ws.tab.value
+  item.filter = 'draft = 9'
+  await ws.flip(1)
+  const cached = ws.page.value
+  await ws.resetMetadata()
+  await ws.invalidateFolder('TABLE')
+  assert.equal(item.description.columns[0].primaryKey, true)
+  await ws.activateTab(script)
+  await ws.execute(script, splitSQL('ALTER TABLE books ADD COLUMN title VARCHAR(20)'), 'statement')
+  assert.equal(item.description, undefined)
+  await ws.activateTab(item)
+  assert.equal(item.description.columns[0].primaryKey, true)
+  assert.equal(item.filter, 'draft = 9')
+  assert.equal(ws.page.value, cached)
+  assert.equal(ws.result.value.cursor, 'cur')
+  assert.deepEqual(sent, ['describe', 'browse', 'fetch', 'describe', 'describe', 'query', 'describe'])
+})
+
+test('manual and periodic refresh reacquire changed columns without executing a second SELECT', async t => {
+  const sent = []
+  let columns = [{ name: 'id' }]
+  const ws = open(t, async (_, req) => {
+    sent.push(req.action)
+    return response({ columns, rows: [] })
+  })
+  await ws.openObject(table, 'data')
+  columns = [...columns, { name: 'title' }]
+  await ws.browse(ws.tab.value)
+  assert.equal(ws.tab.value.description.columns.length, 2)
+  columns = [...columns, { name: 'author' }]
+  await ws.refreshResult(ws.result.value, new AbortController().signal, () => false)
+  assert.equal(ws.tab.value.description.columns.length, 3)
+  assert.deepEqual(sent, ['describe', 'browse', 'browse', 'describe', 'browse', 'describe'])
+})
+
+test('description arriving after cache invalidation cannot overwrite a newer schema', async t => {
+  let count = 0, resolve
+  const pending = new Promise(done => { resolve = done })
+  const ws = open(t, async (_, req) => {
+    if (req.action !== 'describe') return response()
+    if (++count === 2) await pending
+    return response({ columns: [{ name: 'id', comment: String(count) }] })
+  })
+  await ws.openObject(table, 'data')
+  const refreshing = ws.resetMetadata()
+  await nextTick()
+  assert.equal(ws.tab.value.loadingColumns, true)
+  ws.resetMetadata()
+  resolve()
+  await refreshing
+  await new Promise(done => setImmediate(done))
+  assert.equal(ws.tab.value.description.columns[0].comment, '3')
+  assert.equal(count, 3)
+})
+
+test('dropping another table during a workspace task reloads only the surviving page definition when idle', async t => {
+  const sent = []
+  const ws = open(t, async (_, req) => { sent.push(req.action); return response() })
+  await ws.openObject(table, 'data')
+  const cached = ws.page.value
+  await ws.runTableOperation({ kind: 'drop', table: { ...table, name: 'other' }, includeRows: false, sessionId: 'a',
+    engine: 'mysql', catalog: 'shop', schema: '', transaction: false }, '我确认')
+  await new Promise(done => setImmediate(done))
+  assert.deepEqual(sent, ['describe', 'browse', 'query', 'describe'])
+  assert.equal(ws.tab.value.description.columns[0].name, 'id')
+  assert.equal(ws.page.value, cached)
+})
+
+test('an incomplete definition stays read-only and can be retried without discarding an empty result', async t => {
+  const { default: ResultPane } = await server.ssrLoadModule('/src/database/ResultPane.vue')
+  const sent = []
+  const ws = open(t, async (_, req) => {
+    sent.push(req.action)
+    if (sent.length === 1) return response({ truncated: true, message: '字段截断' })
+    return response({ rows: [], columns: [{ name: 'id', type: 'INTEGER' }] })
+  })
+  await ws.openObject(table, 'data')
+  const render = () => renderToString(h(ResultPane, {
+    session: ws.session, tab: ws.tab.value, busy: false, gridBusy: false, fullscreen: false, collapsed: false,
+  }))
+  const blocked = await render()
+  assert.match(blocked, /字段截断/)
+  assert.match(blocked, /重读列定义/)
+  assert.match(blocked, /aria-label="新增行" disabled/)
+  assert.equal(ws.tab.value.description, undefined)
+  await ws.reloadColumns(ws.tab.value)
+  assert.doesNotMatch(await render(), /字段截断|重读列定义|aria-label="新增行" disabled/)
+  assert.deepEqual(sent, ['describe', 'browse', 'describe'])
+  ws.session.connection = response({ sessionId: 'next-session' })
+  await nextTick()
+  assert.match(await render(), /当前页来自上次连接/)
+  assert.match(await render(), /aria-label="新增行" disabled/)
+  await ws.browse(ws.tab.value)
+  assert.doesNotMatch(await render(), /当前页来自上次连接|aria-label="新增行" disabled/)
+})
+
+test('column coverage requires nonempty unique names and tolerates only unambiguous JDBC case folding', () => {
+  const cols = (...names) => response({ columns: names.map(name => ({ name })) })
+  assert.equal(completeColumns(cols('ID', 'Title'), cols('title', 'id')), true)
+  assert.equal(completeColumns(cols('a', 'A'), cols('A', 'a')), true)
+  for (const invalid of [undefined, {}, cols(), cols(''), cols('a', 'a'), { ...cols('id'), error: 'denied' },
+    { ...cols('id'), more: true }, { ...cols('id'), truncated: true }])
+    assert.equal(completeColumns(invalid), false)
+  for (const page of [cols('id'), cols('id', 'name', 'age'), cols('id', 'id'), cols('id', 'other')])
+    assert.equal(completeColumns(cols('id', 'name'), page), false)
+})
+
 test('filters reject extra statements and do not alter the previous result', async t => {
   const sent = []
   const ws = open(t, async (_, req) => { if (req.sql) sent.push(req.sql); return response() })
@@ -714,6 +896,7 @@ test('sidebar distinguishes closing, discarding a session record and hiding a sa
   }))
   assert.match(html, /<button[^>]*disabled[^>]*aria-label="关闭脚本 查询 1"/)
   assert.match(html, /aria-label="移除编辑记录 未保存草稿"/)
+  assert.match(html, /aria-label="关闭所有已关闭脚本"/)
   assert.match(html, /aria-label="隐藏已保存脚本 统计"/)
   assert.doesNotMatch(html, /删除脚本/)
 })

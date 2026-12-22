@@ -11,11 +11,13 @@ import { tags } from '@lezer/highlight'
 import type { Column, DBObject } from './api'
 import { dialect, viewKind } from './dialect'
 import ResizeHandle from './ResizeHandle.vue'
+import SqlEditorHints from './SqlEditorHints.vue'
 import { useSqlHover } from './sqlHover'
 import { sqlFontSize, zoomSqlFont } from './sqlFont'
 import { lineBelow, mirrorEdits, primaryHistory, sharedHistory } from './sqlSplit'
 import { codeOnly, expandStar, irisCompletion, metadataSource, parserFor, type Hints } from './sqlCompletion'
 import { formatSQL } from './sqlFormat'
+import { cleanupSQL, type SQLCleanup } from './sqlCleanup'
 import { templatesFor } from './sqlTemplates'
 import { selectSQL, sqlContext, type RunMode, type Statement } from './sqlScript'
 
@@ -157,6 +159,15 @@ async function format() {
   } catch (error) { emit('error', '格式化失败，已保留原文。' + String(error)) }
 }
 
+function cleanup(action: SQLCleanup) {
+  const target = view
+  if (!target || props.readonly) return false
+  const edit = cleanupSQL(target.state, language, action)
+  if (edit) target.dispatch(edit)
+  target.focus()
+  return !!edit
+}
+
 function insert(text: string) {
   if (!view || props.readonly) return
   view.dispatch(view.state.replaceSelection(text))
@@ -198,7 +209,7 @@ function createState(doc: string | EditorState['doc'], peer = false) {
     EditorState.allowMultipleSelections.of(true), peer ? sharedHistory(() => primary) : primaryHistory,
     props.describe ? hoverEvents : [], highlightActiveLine(), highlightActiveLineGutter(),
     highlightSelectionMatches(), indentOnInput(), closeBrackets(),
-    placeholder('编写 SQL，按 Ctrl + 空格 或 Alt + / 补全'),
+    placeholder('输入 SQL，双击选中当前语句'),
     autocompletion({
       override: [codeOnly(keywordCompletionSource(parser, true)), metadata, codeOnly(snippetSource),
         ...(language === 'iris' ? [codeOnly(irisCompletion)] : [])],
@@ -288,15 +299,19 @@ watch(sqlFontSize, () => {
   secondary?.requestMeasure()
 }, { flush: 'post' })
 onBeforeUnmount(() => { secondary?.destroy(); primary?.destroy(); view = undefined })
-defineExpose({ run, insert, insertTemplate, selected, format, find, focus })
+defineExpose({ run, insert, insertTemplate, selected, format, cleanup, find, focus })
 </script>
 
 <template>
   <div class="sql-editor" :style="{ '--sql-font-size': sqlFontSize + 'px', gridTemplateColumns: split ? ratio + '% 4px minmax(0,1fr)' : 'minmax(0,1fr)' }"
     @wheel.capture="zoomSqlFont" @mouseleave="clearHover">
-    <div ref="host" class="sql-pane" />
+    <div ref="host" class="sql-pane">
+      <SqlEditorHints v-if="!readonly" :connected="!!connection" :expand="!!describe" :jump="!!lookup" />
+    </div>
     <ResizeHandle v-if="split" v-model="ratio" percentage :min="20" :max="80" :reset="50" aria-label="调整编辑窗口宽度" />
-    <div v-show="split" ref="peerHost" class="sql-pane" />
+    <div v-show="split" ref="peerHost" class="sql-pane">
+      <SqlEditorHints v-if="split && !readonly" :connected="!!connection" :expand="!!describe" :jump="!!lookup" />
+    </div>
     <div v-if="tip" class="sql-hover-tip" role="tooltip" :class="{ above: tip.above }" :style="{ left: tip.left + 'px', top: tip.top + 'px' }">
       <div class="tip-heading">
         <span>{{ tip.column ? '字段' : viewKind(tip.table) || '表' }}</span>
@@ -318,7 +333,10 @@ defineExpose({ run, insert, insertTemplate, selected, format, find, focus })
 
 <style scoped>
 .sql-editor { display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; height: 100%; overflow: hidden; background: #fff; }
-.sql-pane { min-width: 0; min-height: 0; overflow: hidden; }
+.sql-pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; container: sql-pane / inline-size; }
+/* Follow CodeMirror's actual empty state, even during undo or a document swap. */
+.sql-pane:not(:has(.cm-placeholder)) > .sql-hints,
+.sql-pane:has(.cm-search, .cm-tooltip-autocomplete) > .sql-hints { display: none; }
 .sql-hover-tip {
   position: fixed; z-index: 50; pointer-events: none; background: white; border: 1px solid #dcdfee;
   border-radius: 8px; padding: 10px 12px; max-width: min(330px, calc(100vw - 16px)); color: #363852;
@@ -351,7 +369,10 @@ defineExpose({ run, insert, insertTemplate, selected, format, find, focus })
 .sql-editor :deep(.cm-tooltip.cm-tooltip-autocomplete > ul > li) { padding: 1px 8px 1px 4px; border-radius: 4px; }
 .sql-editor :deep(.cm-completionDetail) { font: 11px Inter, "Segoe UI", sans-serif; color: #68718c; margin-left: 12px; }
 .sql-editor :deep(.cm-tooltip-autocomplete ul li[aria-selected]) { background: #ece9ff; color: #4434bf; }
-.sql-editor :deep(.cm-placeholder) { color: #8790a7; }
+.sql-editor :deep(.cm-placeholder) {
+  display: inline-block; max-width: max(0px, calc(100cqw - 3em - 24px)); overflow: hidden;
+  text-overflow: ellipsis; vertical-align: top; color: #79829b;
+}
 .sql-editor :deep(.cm-panels) { background: #f8f9fd; border-color: #e5e7f2; max-height: 75%; }
 .sql-editor :deep(.cm-panel.cm-search) {
   display: grid; grid-template-columns: minmax(116px, 300px) repeat(3, max-content) 1fr;

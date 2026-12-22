@@ -18,6 +18,7 @@ defineEmits<{
   load: [id: string]
   close: [tab: Tab]
   forget: [tab: Tab]
+  forgetAll: []
   dismiss: [id: string]
   library: []
   hide: []
@@ -59,7 +60,11 @@ watch(() => props.current, () => {
     <div ref="list" class="script-scroll">
       <template v-for="group in groups" :key="group.title">
         <template v-if="group.items.length">
-          <h4 :title="group.closed ? '本次连接内保留，点击可恢复编辑' : undefined">{{ group.title }} · {{ group.items.length }}</h4>
+          <h4 :title="group.closed ? '本次连接内保留，点击可恢复编辑' : undefined">
+            <span>{{ group.title }} · {{ group.items.length }}</span>
+            <button v-if="group.closed" class="clear" :disabled="disabled || loading" :title="'移除全部 ' + closed.length + ' 条已关闭的编辑记录，保留脚本库内容'"
+              aria-label="关闭所有已关闭脚本" @click="$emit('forgetAll')">关闭所有</button>
+          </h4>
           <div v-for="item in group.items" :key="item.id" class="script-line" :class="{ closed: group.closed }">
             <button :title="item.title + (hasDraft(item) ? ' · 未保存' : '') + (group.closed ? ' · 重新打开' : '')"
               :aria-current="item.id === current" :disabled="disabled" @click="$emit('select', item)">
@@ -96,6 +101,10 @@ watch(() => props.current, () => {
 .script-side .db-search { height: 24px; margin: 4px 5px 0; padding: 0 5px; }
 .script-scroll { padding: 0 4px 5px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .script-scroll h4, .script-scroll p { margin: 7px 4px 3px; color: var(--muted); font-size: 11px; font-weight: 500; }
+.script-scroll h4 { display: flex; align-items: center; justify-content: space-between; gap: 2px; flex-wrap: wrap; }
+.clear { border: 0; background: transparent; color: var(--accent-dark); font-size: 11px; padding: 2px 0; }
+.clear:hover:enabled { color: #b3334c; }
+.clear:disabled { opacity: .5; }
 .script-line { display: flex; align-items: center; border-radius: 4px; }
 .script-line button { display: flex; align-items: center; min-width: 0; background: transparent; color: inherit; gap: 5px; font-size: 12px; border: 0; border-radius: 4px; height: 25px; padding: 0 5px; }
 .script-line button:first-child { flex: 1; }

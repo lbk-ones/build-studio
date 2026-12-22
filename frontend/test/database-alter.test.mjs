@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { qualified, quote } from '../src/database/dialect.ts'
 import {
-  buildChangeDDL, changeIssue, fieldTypes, newChange, operationIssue, setFieldType,
+  buildChangeDDL, changeIssue, fieldForChange, fieldTypes, needsStandardTemplate, newChange, operationIssue, setFieldType,
 } from '../src/database/tableDesigner.ts'
 
 function setup(engine, version = '', selected = []) {
@@ -54,9 +54,28 @@ test('DM8 and GaussDB rename the original quoted column without requiring a new 
   }
 })
 
+test('only an explicit standard template enables generic DDL preview, with metadata and write guards intact', () => {
+  assert.equal(needsStandardTemplate('sqlserver'), false)
+  for (const engine of ['generic', 'gbase', 'shenzhou', 'vastbase']) {
+    const { target, change, sql, invalid } = setup(engine, '', ['owner'])
+    invalid(/尚未验证/)
+    target.standardTemplate = needsStandardTemplate(engine)
+    change.kind = 'tableName'
+    change.tableName = 'archive'
+    assert.match(sql(), /RENAME TO "archive";$/)
+    change.kind = 'rename'
+    change.rename.to = 'buyer'
+    assert.match(sql(), /RENAME COLUMN "owner" TO "buyer";$/)
+    target.description.truncated = true
+    invalid(/刷新/)
+    target.readOnly = true
+    invalid(/只读/)
+  }
+})
+
 test('read-only, incomplete metadata, views and unsupported dialects fail closed for all operations', () => {
   for (const engine of ['gbase', 'shenzhou', 'vastbase']) setup(engine).invalid(/尚未验证/)
-  for (const kind of ['add', 'index', 'rename']) {
+  for (const kind of ['add', 'index', 'rename', 'tableName', 'tableComment', 'type', 'nullable', 'default', 'comment', 'drop']) {
     const { target, change, invalid } = setup('h2', '', ['owner'])
     change.kind = kind
     change.rename.to = 'account'
@@ -193,7 +212,7 @@ test('rename checks server capabilities and validates source names against live 
   for (const [engine, version, enabled] of [
     ['mysql', '5.7.42', false], ['mysql', '8.0.39-1', true], ['mysql', '', false],
     ['mariadb', '10.5.2-MariaDB', false], ['mariadb', '5.5.5-10.5.3-MariaDB', true],
-    ['sqlite', '3.24.0', false], ['sqlite', '3.25.0', true], ['sqlserver', '17.0', false],
+    ['sqlite', '3.24.0', false], ['sqlite', '3.25.0', true],
     ['oracle', '23.0', true], ['db2', '12.1', true], ['h2', '2.3', true], ['opengauss', '', true], ['postgresql', '16', true],
     ['doris', '4.1', false], ['starrocks', '4.2', false], ['clickhouse', '', false],
   ]) {
@@ -209,6 +228,130 @@ test('rename checks server capabilities and validates source names against live 
     change.rename.from = 'owner; DROP TABLE orders'
     invalid(/现有字段/)
   }
+})
+
+test('PostgreSQL modifies one attribute at a time and quotes comments independently from identifiers', () => {
+  const { target, change, sql, invalid } = setup('postgresql', '16.0', ['owner'])
+  const owner = Object.assign(target.description.columns[1], { type: 'varchar', size: 42, nullable: true, comment: 'existing' })
+  change.modify = fieldForChange('postgresql', owner)
+  change.kind = 'type'
+  invalid(/尚未更改/)
+  change.modify.size = '120'
+  assert.equal(sql(), 'ALTER TABLE "app"."orders" ALTER COLUMN "owner" SET DATA TYPE VARCHAR(120);')
+  change.kind = 'nullable'
+  invalid(/尚未更改/)
+  change.modify.nullable = false
+  assert.equal(sql(), 'ALTER TABLE "app"."orders" ALTER COLUMN "owner" SET NOT NULL;')
+  change.kind = 'default'
+  Object.assign(change.modify, { mode: 'literal', value: "O'Brien" })
+  assert.equal(sql(), "ALTER TABLE \"app\".\"orders\" ALTER COLUMN \"owner\" SET DEFAULT 'O''Brien';")
+  change.kind = 'comment'
+  assert.equal(sql(), 'COMMENT ON COLUMN "app"."orders"."owner" IS NULL;')
+  change.comment = "x'; DROP TABLE public.orders; --"
+  assert.equal(sql(), "COMMENT ON COLUMN \"app\".\"orders\".\"owner\" IS 'x''; DROP TABLE public.orders; --';")
+  target.description.message = '已省略全部字段注释'
+  invalid(/未加载/)
+  change.kind = 'tableComment'
+  change.tableComment = '订单'
+  assert.equal(sql(), 'COMMENT ON TABLE "app"."orders" IS \'订单\';')
+  change.kind = 'tableName'
+  change.tableName = 'new"orders'
+  assert.equal(sql(), 'ALTER TABLE "app"."orders" RENAME TO "new""orders";')
+})
+
+test('SQL Server switches between adding, updating and dropping extended properties and binds the procedure to the right catalog', () => {
+  const { target, change, sql, invalid } = setup('sqlserver', '16.0', ['owner'])
+  target.table.name = "O'Brien]"
+  change.kind = 'rename'
+  change.rename.to = '负责人'
+  assert.equal(sql(), "EXEC [store].sys.sp_rename @objname=N'[app].[O''Brien]]].[owner]', @newname=N'负责人', @objtype=N'COLUMN';")
+  change.kind = 'tableName'
+  change.tableName = 'new table'
+  assert.equal(sql(), "EXEC [store].sys.sp_rename @objname=N'[app].[O''Brien]]]', @newname=N'new table', @objtype=N'OBJECT';")
+  change.kind = 'tableComment'
+  change.tableComment = '订单'
+  assert.match(sql(), /^EXEC \[store\]\.sys\.sp_addextendedproperty @name=N'MS_Description', @value=N'订单'/)
+  assert.doesNotMatch(sql(), /level2/)
+  change.kind = 'comment'
+  const owner = Object.assign(target.description.columns[1], { type: 'nvarchar', size: 120, nullable: true, comment: 'previous' })
+  change.comment = "customer's name"
+  assert.match(sql(), /sp_updateextendedproperty .*@value=N'customer''s name'/)
+  assert.match(sql(), /@level2type=N'COLUMN', @level2name=N'owner';$/)
+  change.comment = ''
+  assert.match(sql(), /sp_dropextendedproperty/)
+  assert.doesNotMatch(sql(), /@value/)
+  change.kind = 'nullable'
+  change.modify = fieldForChange('sqlserver', owner)
+  change.modify.nullable = false
+  assert.match(sql(), /ALTER COLUMN \[owner\] NVARCHAR\(120\) NOT NULL;/)
+  owner.type = 'customType'
+  invalid(/完整还原/)
+  target.table.schema = ''
+  invalid(/表架构/)
+})
+
+test('MySQL and MariaDB preserve original definitions and refuse unsupported or partial MODIFY statements', () => {
+  for (const engine of ['mysql', 'mariadb', 'tidb', 'oceanbase']) {
+    const { target, change, sql, invalid } = setup(engine, '11.4', ['owner'])
+    const column = Object.assign(target.description.columns[1], { size: 24, nullable: true, comment: 'old' })
+    change.modify = fieldForChange(engine, column)
+    change.kind = 'type'
+    change.modify.size = '96'
+    invalid(/原生建表/)
+    const flags = " CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"
+    const defaults = " DEFAULT 'it''s me' COMMENT 'old'"
+    const definition = type => 'CREATE TABLE `orders` (\n  `id` int NOT NULL,\n  `owner` ' + type + '\n) ENGINE=InnoDB'
+    target.ddl = { nativeDdl: true, ddl: definition('varchar(24)' + flags + defaults) }
+    assert.ok(sql().endsWith('VARCHAR(96)' + flags + defaults + ';'))
+    change.modify.type = 'INT'
+    invalid(/不兼容/)
+    change.kind = 'nullable'
+    change.modify.nullable = false
+    assert.ok(sql().endsWith('varchar(24)' + flags + ' NOT NULL' + defaults + ';'))
+    change.kind = 'comment'
+    change.comment = "another's"
+    assert.ok(sql().endsWith('varchar(24)' + flags + " DEFAULT 'it''s me' COMMENT 'another''s';"))
+    for (const value of ['INT AS (id+1)', 'INT NOT NULL; DROP TABLE orders', 'VARCHAR(12) DEFAULT (uuid())']) {
+      target.ddl.ddl = definition(value)
+      invalid(/特殊属性/)
+    }
+    target.ddl.truncated = true
+    invalid(/原生建表/)
+  }
+})
+
+test('drop column protects keys, index dependencies, auto-generated values, missing columns and SQLite versions', () => {
+  const { target, change, invalid, sql } = setup('sqlite', '3.34.0', ['owner'])
+  change.kind = 'drop'
+  invalid(/3\.35/)
+  target.version = '3.35.0'
+  invalid(/索引/)
+  target.description.indexes = []
+  target.description.foreignKeys = [{ columns: ['owner'] }]
+  invalid(/外键/)
+  target.description.foreignKeys = []
+  target.description.columns[1].generated = true
+  invalid(/生成列/)
+  change.rename.from = 'id'
+  invalid(/主键/)
+  change.rename.from = 'missing'
+  invalid(/现有字段/)
+  change.rename.from = 'owner'
+  target.description.columns[1].generated = false
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec("ATTACH ':memory:' AS store; CREATE TABLE main.orders(id INTEGER, owner TEXT); CREATE TABLE store.orders(id INTEGER, owner TEXT)")
+    db.exec(sql())
+    change.kind = 'tableName'
+    change.tableName = 'new orders'
+    db.exec(sql())
+    assert.deepEqual(db.prepare("PRAGMA store.table_info('new orders')").all().map(c => c.name), ['id'])
+    assert.equal(db.prepare('PRAGMA main.table_info(orders)').all().length, 2)
+    change.kind = 'nullable'
+    invalid(/3\.53/)
+    change.kind = 'type'
+    invalid(/重建表/)
+  } finally { db.close() }
 })
 
 test('SQLite executes generated statements on the attached database only, with literal defaults and quoted names', () => {

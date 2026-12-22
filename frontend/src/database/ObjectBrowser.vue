@@ -28,6 +28,7 @@ const emit = defineEmits<{
   refresh: []
   refreshFolder: [kind: string]
   mock: [table: DBObject]
+  tableMenu: [event: MouseEvent | KeyboardEvent, table: DBObject]
   error: [message: string]
 }>()
 const engine = sqlEngine(props.session.profile, props.session.connection.compatibility)
@@ -186,6 +187,14 @@ function activate(table: DBObject, target: keyof typeof titles) {
   selected.value = table
   emit('open', table, target)
 }
+function tableMenu(event: MouseEvent | KeyboardEvent, folder: FolderState, table: DBObject) {
+  if (folder.kind !== 'TABLE' || !baseTable(table)) return
+  event.preventDefault()
+  if (props.disabled) return
+  hover.value = undefined
+  selected.value = table
+  emit('tableMenu', event, table)
+}
 async function copyName() {
   try {
     await copyText(sqlName.value)
@@ -273,6 +282,8 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
               @focus.self="preview($event, item)" @blur.capture="hover = undefined" @pointerdown="hover = undefined"
               :tabindex="selected === item || (i === 0 && (!selected || !folder.entries.includes(selected))) ? 0 : -1"
               :aria-selected="selected === item" @click="selected = item"
+              :aria-haspopup="folder.kind === 'TABLE' && baseTable(item) ? 'menu' : undefined"
+              @contextmenu="tableMenu($event, folder, item)" @keydown.shift.f10="tableMenu($event, folder, item)"
               @dblclick="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
               @keydown.enter.self="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
               @keydown.up.self.prevent="selectRelative($event, folder, i)" @keydown.down.self.prevent="selectRelative($event, folder, i)">

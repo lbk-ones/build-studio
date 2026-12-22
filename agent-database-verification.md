@@ -75,6 +75,10 @@
 - MySQL、MariaDB、TiDB、OceanBase 的 9 个驱动组合经 Agent 导入含 `9223372036854775810`、`12345678901234567890.1234567891`、中文、单引号、CRLF、微秒日期时间和二进制的 JSON 文件，回读逐项比对。带原值的更新只命中 1 行，再提交旧版本命中 0 行。
 - [类型测试](internal/dbworker/typed_edit_test.go) 覆盖 H2 的 JSON 对象、SQLite 存储类型、openGauss 的 JSONB、BYTEA 和时区。SQLite 使用自身的类型亲和性，超高精度小数请按业务需要采用文本存储。
 - [结构变更向导](frontend/test/database-alter.test.mjs) 检查类型、约束、引用规则、索引列顺序、版本判断以及只读和元数据不全时的拦截。H2 2.3.232 和 SQLite 附加库实测新增列、创建复合唯一索引和重命名字段。Doris 和 StarRocks 实测新增可空的 `memo` 列。
+- PostgreSQL、MySQL、MariaDB 和 H2 实测修改字段长度、空值约束、字段及表注释、删除字段和重命名表。SQL Server 在 `tempdb` 事务中验证表与字段重命名、`NVARCHAR` 长度和 `MS_Description` 扩展属性，回滚后核对测试对象已移除。
+- [视图模板](frontend/test/database-view-ddl.test.mjs) 检查各方言的标识符、占位字段和注释转义。在 PostgreSQL、MySQL、MariaDB、SQL Server、H2 和 SQLite 实际建视图并核对零行结果，另在 PostgreSQL 和 H2 回读原生注释。
+- [表操作](frontend/test/database-table-actions.test.mjs) 与[工作区测试](frontend/test/database-workspace.test.mjs) 校验确认文本、只读限制、会话切换、未应用的筛选条件和游标释放。在 PostgreSQL、MySQL、MariaDB、SQL Server 和 SQLite 实测带数据和空表两种复制方式，只清空和删除副本并核对源表。SQLite 用 `DELETE FROM` 清空数据。
+- [JDBC 集成测试](internal/dbworker/session_test.go) 在 H2 写入三条各 31 万汉字的列注释，确认超限时省略注释并保留主键、自增、非空约束和默认值。工作区测试覆盖刷新后重读列定义、字段不匹配及读取失败后重试。
 - 驱动不支持外键读取时仍能查看表列与索引。SQL Server 和 Db2 生成参考定义，数据库特有属性请回到服务端核对。Doris、StarRocks、ClickHouse 和 Hive 不提供工作台通用事务回滚，界面禁用相应操作。
 
 **故障和生命周期**
@@ -95,6 +99,7 @@
 - [连接栏测试](frontend/test/database-session-tabs.test.mjs)覆盖标签溢出、查找和键盘切换。另在上述 8 个会话中实测滚轮横向滚动、输入 `pg` 后回车切到被遮住的 PostgreSQL 标签、切回 TiDB 后保留事务标记和查询结果。关闭测试 Agent 后 8 个会话均标为已断开，SQL 草稿保留。重启 Agent 后重连 TiDB，原查询可再次执行。
 - 桌面实测 JSONB、含分号的反引号列别名、`TIDB_IS_DDL_OWNER()`、`ARRAY_SUM`、Hive 数组与映射、IRIS 的 `%UPPER`、`$PIECE` 和 `$LENGTH`。Doris 两种协议的 `QUALIFY` 窗口查询均返回最高值 320。另在 Agent 容器中按 16 个驱动选项和 openGauss 三种模式执行 20 组通用及原生测试，共 40 项通过。IRIS 临时账号初次缺少 DDL 权限，补齐建表、改表、删表及创建和删除视图权限后两版均通过。
 - Vue / CodeMirror 的交互测试使用模拟 Wails 通信，覆盖跨库补全、别名与 JOIN、片段跳位、选区执行、脚本、格式化、打开与另存、收藏、历史上下文、导入停止和切页状态。复杂嵌套子查询及 CTE 的局部列推断有局限。每次补全最多自动读取 4 张表的结构、发起 3 次远程表查找。
+- [标识符清理](frontend/test/database-sql-cleanup.test.mjs)和[行注释清理](frontend/test/database-line-comments.test.mjs)覆盖方言引号、字符串、注释、指令、多选区和分屏撤销。Chrome 交互回归验证空编辑器快捷键、查找与切换标签、脚本库编辑、只读 DDL 及两个清理按钮，检查清理操作没有触发 SQL 执行。
 - [网格测试](frontend/test/database-grid.test.mjs) 使用 4,096 列布局和 1,000,000 个逻辑行的窗口计算，检查滚动区、固定列、隐藏列、匹配、精度和复制。该测试验证渲染范围算法，不会在页面内实际载入一百万行。
 
 ## 吞吐样例

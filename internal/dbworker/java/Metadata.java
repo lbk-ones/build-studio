@@ -15,6 +15,7 @@ final class Metadata {
     final String catalog, schema;
     private int skipped;
     private int budget = Wire.JSON_BUDGET;
+    private boolean commentsOmitted;
 
     Metadata(DbSession db, Operation op, Request req) {
         this.db = db;
@@ -309,8 +310,28 @@ final class Metadata {
         return views;
     }
 
+    // Comments are optional for a data grid, unlike column names, defaults,
+    // key and identity flags. Never silently shorten a reconstructed DDL.
+    private void omitColumnComments() {
+        if (commentsOmitted || !req.action.equals("describe")) return;
+        commentsOmitted = true;
+        for (Column col : out.columns) {
+            budget += Wire.jsonBytes(col.comment) - Wire.jsonBytes(null);
+            col.comment = null;
+        }
+    }
+
     void addColumn(Column col) throws SQLException {
-        budget -= col.jsonBytes();
+        if (commentsOmitted) col.comment = null;
+        int bytes = col.jsonBytes();
+        if (bytes > budget && !commentsOmitted) {
+            omitColumnComments();
+            if (commentsOmitted) {
+                col.comment = null;
+                bytes = col.jsonBytes();
+            }
+        }
+        budget -= bytes;
         if (budget < 0 || out.columns.size() >= Wire.MAX_COLUMNS)
             throw new SQLException("表字段信息过大，请按列查询元数据");
         out.columns.add(col);
@@ -325,6 +346,10 @@ final class Metadata {
         else jdbcColumns();
         if (out.columns.isEmpty()) throw new SQLException("未找到该对象的字段，请检查库名、模式和权限");
         importedKeys();
+        if (commentsOmitted) {
+            String note = "元数据超过传输限制，已省略全部字段注释，请查阅原生 DDL";
+            out.message = out.message == null ? note : out.message + "。" + note;
+        }
     }
 
     void importedKeys() throws SQLException {
@@ -497,11 +522,15 @@ final class Metadata {
             out.message = "驱动不提供索引信息";
         }
         out.indexes.addAll(indexes.values());
-        if (db.engine.equals("sqlserver") && owner != null && !out.columns.isEmpty()) {
+        if (db.engine.equals("sqlserver") && owner != null && !out.columns.isEmpty() && !commentsOmitted) {
             Map<String,String> descriptions = comments(sqlServerDescriptions(true)+"=?",owner,req.table);
             for (Column c : out.columns) {
                 String text = descriptions.get(c.name);
                 if (fitsComment(c.comment,text)) c.comment = text;
+                else if (text != null && !text.isBlank() && req.action.equals("describe")) {
+                    omitColumnComments();
+                    break;
+                }
             }
         }
     }
@@ -529,10 +558,14 @@ final class Metadata {
                 c.generated="ALWAYS".equalsIgnoreCase(generation);
                 c.defaultValue=null;
             }
-            if (comment!=null) {
-                budget += Wire.jsonBytes(c.comment)-Wire.jsonBytes(comment);
-                if (budget<0) throw new SQLException("表字段注释超出传输限制");
-                c.comment=comment;
+            if (comment!=null && !commentsOmitted) {
+                int extra = Wire.jsonBytes(comment) - Wire.jsonBytes(c.comment);
+                if (extra > budget) omitColumnComments();
+                if (!commentsOmitted) {
+                    if (extra > budget) throw new SQLException("表字段注释超出传输限制");
+                    budget -= extra;
+                    c.comment=comment;
+                }
             }
             return true;
         },owner,req.table);
@@ -540,7 +573,9 @@ final class Metadata {
 
     private void addIndex(Map<String,DbIndex> indexes, String name, boolean unique, String column) throws SQLException {
         DbIndex idx = indexes.computeIfAbsent(name,k -> new DbIndex(k,unique,new ArrayList<>()));
-        budget -= 64 + Wire.jsonBytes(name) + Wire.jsonBytes(column);
+        int bytes = 64 + Wire.jsonBytes(name) + Wire.jsonBytes(column);
+        if (bytes > budget) omitColumnComments();
+        budget -= bytes;
         if (budget < 0 || indexes.size() > Wire.MAX_COLUMNS || idx.columns().size() >= Wire.MAX_COLUMNS)
             throw new SQLException("索引信息过大");
         idx.columns().add(column);

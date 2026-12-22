@@ -6,6 +6,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Braces, Check, ChevronDown, ChevronLef
 import Modal from '../components/Modal.vue'
 import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject, Profile, Response } from './api'
+import { completeColumns } from './workspace'
 import { baseTable, quote, sqlEngine, tableSQL, viewKind } from './dialect'
 import { columnWindow, copyRange, filterDraft, gridLayout, gutter, headerHeight, inside, measuredWidth, rectangle,
   prettyJSON, rowHeight, rowWindow, searchRows, selectionStats, sortedPage, type CopyFormat, type GridSort, type LayoutColumn, type Point } from './grid'
@@ -16,10 +17,12 @@ import TransferDialog from './TransferDialog.vue'
 
 const props = defineProps<{
   result: Response; profile: Profile; sessionId: string; table?: DBObject; description?: Response
+  loadingColumns?: boolean; columnsError?: string; previousSession?: boolean
   sourceSql?: string; references?: string[][]; busy: boolean; page: number; canPrevious: boolean; inTransaction: boolean
 }>()
 const emit = defineEmits<{
   next: []; previous: []; refresh: []; sql: [text: string]; running: [active: boolean]; transaction: [active: boolean]
+  reloadColumns: []
   sort: [clause: string]; applySort: [clause: string]; filter: [clause: string]
 }>()
 const store = useStudio()
@@ -73,7 +76,11 @@ const hasRows = computed(() => !!props.result.rows.length)
 const writable = computed(() => baseTable(props.table)
   && !props.profile.readOnly && !props.result.readOnly && !props.description?.readOnly)
 const metadata = computed(() => props.description?.columns ?? [])
-const ready = computed(() => !!writable.value && metadata.value.length > 0 && !props.description?.truncated)
+const ready = computed(() => writable.value && !props.previousSession && !props.loadingColumns &&
+  completeColumns(props.description, props.result))
+const stalePage = computed(() => props.previousSession || completeColumns(props.description) && !completeColumns(props.description, props.result))
+const columnsNotice = computed(() => props.previousSession ? '当前页来自上次连接' : props.loadingColumns ? '正在读取列定义…'
+  : stalePage.value ? '当前页与表结构不一致' : props.columnsError || '列定义不完整，暂时只读')
 const byName = computed(() => new Map(metadata.value.map(col => [col.name, col])))
 const blocked = computed(() => editBlock(engine.value, metadata.value, props.result, focus.value.row))
 const hitList = computed(() => searchRows(rows.value, layout.value.fields, filter.value))
@@ -439,7 +446,12 @@ function draft(direction?: 'ASC' | 'DESC') {
         <Sigma :size="13" /><span class="selection-count">{{ range.bottom - range.top + 1 }} × {{ range.right - range.left + 1 }} 已选</span>
       </button>
       <span v-if="result.truncated" class="warn" title="部分长字段被截断，无法完整导出或编辑">数据已截断</span>
-      <span v-else-if="writable && !ready" class="warn">未取得完整列定义</span>
+      <template v-if="writable && !ready">
+        <span class="warn" role="status" :title="columnsNotice">{{ columnsNotice }}</span>
+        <button v-if="!loadingColumns" :disabled="busy" @click="stalePage ? emit('refresh') : emit('reloadColumns')">
+          <RefreshCw :size="12" />{{ stalePage ? '刷新表数据' : '重读列定义' }}
+        </button>
+      </template>
       <span v-else-if="table && viewKind(table)" class="light">{{ viewKind(table) }} · 只读</span>
       <span v-else-if="result.readOnly || profile.readOnly" class="light">只读</span>
       <span class="spacer" />
@@ -513,10 +525,10 @@ function draft(direction?: 'ASC' | 'DESC') {
         <el-button type="primary" @click="copy('value', cell ?? 'NULL')"><Copy :size="14" />复制原始值</el-button>
       </template>
     </Modal>
-    <GridRowEditor v-if="editing && table" :mode="editing" :result="result" :row="focus.row" :table="table"
+    <GridRowEditor v-if="editing && table && ready" :mode="editing" :result="result" :row="focus.row" :table="table"
       :columns="metadata" :session-id="sessionId" :profile="profile" :in-transaction="inTransaction"
       @running="emit('running', $event)" @transaction="emit('transaction', $event)" @saved="saved" @close="editing = undefined" />
-    <TransferDialog v-if="transfer" :mode="transfer" :profile="profile" :session-id="sessionId" :result="displayed"
+    <TransferDialog v-if="transfer && (transfer === 'export' || ready)" :mode="transfer" :profile="profile" :session-id="sessionId" :result="displayed"
       :source-sql="sourceSql || ''" :selection="selection" :columns="metadata" :table="table" :in-transaction="inTransaction"
       @running="emit('running', $event)" @transaction="emit('transaction', $event)" @saved="saved" @close="transfer = undefined" />
   </section>

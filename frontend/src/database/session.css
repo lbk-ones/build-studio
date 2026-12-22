@@ -18,6 +18,11 @@
 .work-menu button svg { position: absolute; left: 9px; }
 .work-menu button:is(:hover,:focus-visible):enabled { background: #f1efff; color: var(--accent-dark); outline: none; }
 .work-menu button:disabled { opacity: .45; cursor: default; }
+.work-menu strong { max-width: 224px; padding: 5px 9px; color: var(--muted); font-size: 12px; }
+.work-menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
+.work-menu .danger { color: #b3334c; gap: 16px; padding-right: 9px; }
+.work-menu .danger:is(:hover,:focus-visible):enabled { background: #fff0f2; color: #af1735; }
+.work-menu small { font: 11px Consolas, monospace; margin-left: auto; }
 .script-option { flex: 1; max-width: 260px; min-width: 120px; margin-right: 10px; }
 .script-option.chosen { color: var(--accent-dark); font-weight: 600; }
 .script-close { display: grid; place-items: center; width: 22px; height: 22px; margin-left: 8px; border: 0; background: transparent; border-radius: 5px; color: var(--muted); }
@@ -55,10 +60,15 @@
 .query-settings label { display: grid; align-items: center; grid-template-columns: 110px 1fr; }
 .query-settings small { line-height: 1.7; }
 
-@container (max-width: 810px) {
+@container (max-width: 1040px) {
   .action-bar .label { display: none; }
   .action-bar, .filter-bar { gap: 2px; padding-inline: 4px; }
   .action-bar .db-btn, .filter-bar .db-btn { padding-inline: 5px; }
+}
+@container (max-width: 700px) {
+  .action-bar { gap: 0; padding-inline: 2px; }
+  .action-bar .db-btn { padding-inline: 2px; min-width: 22px; }
+  .action-bar .db-divider { margin-inline: 1px; }
 }
 @media (max-width: 920px) {
   .db-status .cursor-status { display: none !important; }

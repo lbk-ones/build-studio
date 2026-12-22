@@ -74,6 +74,22 @@ func TestJDBC(t *testing.T) {
 			t.Run("foreign-keys", func(t *testing.T) { testForeignKeys(t, s, info, item.engine) })
 			t.Run("typed-edit", func(t *testing.T) { testTypedEdit(t, s, info, item.engine, "bst_typed") })
 			if item.engine == "h2" {
+				t.Run("large-column-comments", func(t *testing.T) {
+					run(t, s, p.DBRequest{Action: "query", SQL: "CREATE TABLE WIDE_DOC (ID BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, LABEL VARCHAR(12) DEFAULT 'x' NOT NULL, SCORE INT)"})
+					for _, name := range []string{"ID", "LABEL", "SCORE"} {
+						run(t, s, p.DBRequest{Action: "query", SQL: "COMMENT ON COLUMN WIDE_DOC." + name + " IS REPEAT('界', 310000)"})
+					}
+					desc := run(t, s, p.DBRequest{Action: "describe", Schema: info.Schema, Table: "WIDE_DOC", ObjectType: "TABLE"})
+					if desc.Truncated || len(desc.Columns) != 3 || !desc.Columns[0].PrimaryKey || !desc.Columns[0].AutoIncrement ||
+						desc.Columns[1].Nullable || desc.Columns[1].Default == "" || !strings.Contains(desc.Message, "已省略全部字段注释") {
+						t.Fatalf("missing column attributes or warning: %d columns, %q", len(desc.Columns), desc.Message)
+					}
+					for _, column := range desc.Columns {
+						if column.Comment != "" {
+							t.Fatalf("inconsistent comment omission for %s", column.Name)
+						}
+					}
+				})
 				t.Run("column-scale", func(t *testing.T) {
 					run(t, s, p.DBRequest{Action: "query", SQL: "CREATE TABLE SCALES (n DECIMAL(18,2), stamp TIMESTAMP(0), txt VARCHAR(10))"})
 					for _, req := range []p.DBRequest{

@@ -6,6 +6,7 @@ import { copyText, errorText, useStudio } from '../studio'
 import { db, type Profile, type Script } from './api'
 import { sqlEngine } from './dialect'
 import SqlEditor from './SqlEditor.vue'
+import SqlCleanupButtons from './SqlCleanupButtons.vue'
 
 const props = defineProps<{ profile: Profile, scope?: string, canOpen?: boolean }>()
 const emit = defineEmits<{ close: [], open: [item: Script] }>()
@@ -15,6 +16,7 @@ const search = ref('')
 const busy = ref(false)
 const error = ref('')
 const draft = ref<Script>()
+const sqlEditor = ref<InstanceType<typeof SqlEditor>>()
 const saved = shallowRef<Script>()
 const confirm = shallowRef<{ message: string, action: string, run: () => void }>()
 const dirty = computed(() => !!draft.value &&
@@ -116,11 +118,12 @@ onMounted(reload)
       </aside>
       <section v-if="draft">
         <div class="name">
-          <el-input v-model="draft.name" maxlength="100" placeholder="输入脚本名称" aria-label="脚本名称" @keyup.enter="save" />
+          <el-input v-model="draft.name" class="script-name" maxlength="100" placeholder="输入脚本名称" aria-label="脚本名称" @keyup.enter="save" />
+          <SqlCleanupButtons :disabled="!draft.sql.trim()" :clean="sqlEditor?.cleanup" />
           <el-button text :disabled="!draft.sql" @click="copy(draft.sql)"><Copy :size="14" />复制</el-button>
           <el-button v-if="saved" text @click="duplicate">另存副本</el-button>
         </div>
-        <SqlEditor :engine="sqlEngine(profile)" :doc="draft" @change="draft.sql = $event" @save="save" @error="error = $event" />
+        <SqlEditor ref="sqlEditor" :engine="sqlEngine(profile)" :doc="draft" @change="draft.sql = $event" @save="save" @error="error = $event" />
         <small class="truncate">{{ dirty ? '未保存' : saved ? '已保存' : '新脚本' }} · {{ draft.scope || profile.name }} · 脚本正文在本机加密保存</small>
       </section>
       <small v-else>{{ busy ? '正在读取脚本…' : '请重新选择脚本' }}</small>
@@ -151,6 +154,8 @@ onMounted(reload)
 aside, section { display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 10px; min-height: 0; }
 section { grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); }
 .name, .actions { display: flex; align-items: center; gap: 6px; }
+.name { container-type: inline-size; flex-wrap: wrap; }
+.name .script-name { flex: 1 1 120px; }
 .actions span { flex: 1; text-align: left; overflow-wrap: anywhere; }
 .name .el-button, .actions .el-button { margin-left: 0; }
 .scripts :deep(svg), .actions :deep(svg) { margin-right: 5px; vertical-align: middle; }

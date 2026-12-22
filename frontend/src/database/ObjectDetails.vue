@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Copy, FileCode2, KeyRound, ListTree, RefreshCw, Search, Table2, TableProperties } from 'lucide-vue-next'
+import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Copy, FileCode2, KeyRound, ListTree, PencilLine, RefreshCw, Search, Table2, TableProperties } from 'lucide-vue-next'
 import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject } from './api'
 import { objectKey, qualified, referencedTable, tableSQL } from './dialect'
 import type { Tab, Detail } from './workspace'
 import SqlEditor from './SqlEditor.vue'
-import AlterTable from './AlterTable.vue'
-import { changeIssue, type ChangeTarget } from './tableDesigner'
+import { changeTargetIssue, needsStandardTemplate } from './tableDesigner'
 
 const props = defineProps<{ engine: string, tab: Tab, busy: boolean, readOnly: boolean, version?: string, sourceTitle?: string }>()
 const emit = defineEmits<{
@@ -16,23 +15,18 @@ const emit = defineEmits<{
   back: []
   reference: [table: DBObject]
   query: [sql: string]
+  alter: [selected: string[]]
   error: [message: string]
 }>()
 const store = useStudio()
 const search = ref('')
 const ddl = computed(() => ({ sql: props.tab.ddl?.ddl ?? '' }))
 const table = computed(() => props.tab.table!)
-const changing = ref(false)
-const changeTarget = computed<ChangeTarget>(() => ({
+const blocked = computed(() => changeTargetIssue({
+  standardTemplate: needsStandardTemplate(props.engine),
   engine: props.engine.toLowerCase(), table: table.value, description: props.tab.description, ddl: props.tab.ddl,
   readOnly: props.readOnly, busy: props.busy, error: props.tab.error, version: props.version,
 }))
-const blocked = computed(() => changeIssue(changeTarget.value))
-function editDDL(sql: string) {
-  if (blocked.value || !sql) return
-  changing.value = false
-  emit('query', sql)
-}
 const columns = computed(() => props.tab.description?.columns ?? [])
 const indexes = computed(() => props.tab.description?.indexes ?? [])
 const foreignKeys = computed(() => (props.tab.description?.foreignKeys ?? []).map(key => ({
@@ -77,7 +71,6 @@ async function copy(text: string) {
 watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], () => {
   search.value = ''
   selected.value.clear()
-  changing.value = false
 })
 </script>
 
@@ -92,7 +85,7 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
       <b class="truncate" :title="table.comment">{{ qualified(engine, table) }}</b>
       <span>{{ table.type }}</span>
       <small class="truncate">{{ table.comment }}</small>
-      <button class="db-btn" :disabled="!!blocked" :title="blocked || '生成字段或索引变更 SQL，仅预览'" @click="changing = true">
+      <button class="db-btn" :disabled="!!blocked" :title="blocked || '修改表属性、字段或索引，预览变更 SQL'" @click="emit('alter', [...selected])">
         <TableProperties :size="14" />结构变更
       </button>
       <button class="db-btn" :disabled="busy" @click="emit('browse')"><Table2 :size="14" />浏览数据</button>
@@ -122,7 +115,7 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
       <table>
         <thead><tr>
           <th><input type="checkbox" :checked="allFiltered" aria-label="勾选当前筛选全部列" @change="toggleSelected" /></th>
-          <th>列名</th><th>数据类型</th><th title="精确小数显示总位数和小数位数">长度 / 精度</th><th>允许空值</th><th>生成方式</th><th>默认值</th><th>注释</th>
+          <th>列名</th><th>数据类型</th><th title="精确小数显示总位数和小数位数">长度 / 精度</th><th>允许空值</th><th>生成方式</th><th>默认值</th><th>注释</th><th>操作</th>
         </tr></thead>
         <tbody><tr v-for="column in shown" :key="column.name">
           <td><input type="checkbox" v-model="selected" :value="column.name" :aria-label="'选择 ' + column.name" /></td>
@@ -134,6 +127,8 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
           <td>{{ column.type }}</td><td :title="typeHint(column)">{{ columnLength(column) }}</td>
           <td>{{ column.nullable ? '是' : '否' }}</td><td>{{ column.generated ? '生成列' : column.autoIncrement ? '自增' : '—' }}</td>
           <td :title="column.default">{{ column.default || '—' }}</td><td :title="column.comment">{{ column.comment || '—' }}</td>
+          <td><button class="db-btn reference" :disabled="!!blocked" :title="blocked || '修改字段 ' + column.name"
+            :aria-label="'修改字段 ' + column.name" @click="emit('alter', [column.name])"><PencilLine :size="13" />修改</button></td>
         </tr></tbody>
       </table>
       <p v-if="!filtered.length" class="detail-empty">未找到列</p>
@@ -179,8 +174,6 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
       <button class="db-btn" :disabled="!offset" aria-label="上一页列" @click="offset -= pageSize"><ChevronLeft :size="14" /></button>
       <button class="db-btn" :disabled="offset + pageSize >= filtered.length" aria-label="下一页列" @click="offset += pageSize"><ChevronRight :size="14" /></button>
     </div>
-    <AlterTable v-if="changing" :target="changeTarget" :selected="[...selected]" @close="changing = false"
-      @sql="editDDL" @copy="copy" />
   </section>
 </template>
 

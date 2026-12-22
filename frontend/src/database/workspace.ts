@@ -4,6 +4,7 @@ import { db, DatabaseError, type Column, type DBObject, type Profile, type Reque
 import { dialect, objectKey, quote, sqlEngine, tableSQL } from './dialect'
 import { appendPage, dropCursor, makeResult, touch, trimResults, type Result } from './paging'
 import { splitSQL, type RunMode, type Statement } from './sqlScript'
+import { confirmationText, tableCommand, type TableOperation } from './tableActions'
 
 export interface Session {
   profile: Profile
@@ -34,8 +35,11 @@ export type Tab = {
   split?: boolean
   sourceScriptId?: number
   table?: DBObject
+  tableSessionId?: string
   detail: Detail
   description?: Response
+  columnsError?: string
+  loadingColumns?: boolean
   ddl?: Response
   results: Result[]
   selected: number
@@ -64,6 +68,22 @@ export function closeTargets(tabs: Tab[], item: Tab, mode: CloseMode) {
 
 export function objectRequest(table: DBObject) {
   return { table: table.name, catalog: table.catalog, schema: table.schema, objectType: table.type }
+}
+
+// A result's labels alone have no primary-key, default or generated-column
+// guarantees. Allow JDBC case folding only when it is unambiguous.
+export function completeColumns(description?: Response, data?: Response) {
+  if (!description?.columns?.length || description.error || description.truncated || description.more) return false
+  const names = description.columns.map(c => c.name)
+  const exact = new Set(names)
+  if (exact.size !== names.length || names.some(name => !name)) return false
+  if (!data) return true
+  const fields = data.columns.map(c => c.name)
+  if (fields.length !== names.length || fields.some(name => !name) || new Set(fields).size !== fields.length) return false
+  if (fields.every(name => exact.has(name))) return true
+  const folded = new Set(names.map(name => name.toLowerCase()))
+  const labels = new Set(fields.map(name => name.toLowerCase()))
+  return folded.size === names.length && labels.size === fields.length && [...labels].every(name => folded.has(name))
 }
 
 export function sessionScope(session: Session) {
@@ -158,13 +178,16 @@ export function useWorkspace(session: Session) {
     try { return await request(req) }
     finally { metadataBusy.value-- }
   }
-  async function task(label: string, fn: () => Promise<void>) {
+  async function task(label: string, fn: () => Promise<void>, propagate = false) {
     if (busy.value) return
     session.busy = label
     cancelled.value = false
     issue.value = ''
     try { await fn() }
-    catch (error) { issue.value = errorText(error) }
+    catch (error) {
+      if (propagate) throw error
+      issue.value = errorText(error)
+    }
     finally {
       // Cancel is scoped to the JDBC session, so do not start another query
       // until its acknowledgement has arrived.
@@ -226,20 +249,22 @@ export function useWorkspace(session: Session) {
     for (const item of tabs.value) {
       if (!item.table || item.table.type.toUpperCase().replace(/^BASE TABLE$/, 'TABLE') !== kind) continue
       item.ddl = undefined
-      if (item.kind === 'object') {
-        item.description = undefined
-        if (item === tab.value) void inspect(item, item.detail, true)
-      }
+      item.description = undefined
+      item.columnsError = ''
+      if (item.kind === 'object' && item === tab.value) void inspect(item, item.detail, true)
     }
+    return restoreVisibleColumns()
   }
   function resetMetadata() {
     columnRevision++
     columns.value = new Map()
     for (const item of tabs.value) {
       item.description = undefined
+      item.columnsError = ''
       item.ddl = undefined
     }
     objectsRevision.value++
+    return restoreVisibleColumns()
   }
   function syncContext(response: Response) {
     const { catalog, schema } = response
@@ -250,6 +275,7 @@ export function useWorkspace(session: Session) {
   }
 
   function cache(table: DBObject, response: Response) {
+    if (!completeColumns(response)) return
     const next = new Map(columns.value)
     if (next.size >= 160) next.delete(next.keys().next().value!)
     next.set(objectKey(table), response.columns)
@@ -272,6 +298,43 @@ export function useWorkspace(session: Session) {
       await probing.get(key)
     }
     return columns.value
+  }
+
+  async function readColumns(item: Tab) {
+    const table = item.table
+    if (!table || item.kind !== 'table') return
+    const revision = columnRevision
+    const stale = () => revision !== columnRevision || disposed || item.table !== table || !tabs.value.includes(item)
+    item.description = undefined
+    item.columnsError = ''
+    item.loadingColumns = true
+    try {
+      const response = await request({ action: 'describe', ...objectRequest(table) })
+      if (stale()) return
+      if (!completeColumns(response))
+        throw new Error(response.message || '驱动返回的列定义不完整，请检查字段权限或元数据大小')
+      item.description = response
+      cache(table, response)
+    } catch (error) {
+      if (stale()) return
+      item.columnsError = errorText(error)
+      if (tab.value === item) issue.value = '读取表结构失败，暂时只能浏览数据。' + item.columnsError
+    } finally {
+      item.loadingColumns = false
+    }
+  }
+
+  // Reload only metadata for a retained page. Never re-run its SELECT, apply
+  // unsent filters or rewind/release its cursor during tab navigation.
+  async function reloadColumns(item: Tab) {
+    if (item !== tab.value || item.kind !== 'table' || item.loadingColumns || busy.value) return
+    if (item.tableSessionId && item.tableSessionId !== session.connection.sessionId) return
+    await task('读取列定义', () => readColumns(item))
+  }
+  function restoreVisibleColumns() {
+    const item = tab.value
+    if (!item || item.kind !== 'table' || !page.value || item.columnsError || completeColumns(item.description)) return
+    return reloadColumns(item)
   }
 
   async function inspect(item: Tab, detail: Detail = item.detail, force = false) {
@@ -305,13 +368,10 @@ export function useWorkspace(session: Session) {
     await task('执行 SQL', async () => {
       // SELECT * may return no rows. Describe separately to retain constraints,
       // key identity and generated-column flags for inserts into empty tables.
-      if (item.kind === 'table' && item.table && !item.description) {
-        try {
-          item.description = await request({ action: 'describe', ...objectRequest(item.table) })
-          cache(item.table, item.description)
-        } catch (error) {
-          if (tab.value === item) issue.value = '读取表结构失败，暂时只能浏览数据。' + errorText(error)
-        }
+      const previous = item.results[item.selected]
+      const cachedColumns = item.kind === 'table' && completeColumns(item.description, previous?.pages[previous.page]?.response)
+      if (item.kind === 'table' && item.table && !cachedColumns) {
+        await readColumns(item)
         if (waiting.value && waiting.value !== item) return
       }
       discard(item.results)
@@ -345,8 +405,10 @@ export function useWorkspace(session: Session) {
           const response = await request(operation)
           appendPage(entry, response)
           if (item.kind === 'table') {
+            item.tableSessionId = session.connection.sessionId
             entry.appliedFilter = applied.filter
             entry.appliedOrder = applied.order
+            if (cachedColumns && !cancelled.value && !completeColumns(item.description, response)) await readColumns(item)
           }
           if (action === 'query' && !write && !statements[i].unsafeReplay && /^(SELECT|WITH)$/.test(verb) && response.columns.length) {
             const { sessionId, catalog, schema } = session.connection
@@ -371,7 +433,7 @@ export function useWorkspace(session: Session) {
       if (cancelled.value) issue.value = '已请求停止，请检查已完成的语句及事务状态'
       if (total > 32 && !issue.value) issue.value = '仅保留最近 32 个结果集，可在历史中查看执行记录'
     })
-    if (changed) resetMetadata()
+    if (changed) await resetMetadata()
   }
 
   async function refreshResult(entry: Result, signal: AbortSignal, editing: () => boolean) {
@@ -402,6 +464,8 @@ export function useWorkspace(session: Session) {
       entry.touched = updated.touched
       entry.pages = updated.pages
       if (previous !== entry.cursor) release(previous)
+      const item = tab.value
+      if (item?.kind === 'table' && item.description && !completeColumns(item.description, response)) await readColumns(item)
       enforceLimits()
       return true
     } finally {
@@ -438,14 +502,17 @@ export function useWorkspace(session: Session) {
     current.value = item.id
     waiting.value = undefined
     if (navigationBlocked.value || item.kind === 'query') return
-    if (item.kind === 'table' && result.value?.pages.length) return
+    if (item.kind === 'table' && result.value?.pages.length) {
+      if (!completeColumns(item.description)) await reloadColumns(item)
+      return
+    }
     if (busy.value) { waiting.value = item; return }
     if (item.kind === 'object') await inspect(item)
     else await browse(item)
   }
   watch([busy, current, navigationBlocked], () => {
     const next = waiting.value
-    if (!next) return
+    if (!next) { void restoreVisibleColumns(); return }
     if (navigationBlocked.value || current.value !== next.id) waiting.value = undefined
     else if (!busy.value) void activateTab(next)
   })
@@ -483,6 +550,63 @@ export function useWorkspace(session: Session) {
     })
   }
 
+  let pendingTableChange = false
+  async function runTableOperation(op: TableOperation, confirmation: string) {
+    if (busy.value || metadataBusy.value) throw new Error('连接正在使用，请稍后重试')
+    const { table, kind } = op
+    if (kind !== 'copy' && confirmation !== confirmationText) throw new Error('请手动输入“我确认”')
+    function validate() {
+      const { sessionId, catalog, schema } = session.connection
+      if (readOnly.value) throw new Error('当前连接为只读模式')
+      if (sessionId !== op.sessionId || op.engine !== engine.value || op.catalog !== catalog ||
+          op.schema !== schema || op.transaction !== session.transaction)
+        throw new Error('连接、操作范围或事务已变化，请重新选择表')
+    }
+    validate()
+    const sql = tableCommand(op)
+    const related = tabs.value.filter(t => t.table && t.table.name === table.name &&
+      t.table.catalog === table.catalog && t.table.schema === table.schema)
+    const currentTable = tab.value
+    const priorPage = result.value
+    let notice = ''
+    await task({ copy: '复制表', drop: '删除表', truncate: '清空表' }[kind], async () => {
+      // Some drivers hold a schema lock until the table's cursor is closed.
+      if (kind !== 'copy') {
+        for (const entry of related.flatMap(t => t.results)) {
+          if (!entry.cursor) continue
+          await request({ action: 'release', cursor: entry.cursor })
+          dropCursor(entry, '操作前已释放游标，请刷新后继续翻页')
+        }
+      }
+      validate()
+      const started = performance.now()
+      const scope = sessionScope(session)
+      try {
+        const response = await request({ action: 'query', sql, timeout: timeout.value, limit: pageSize.value })
+        log(sql, response.elapsedMs, '', 'statement', scope, op.transaction)
+        notice = response.message
+        if (response.cursor) release(response.cursor)
+        syncContext(response)
+      } catch (error) {
+        log(sql, Math.round(performance.now() - started), errorText(error), 'statement', scope, op.transaction)
+        throw error
+      }
+      if (kind === 'drop') {
+        related.forEach(closeTab)
+        resetMetadata()
+      } else if (kind === 'truncate') {
+        for (const item of related) {
+          if (item.kind === 'table') { item.results = []; item.selected = 0 }
+        }
+      } else objectsRevision.value++
+      if (session.transaction) pendingTableChange = true
+    }, true)
+    if (kind === 'truncate' && currentTable && currentTable === tab.value &&
+        currentTable.kind === 'table' && related.includes(currentTable))
+      void browse(currentTable, priorPage?.appliedFilter ?? '', priorPage?.appliedOrder ?? '')
+    return notice
+  }
+
   async function transaction(action: 'begin' | 'commit' | 'rollback') {
     let changed = false
     await task({ begin: '开启事务', commit: '提交事务', rollback: '回滚事务' }[action], async () => {
@@ -490,6 +614,7 @@ export function useWorkspace(session: Session) {
       transactionChanged(response.inTransaction)
       changed = syncContext(response)
       if (action !== 'begin') {
+        if (pendingTableChange) { changed = true; pendingTableChange = false }
         for (const t of tabs.value) if (t.kind === 'table') t.results.forEach(r => {
           r.warning = '事务已结束，请刷新表数据'
         })
@@ -505,6 +630,7 @@ export function useWorkspace(session: Session) {
     }
   })
   watch(() => session.connection.sessionId, () => {
+    pendingTableChange = false
     waiting.value = undefined
     cancelled.value = false
     issue.value = ''
@@ -514,7 +640,7 @@ export function useWorkspace(session: Session) {
 
   return { engine, tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
     scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
-    activateTab, navigationBlocked, waiting, refreshing,
-    issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse,
+    activateTab, navigationBlocked, waiting, refreshing, runTableOperation,
+    issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns,
     metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, invalidateFolder }
 }
