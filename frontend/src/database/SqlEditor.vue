@@ -15,6 +15,7 @@ import SqlEditorHints from './SqlEditorHints.vue'
 import { useSqlHover } from './sqlHover'
 import { sqlFontSize, zoomSqlFont } from './sqlFont'
 import { lineBelow, mirrorEdits, primaryHistory, sharedHistory } from './sqlSplit'
+import { sqlLineSelection } from './sqlSelection'
 import { codeOnly, expandStar, irisCompletion, metadataSource, parserFor, type Hints } from './sqlCompletion'
 import { formatSQL } from './sqlFormat'
 import { cleanupSQL, type SQLCleanup } from './sqlCleanup'
@@ -106,18 +107,13 @@ const sqlMouse = EditorView.domEventHandlers({
   mousedown(event, target) {
     if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.cm-content')) return false
     view = target
-    const jump = (event.ctrlKey || event.metaKey) && !!props.lookup
-    if (!jump && event.detail !== 2) return false
+    if (!props.lookup || !(event.ctrlKey || event.metaKey) || event.detail !== 1) return false
     const pos = target.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos == null) return false
-    const { statement, clicked } = sqlContext(target.state.doc.toString(), language, pos)
-    if (!statement || (jump && !clicked)) return false
+    const { clicked } = sqlContext(target.state.doc.toString(), language, pos)
+    if (!clicked) return false
     event.preventDefault()
-    if (jump && clicked) emit('structure', clicked)
-    else {
-      target.dispatch({ selection: EditorSelection.range(statement.from, statement.to), userEvent: 'select.pointer' })
-      target.focus()
-    }
+    emit('structure', clicked)
     return true
   },
 })
@@ -196,7 +192,8 @@ const phrases = EditorState.phrases.of({
 })
 function createState(doc: string | EditorState['doc'], peer = false) {
   const extensions: Extension[] = [
-    phrases, sqlMouse, lineNumbers(), foldGutter(), drawSelection(), bracketMatching(), rectangularSelection(),
+    phrases, sqlMouse, EditorView.mouseSelectionStyle.of(sqlLineSelection), lineNumbers(), foldGutter(),
+    drawSelection(), bracketMatching(), rectangularSelection(),
     parser.extension, syntaxHighlighting(theme), search({ top: true }),
     EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': props.readonly ? '对象 DDL' : peer ? 'SQL 编辑器右侧' : 'SQL 编辑器' }),
     EditorView.updateListener.of(update => {
@@ -209,7 +206,7 @@ function createState(doc: string | EditorState['doc'], peer = false) {
     EditorState.allowMultipleSelections.of(true), peer ? sharedHistory(() => primary) : primaryHistory,
     props.describe ? hoverEvents : [], highlightActiveLine(), highlightActiveLineGutter(),
     highlightSelectionMatches(), indentOnInput(), closeBrackets(),
-    placeholder('输入 SQL，双击选中当前语句'),
+    placeholder('输入 SQL，双击选词，三击选中整行'),
     autocompletion({
       override: [codeOnly(keywordCompletionSource(parser, true)), metadata, codeOnly(snippetSource),
         ...(language === 'iris' ? [codeOnly(irisCompletion)] : [])],

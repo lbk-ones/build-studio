@@ -33,6 +33,7 @@ export type Tab = {
   sql: string
   script?: Script
   split?: boolean
+  resultsCollapsed?: boolean
   sourceScriptId?: number
   table?: DBObject
   tableSessionId?: string
@@ -128,6 +129,7 @@ export function useWorkspace(session: Session) {
     const id = ++nextID
     tabs.value.push({
       id, kind, table, title: title || table?.name || '查询 ' + ++nextQuery, sql, results: [], selected: 0,
+      resultsCollapsed: kind === 'query',
       filter: '', order: '', detail: 'columns', error: '', origin: origin || (sql ? sessionScope(session) : ''),
     })
     current.value = id
@@ -362,6 +364,7 @@ export function useWorkspace(session: Session) {
 
   async function execute(item: Tab, statements: Statement[], mode: RunMode, applied = { filter: item.filter, order: item.order }) {
     if (busy.value || !statements.length) return
+    if (item.kind === 'query') item.resultsCollapsed = false
     const total = statements.length
     const action = mode === 'explain' ? 'explain' : 'query'
     let changed = false

@@ -19,6 +19,8 @@ jobs:
   version:
     name: Resolve release version
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
@@ -38,14 +40,27 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Prepare a shared pre-release for this tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if existing=$(gh release view "$GITHUB_REF_NAME" --json isPrerelease --jq .isPrerelease); then
+            if [[ "$existing" != true ]]; then
+              echo "Refusing to overwrite a published release" >&2
+              exit 1
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+              --title "Build Studio $GITHUB_REF_NAME" --generate-notes
+          fi
 
   build:
     name: Build desktop (${{ matrix.platform }})
     needs: version
-    env:
-      APP_VERSION: ${{ needs.version.outputs.version }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -57,129 +72,33 @@ jobs:
             runner: ubuntu-24.04
             asset: buildstudio-linux-amd64.tar.gz
           - platform: darwin-universal
-            runner: macos-15
+            runner: macos-15-intel
             asset: buildstudio-darwin-universal.zip
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.26.x'
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev
-      - name: Install Wails CLI
-        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
-      - name: Prepare frontend embed directory
-        run: |
-          mkdir -p frontend/dist
-          touch frontend/dist/.keep
-      - name: Set Windows executable metadata
-        if: runner.os == 'Windows'
-        run: |
-          node <<'JS'
-          const fs = require('node:fs')
-          const file = 'build/windows/info.json'
-          const info = JSON.parse(fs.readFileSync(file, 'utf8'))
-          const version = process.env.APP_VERSION
-          info.fixed.file_version = info.fixed.product_version = version
-          for (const locale of Object.values(info.info)) {
-            locale.FileVersion = locale.ProductVersion = version
-          }
-          fs.writeFileSync(file, JSON.stringify(info, null, 2))
-          JS
-      - name: Build and package
-        env:
-          PLATFORM: ${{ matrix.platform }}
-          ASSET: ${{ matrix.asset }}
-        run: |
-          mkdir -p dist-release
-          case "$PLATFORM" in
-            windows-amd64)
-              wails3 task build ARCH=amd64 VERSION="$APP_VERSION"
-              cp bin/buildstudio.exe "dist-release/$ASSET"
-              ;;
-            linux-amd64)
-              wails3 task build ARCH=amd64 VERSION="$APP_VERSION"
-              tar -czf "dist-release/$ASSET" -C bin buildstudio
-              ;;
-            darwin-universal)
-              wails3 task darwin:package:universal VERSION="$APP_VERSION"
-              ditto -c -k --norsrc --keepParent bin/buildstudio.app "dist-release/$ASSET"
-              ;;
-          esac
-      - name: Run Go tests
-        if: runner.os == 'Linux'
-        run: go test ./...
-      - uses: actions/upload-artifact@v4
-        with:
-          name: buildstudio-${{ matrix.platform }}
-          path: dist-release/${{ matrix.asset }}
-          if-no-files-found: error
-          compression-level: 0
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      platform: ${{ matrix.platform }}
+      runner: ${{ matrix.runner }}
+      asset: ${{ matrix.asset }}
 
   build-agent:
     name: Build Agent (${{ matrix.goos }}-${{ matrix.goarch }})
     needs: version
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
         goos: [windows, linux, darwin]
         goarch: [amd64, arm64]
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.26.x'
-      - name: Build and package standalone Agent
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: '0'
-          APP_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          mkdir -p dist-release agent-package
-          asset="buildstudio-agent-$GOOS-$GOARCH"
-          binary=buildstudio-agent
-          if [[ "$GOOS" == windows ]]; then
-            binary+=.exe
-          fi
-          deps="$(go list -deps ./cmd/buildstudio-agent)"
-          if grep -Eq '^(build-studio/internal/(desktop|studio)(/|$)|github.com/wailsapp/)' <<< "$deps"; then
-            echo 'Standalone Agent depends on desktop-only packages' >&2
-            exit 1
-          fi
-          go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$APP_VERSION" \
-            -o "agent-package/$binary" ./cmd/buildstudio-agent
-          if [[ "$GOOS" == linux && "$GOARCH" == amd64 ]]; then
-            test "$(agent-package/buildstudio-agent -version)" = "$APP_VERSION"
-          fi
-          if [[ "$GOOS" == windows ]]; then
-            cp "agent-package/$binary" "dist-release/$asset.exe"
-          else
-            tar -czf "dist-release/$asset.tar.gz" -C agent-package "$binary"
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: buildstudio-agent-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist-release/buildstudio-agent-*
-          if-no-files-found: error
-          compression-level: 0
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      runner: ubuntu-24.04
+      platform: agent-${{ matrix.goos }}-${{ matrix.goarch }}
+      asset: buildstudio-agent-${{ matrix.goos }}-${{ matrix.goarch }}.${{ matrix.goos == 'windows' && 'exe' || 'tar.gz' }}
+      goos: ${{ matrix.goos }}
+      goarch: ${{ matrix.goarch }}
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -193,10 +112,11 @@ jobs:
           pattern: buildstudio-*
           merge-multiple: true
           path: dist-release
-      - name: Generate checksums and publish GitHub Release
+      - name: Verify published packages and promote the complete release
         working-directory: dist-release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           assets=(
             buildstudio-windows-amd64.exe
@@ -207,6 +127,15 @@ jobs:
             buildstudio-agent-darwin-{amd64,arm64}.tar.gz
           )
           sha256sum "${assets[@]}" > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Build Studio $GITHUB_REF_NAME" --generate-notes \
-            "${assets[@]}" SHA256SUMS
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" > release.json
+          node <<'JS'
+          const release = require('./release.json')
+          if (!release.prerelease) throw Error('Expected a pre-release')
+          for (const line of require('fs').readFileSync('SHA256SUMS', 'utf8').trim().split('\n')) {
+            const [hash, name] = line.split(/ [ *]/)
+            const file = release.assets.find(a => a.name === name && a.state === 'uploaded')
+            if (file?.digest !== 'sha256:' + hash) throw Error('Missing or mismatched package: ' + name)
+          }
+          JS
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS --clobber
+          gh release edit "$GITHUB_REF_NAME" --prerelease=false

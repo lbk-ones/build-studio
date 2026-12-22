@@ -103,7 +103,7 @@ watch(() => result.value?.id, () => {
         <button class="db-btn" :title="fullscreen ? '还原布局' : '最大化结果'" aria-label="切换最大化结果" @click="emit('fullscreen')">
           <Minimize2 v-if="fullscreen" :size="13" /><Maximize2 v-else :size="13" />
         </button>
-        <button class="db-btn" :title="collapsed ? '展开结果' : '收起结果'" aria-label="切换展开结果" @click="emit('collapse')">
+          <button class="db-btn" :title="collapsed ? '展开结果' : '收起结果'" aria-label="切换展开结果" :aria-expanded="!collapsed" @click="emit('collapse')">
           <ChevronUp v-if="collapsed" :size="14" /><ChevronDown v-else :size="14" />
         </button>
       </template>

@@ -1,0 +1,155 @@
+name: Build one package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      platform:
+        type: string
+        required: true
+      runner:
+        type: string
+        required: true
+      asset:
+        type: string
+        required: true
+      goos:
+        type: string
+      goarch:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.goos && 20 || 45 }}
+    env:
+      APP_VERSION: ${{ inputs.version }}
+      PLATFORM: ${{ inputs.platform }}
+      ASSET: ${{ inputs.asset }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+      - uses: actions/setup-node@v6
+        if: inputs.goos == ''
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Linux build dependencies
+        if: inputs.goos == '' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libx11-dev
+      - name: Install Wails CLI
+        if: inputs.goos == ''
+        run: go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
+      - name: Prepare frontend embed directory
+        if: inputs.goos == ''
+        run: |
+          mkdir -p frontend/dist
+          touch frontend/dist/.keep
+      - name: Set Windows executable metadata
+        if: runner.os == 'Windows'
+        run: |
+          node <<'JS'
+          const fs = require('node:fs')
+          const file = 'build/windows/info.json'
+          const info = JSON.parse(fs.readFileSync(file, 'utf8'))
+          const version = process.env.APP_VERSION
+          info.fixed.file_version = info.fixed.product_version = version
+          for (const locale of Object.values(info.info)) {
+            locale.FileVersion = locale.ProductVersion = version
+          }
+          fs.writeFileSync(file, JSON.stringify(info, null, 2))
+          JS
+      - name: Build and package desktop
+        if: inputs.goos == ''
+        run: |
+          mkdir -p dist-release
+          case "$PLATFORM" in
+            windows-amd64)
+              wails3 task build ARCH=amd64 VERSION="$APP_VERSION"
+              cp bin/buildstudio.exe "dist-release/$ASSET"
+              ;;
+            linux-amd64)
+              wails3 task build ARCH=amd64 VERSION="$APP_VERSION"
+              tar -czf "dist-release/$ASSET" -C bin buildstudio
+              ;;
+            darwin-universal)
+              wails3 task darwin:package:universal VERSION="$APP_VERSION"
+              lipo bin/buildstudio.app/Contents/MacOS/buildstudio -verify_arch x86_64 arm64
+              ditto -c -k --norsrc --keepParent bin/buildstudio.app "dist-release/$ASSET"
+              ;;
+          esac
+      - name: Run Go tests
+        if: inputs.goos == '' && runner.os == 'Linux'
+        run: go test ./...
+      - name: Build and package standalone Agent
+        if: inputs.goos != ''
+        env:
+          GOOS: ${{ inputs.goos }}
+          GOARCH: ${{ inputs.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist-release agent-package
+          binary=buildstudio-agent
+          if [[ "$GOOS" == windows ]]; then
+            binary+=.exe
+          fi
+          deps="$(go list -deps ./cmd/buildstudio-agent)"
+          if grep -Eq '^(build-studio/internal/(desktop|studio)(/|$)|github.com/wailsapp/)' <<< "$deps"; then
+            echo 'Standalone Agent depends on desktop-only packages' >&2
+            exit 1
+          fi
+          go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$APP_VERSION" \
+            -o "agent-package/$binary" ./cmd/buildstudio-agent
+          if [[ "$GOOS" == linux && "$GOARCH" == amd64 ]]; then
+            test "$(agent-package/buildstudio-agent -version)" = "$APP_VERSION"
+          fi
+          if [[ "$GOOS" == windows ]]; then
+            cp "agent-package/$binary" "dist-release/$ASSET"
+          else
+            tar -czf "dist-release/$ASSET" -C agent-package "$binary"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buildstudio-${{ inputs.platform }}
+          path: dist-release/${{ inputs.asset }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  # This dependency is local to one matrix entry. Only this job gets release
+  # write access, never the runner compiling the repository.
+  upload:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: buildstudio-${{ inputs.platform }}
+          path: dist-release
+      - name: Publish this package immediately
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ASSET: ${{ inputs.asset }}
+        run: |
+          test -s "dist-release/$ASSET"
+          test "$(gh release view "$GITHUB_REF_NAME" --json isPrerelease --jq .isPrerelease)" = true
+          gh release upload "$GITHUB_REF_NAME" "dist-release/$ASSET" --clobber

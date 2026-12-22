@@ -70,7 +70,8 @@ func (s *Studio) DatabaseStoreScript(ctx context.Context, v SQLScript) (SQLScrip
 	if v.Name == "" || utf8.RuneCountInString(v.Name) > 100 || strings.ContainsAny(v.Name, "\x00\r\n") || len(v.Scope) > 4096 || strings.ContainsRune(v.Scope, 0) {
 		return SQLScript{}, errors.New("请输入 1 到 100 字的脚本名称和有效的数据库范围")
 	}
-	if strings.TrimSpace(v.SQL) == "" || len(v.SQL) > 8<<20 || strings.ContainsRune(v.SQL, 0) || !utf8.ValidString(v.SQL) {
+	// A new query can be named and saved before its first line is written.
+	if len(v.SQL) > 8<<20 || strings.ContainsRune(v.SQL, 0) || !utf8.ValidString(v.SQL) {
 		return SQLScript{}, errors.New("请输入不超过 8 MiB 的有效 SQL 脚本")
 	}
 	create := v.ID == ""

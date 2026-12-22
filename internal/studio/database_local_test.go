@@ -99,6 +99,16 @@ func TestDatabaseLocalProfilesAndScripts(t *testing.T) {
 	if _, err = s.DatabaseStoreScript(ctx, item); !errors.Is(err, errScriptChanged) {
 		t.Fatal("stale save", err)
 	}
+	empty, err := s.DatabaseStoreScript(ctx, SQLScript{ProfileID: local.ID, Name: "空白查询"})
+	if err != nil || empty.ID == "" || empty.Revision == "" {
+		t.Fatal(empty, err)
+	}
+	if loaded, err := s.DatabaseReadScript(local.ID, empty.ID); err != nil || loaded != empty {
+		t.Fatal(loaded, err)
+	}
+	if err := s.DatabaseDeleteScript(ctx, local.ID, empty.ID, empty.Revision); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DatabaseDeleteScript(ctx, local.ID, item.ID, item.Revision); !errors.Is(err, errScriptChanged) {
 		t.Fatal("stale delete", err)
 	}

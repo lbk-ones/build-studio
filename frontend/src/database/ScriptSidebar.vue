@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch, nextTick } from 'vue'
-import { BookOpen, Columns2, FileCode2, History, PanelRightClose, Search, X } from 'lucide-vue-next'
+import { computed, ref, watch, nextTick, useId } from 'vue'
+import { BookOpen, ChevronRight, Columns2, FileCode2, History, PanelRightClose, Search, X } from 'lucide-vue-next'
 import { hasDraft, type Tab } from './workspace'
 import type { Script } from './api'
 
@@ -27,19 +27,26 @@ const search = ref('')
 const searching = ref(false)
 const input = ref<HTMLInputElement>()
 const list = ref<HTMLElement>()
+const listId = useId()
+const allExpanded = () => ({ opened: true, closed: true, saved: true })
+const normalGroups = ref(allExpanded())
+const searchGroups = ref(allExpanded())
+// Reveal matching scripts while filtering, then restore the user's groups.
+const expanded = computed(() => search.value.trim() ? searchGroups.value : normalGroups.value)
+watch(search, () => { searchGroups.value = allExpanded() })
 const match = (name: string) => name.toLowerCase().includes(search.value.trim().toLowerCase())
 const groups = computed(() => [
-  { title: '已打开', items: props.opened.filter(item => match(item.title)), closed: false },
-  { title: '已关闭', items: props.closed.filter(item => match(item.title)), closed: true },
-])
-const savedItems = computed(() => props.saved.filter(item => match(item.name)))
+  { key: 'opened', title: '已打开', items: props.opened.filter(item => match(item.title)) },
+  { key: 'closed', title: '已关闭', items: props.closed.filter(item => match(item.title)) },
+  { key: 'saved', title: '已保存', items: props.saved.filter(item => match(item.name)) },
+] as const)
 function toggleSearch() {
   searching.value = !searching.value
   search.value = ''
   if (searching.value) void nextTick(() => input.value?.focus())
 }
 watch(() => props.current, () => {
-  list.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
+  if (expanded.value.opened) list.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest' })
 }, { flush: 'post' })
 </script>
 
@@ -58,36 +65,46 @@ watch(() => props.current, () => {
       <input ref="input" v-model="search" aria-label="按名称筛选脚本" placeholder="脚本名称" @keydown.esc.stop="toggleSearch" />
     </label>
     <div ref="list" class="script-scroll">
-      <template v-for="group in groups" :key="group.title">
+      <template v-for="group in groups" :key="group.key">
         <template v-if="group.items.length">
-          <h4 :title="group.closed ? '本次连接内保留，点击可恢复编辑' : undefined">
-            <span>{{ group.title }} · {{ group.items.length }}</span>
-            <button v-if="group.closed" class="clear" :disabled="disabled || loading" :title="'移除全部 ' + closed.length + ' 条已关闭的编辑记录，保留脚本库内容'"
+          <h4>
+            <button type="button" class="group-toggle" :aria-expanded="expanded[group.key]" :aria-controls="listId + '-' + group.key"
+              :title="group.key === 'closed' ? '本次连接内保留，点击脚本可恢复编辑' : undefined"
+              @click="expanded[group.key] = !expanded[group.key]"
+              @keydown.left.prevent="expanded[group.key] = false" @keydown.right.prevent="expanded[group.key] = true">
+              <ChevronRight :size="13" />{{ group.title }} <small>{{ group.items.length }}</small>
+            </button>
+            <button v-if="group.key === 'closed'" class="clear" :disabled="disabled || loading" :title="'移除全部 ' + closed.length + ' 条已关闭的编辑记录，保留脚本库内容'"
               aria-label="关闭所有已关闭脚本" @click="$emit('forgetAll')">关闭所有</button>
           </h4>
-          <div v-for="item in group.items" :key="item.id" class="script-line" :class="{ closed: group.closed }">
-            <button :title="item.title + (hasDraft(item) ? ' · 未保存' : '') + (group.closed ? ' · 重新打开' : '')"
-              :aria-current="item.id === current" :disabled="disabled" @click="$emit('select', item)">
-              <component :is="group.closed ? History : item.split ? Columns2 : FileCode2" :size="13" />
-              <span class="truncate">{{ item.title }}</span>
-              <i v-if="hasDraft(item)" aria-label="未保存" />
-            </button>
-            <button v-if="group.closed" class="forget" :disabled="disabled || loading" title="移除本次编辑记录，保留脚本库内容"
-              :aria-label="'移除编辑记录 ' + item.title" @click="$emit('forget', item)"><X :size="12" /></button>
-            <button v-else class="forget" :disabled="disabled || closeDisabled" title="关闭脚本，可从已关闭列表恢复"
-              :aria-label="'关闭脚本 ' + item.title" @click="$emit('close', item)"><X :size="12" /></button>
+          <div :id="listId + '-' + group.key" :hidden="!expanded[group.key]">
+            <template v-if="group.key === 'saved'">
+              <div v-for="item in group.items" :key="item.id" class="script-line">
+                <button :title="[item.name, item.scope].filter(Boolean).join(' · ')" :disabled="disabled || loading" @click="$emit('load', item.id)">
+                  <BookOpen :size="13" /><span class="truncate">{{ item.name }}</span>
+                </button>
+                <button class="forget" :disabled="disabled || loading" title="从本次列表隐藏，可从脚本库打开"
+                  :aria-label="'隐藏已保存脚本 ' + item.name" @click="$emit('dismiss', item.id)"><X :size="12" /></button>
+              </div>
+            </template>
+            <template v-else>
+              <div v-for="item in group.items" :key="item.id" class="script-line" :class="{ closed: group.key === 'closed' }">
+                <button :title="item.title + (hasDraft(item) ? ' · 未保存' : '') + (group.key === 'closed' ? ' · 重新打开' : '')"
+                  :aria-current="item.id === current" :disabled="disabled" @click="$emit('select', item)">
+                  <component :is="group.key === 'closed' ? History : item.split ? Columns2 : FileCode2" :size="13" />
+                  <span class="truncate">{{ item.title }}</span>
+                  <i v-if="hasDraft(item)" aria-label="未保存" />
+                </button>
+                <button v-if="group.key === 'closed'" class="forget" :disabled="disabled || loading" title="移除本次编辑记录，保留脚本库内容"
+                  :aria-label="'移除编辑记录 ' + item.title" @click="$emit('forget', item)"><X :size="12" /></button>
+                <button v-else class="forget" :disabled="disabled || closeDisabled" title="关闭脚本，可从已关闭列表恢复"
+                  :aria-label="'关闭脚本 ' + item.title" @click="$emit('close', item)"><X :size="12" /></button>
+              </div>
+            </template>
           </div>
         </template>
       </template>
-      <h4 v-if="savedItems.length">已保存 · {{ savedItems.length }}</h4>
-      <div v-for="item in savedItems" :key="item.id" class="script-line">
-        <button :title="[item.name, item.scope].filter(Boolean).join(' · ')" :disabled="disabled || loading" @click="$emit('load', item.id)">
-          <BookOpen :size="13" /><span class="truncate">{{ item.name }}</span>
-        </button>
-        <button class="forget" :disabled="disabled || loading" title="从本次列表隐藏，可从脚本库打开"
-          :aria-label="'隐藏已保存脚本 ' + item.name" @click="$emit('dismiss', item.id)"><X :size="12" /></button>
-      </div>
-      <p v-if="!groups.some(g => g.items.length) && !savedItems.length">{{ search.trim() ? '没有匹配的脚本' : '暂无脚本' }}</p>
+      <p v-if="!groups.some(g => g.items.length)">{{ search.trim() ? '没有匹配的脚本' : '暂无脚本' }}</p>
     </div>
     <button class="db-btn library" :disabled="disabled || loading" @click="$emit('library')"><BookOpen :size="13" />脚本库</button>
   </aside>
@@ -101,8 +118,14 @@ watch(() => props.current, () => {
 .script-side .db-search { height: 24px; margin: 4px 5px 0; padding: 0 5px; }
 .script-scroll { padding: 0 4px 5px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .script-scroll h4, .script-scroll p { margin: 7px 4px 3px; color: var(--muted); font-size: 11px; font-weight: 500; }
-.script-scroll h4 { display: flex; align-items: center; justify-content: space-between; gap: 2px; flex-wrap: wrap; }
-.clear { border: 0; background: transparent; color: var(--accent-dark); font-size: 11px; padding: 2px 0; }
+.script-scroll h4 { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; margin: 4px 0 1px; }
+.group-toggle, .clear { border: 0; border-radius: 4px; background: transparent; white-space: nowrap; height: 22px; padding: 0 3px; }
+.group-toggle { display: flex; flex: 1; align-items: center; gap: 3px; color: inherit; }
+.group-toggle svg { flex: none; }
+.group-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
+.group-toggle small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.group-toggle:hover, .group-toggle:focus-visible { background: #eef1fa; color: var(--accent-dark); }
+.clear { color: var(--accent-dark); font-size: 11px; margin-left: auto; }
 .clear:hover:enabled { color: #b3334c; }
 .clear:disabled { opacity: .5; }
 .script-line { display: flex; align-items: center; border-radius: 4px; }

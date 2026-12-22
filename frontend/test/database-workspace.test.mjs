@@ -122,6 +122,26 @@ test('truncate re-reads the active table with applied clauses, drop closes only 
   assert.equal(ws.history.value.length, 2)
 })
 
+test('each query starts with results collapsed and only an actual run opens its panel', async t => {
+  const ws = open(t, async () => response())
+  const first = ws.tab.value
+  assert.equal(first.resultsCollapsed, true)
+  await ws.execute(first, [], 'statement')
+  assert.equal(first.resultsCollapsed, true)
+  await ws.execute(first, [{ sql: 'SELECT 1', verb: 'SELECT', write: false }], 'statement')
+  assert.equal(first.resultsCollapsed, false)
+  const second = ws.newTab('query', 'SELECT 2')
+  assert.equal(second.resultsCollapsed, true)
+  await ws.activateTab(first)
+  assert.equal(first.resultsCollapsed, false)
+  first.resultsCollapsed = true
+  await ws.activateTab(second)
+  await ws.activateTab(first)
+  assert.equal(first.resultsCollapsed, true)
+  await ws.openObject(table, 'data')
+  assert.equal(ws.tab.value.resultsCollapsed, false)
+})
+
 test('saved scripts open without executing and only unsaved edits require a disconnect warning', t => {
   const { session, newTab, tab } = open(t, () => assert.fail('script executed'))
   const original = tab.value

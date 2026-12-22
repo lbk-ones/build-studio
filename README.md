@@ -40,7 +40,7 @@ Wails 构建桌面端时会自动编译并内置 Linux amd64 和 arm64 Agent，�
 
 GitHub Actions 分开构建控制端与 Agent。控制端提供 Windows amd64、Linux amd64 和 macOS Universal。Agent 提供 Windows、Linux 和 macOS 各自的 amd64 与 arm64 版本，文件以 `buildstudio-agent-` 开头。Windows Agent 是 `.exe`，Linux 和 macOS Agent 是 `.tar.gz`。
 
-推送 `vX.Y.Z` 标签后，两组构建全部成功才会创建同一个 GitHub Release，附上三个控制端包、六个 Agent 包和覆盖全部包的 `SHA256SUMS`。手动运行工作流时可以填写版本号，从 Actions 下载构建产物。
+推送 `vX.Y.Z` 标签后，工作流先创建一个 GitHub 预发布版本。三个控制端包和六个 Agent 包各自构建成功后立即上传，可在预发布页单独下载。九个包全部上传并通过 SHA-256 校验后，工作流会附上 `SHA256SUMS` 并将该版本转为正式版。若部分构建失败，已上传的包仍可下载，重新运行失败的任务即可补齐。手动运行工作流时可以填写版本号，产物仅供从 Actions 下载。
 
 发布版启动后会检查 GitHub Releases，发现新版时弹出提示。点击「确定」后下载对应平台的更新包，SHA-256 校验通过后自动重启安装。点击「取消」可以继续使用当前版本，也可在「设置 → 应用版本」手动检查或查看更新。若仍有构建或工具安装在运行，可在任务完成后重试安装。开发模式关闭更新功能。
 

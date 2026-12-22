@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, provide, ref, shallowRef, watch, watchEffect } from 'vue'
-import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu, type InputInstance } from 'element-plus'
 import {
   AlignLeft, BadgeCheck, BookOpen, CheckCheck, CircleAlert, Columns2, Copy, CopyPlus, Database, Download, Eraser, FileCode2, FilePlus2,
   FolderOpen, GitBranch, History, List, ListTree, Pencil, LoaderCircle, LockKeyhole, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Play, Plus, Save,
@@ -60,6 +60,7 @@ const saving = ref(false)
 const closeBlocked = computed(() => saving.value || (!!props.session.busy && !refreshing.value))
 const scriptName = ref('')
 const renameTarget = shallowRef<Tab>()
+const renameInput = ref<InputInstance>()
 const showScripts = ref(true)
 const scriptsWidth = ref(144)
 // Keep CodeMirror's per-document undo history alive while every script is
@@ -104,7 +105,7 @@ const saveError = ref('')
 const searchSide = ref(true)
 const sidebar = ref(245)
 const split = ref(47)
-const collapse = ref(false)
+const collapse = computed(() => !!tab.value?.resultsCollapsed)
 const fullscreen = ref(false)
 const objects = shallowRef<DBObject[]>([])
 const position = ref({ line: 1, column: 1, selection: 0 })
@@ -191,15 +192,19 @@ async function persist(item: Tab, name: string, previous?: Script) {
     item.script = saved
     item.title = saved.name
     saveTarget.value = undefined
+    renameTarget.value = undefined
     void listScripts(true)
     studio.tell('已保存脚本「' + saved.name + '」')
   } catch (reason) {
-    if (previous) {
+    if (previous && !renameTarget.value) {
       scriptName.value = previous.name + ' 副本'
       saveTarget.value = item
     }
     saveError.value = errorText(reason)
-  } finally { saving.value = false }
+  } finally {
+    saving.value = false
+    if (renameTarget.value) selectScriptName()
+  }
 }
 function insert(text: string) {
   if (gridBusy.value) return
@@ -212,7 +217,7 @@ function run(mode: RunMode, statements: Statement[]) {
   const target = tab.value
   if (busy.value || target?.kind !== 'query') return
   const go = () => {
-    collapse.value = fullscreen.value = false
+    fullscreen.value = false
     target.origin = scope.value
     void execute(target, statements, mode)
   }
@@ -305,23 +310,19 @@ function rename(item: Tab) {
   saveError.value = ''
   renameTarget.value = item
 }
-async function applyRename() {
+function selectScriptName() {
+  // Element Plus focuses the dialog container on its next tick. Select the
+  // text just after that focus transfer, before the first visible frame.
+  const input = renameInput.value
+  requestAnimationFrame(() => {
+    if (!input || renameInput.value !== input || saving.value) return
+    input.focus()
+    input.select()
+  })
+}
+function applyRename() {
   const item = renameTarget.value
-  const name = scriptName.value.trim()
-  if (!item || saving.value || !name) return
-  saving.value = true
-  try {
-    // Renaming an existing script must not silently save the open draft.
-    if (item.script && name !== item.script.name) {
-      const saved = await db.storeScript({ ...item.script, name })
-      for (const other of sessionScripts.value) {
-        if (other.script?.id === saved.id) { other.script = saved; other.title = saved.name }
-      }
-      void listScripts(true)
-    } else item.title = name
-    renameTarget.value = undefined
-  } catch (reason) { saveError.value = errorText(reason) }
-  finally { saving.value = false }
+  if (item) void persist(item, scriptName.value.trim(), item.script)
 }
 function confirmTransaction(action: 'commit' | 'rollback') {
   const label = action === 'commit' ? '提交事务' : '回滚事务'
@@ -446,7 +447,6 @@ function scrollTabs(event: WheelEvent) {
 }
 watch(current, () => {
   fullscreen.value = false
-  collapse.value = false
   strip.value?.querySelector('[aria-selected=true]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
 }, { flush: 'post' })
 onMounted(focus)
@@ -589,7 +589,7 @@ watch(databaseActive, active => {
             @change="changeSQL" @run="run" @save="saveScript" @structure="showStructure" @error="issue = $event"
             @position="(line,column,selection) => position = { line, column, selection }" />
           <ResizeHandle v-if="showScripts && !fullscreen" class="scripts-handle" reverse v-model="scriptsWidth" :min="100" :max="340" :reset="144" aria-label="调整脚本列表宽度" />
-          <ScriptSidebar v-if="showScripts && !fullscreen" :opened="scripts" :closed="closedScripts" :saved="availableScripts" :current="current"
+          <ScriptSidebar v-show="showScripts && !fullscreen" :opened="scripts" :closed="closedScripts" :saved="availableScripts" :current="current"
             :disabled="gridBusy" :loading="saving || choosingScript" :close-disabled="closeBlocked"
             @select="select" @load="loadScript" @forget="removeRecord" @forget-all="removeClosed" @close="askClose" @dismiss="hiddenScripts.add($event)"
             @hide="showScripts = false" @library="library = true" />
@@ -608,9 +608,9 @@ watch(databaseActive, active => {
           </div>
           <ResultPane v-else-if="tab.kind !== 'object'" :tab="tab" :session="session" :busy="busy || !!metadataBusy" :grid-busy="gridBusy"
             :active="databaseActive" :cancelled="cancelled" :refreshing="refreshing" :refresh-result="refreshResult" @apply-sort="applySort" @reload-columns="tab && reloadColumns(tab)" @mock="startMock(tab?.table)"
-            :waiting="waiting === tab" :fullscreen="fullscreen" :collapsed="collapse" @fullscreen="fullscreen = !fullscreen; collapse = false"
+            :waiting="waiting === tab" :fullscreen="fullscreen" :collapsed="collapse" @fullscreen="fullscreen = !fullscreen; tab.resultsCollapsed = false"
             @structure="path => showStructure(path, result?.scope)"
-            @collapse="collapse = !collapse; fullscreen = false" @close="closeResult(tab, $event)" @flip="flip" @refresh="refresh"
+            @collapse="tab.resultsCollapsed = !collapse; fullscreen = false" @close="closeResult(tab, $event)" @flip="flip" @refresh="refresh"
             @sort="draftClause('order', $event)" @filter="draftClause('filter', $event)"
             @sql="createQuery" @running="setGridBusy" @transaction="transactionChanged" />
           <ObjectDetails v-else :key="'object-' + engine" :engine="engine" :version="session.connection.version" :tab="tab" :busy="busy"
@@ -669,11 +669,11 @@ watch(databaseActive, active => {
     </Teleport>
     <TableTools v-if="tableTool && databaseActive" v-bind="tableTool" :engine="engine" :session="session"
       :busy="busy || !!metadataBusy" :request="metadata" :run="runTableOperation" @sql="createQuery" @stop="stop" @close="tableTool = undefined" />
-    <Modal v-if="renameTarget && active" title="重命名脚本" :busy="saving" @close="renameTarget = undefined">
+    <Modal v-if="renameTarget && active" title="重命名脚本" :busy="saving" @open-auto-focus="selectScriptName" @close="renameTarget = undefined">
       <form @submit.prevent="applyRename">
-        <el-input v-model="scriptName" autofocus maxlength="100" aria-label="脚本名称" :disabled="saving" />
+        <el-input ref="renameInput" v-model="scriptName" maxlength="100" aria-label="脚本名称" :disabled="saving" />
         <p v-if="saveError" role="alert" class="db-warning">{{ saveError }}</p>
-        <small>{{ renameTarget.script ? '同步更新脚本库中的名称，保留尚未保存的编辑。' : '修改标签名称，保存时将使用新名称。' }}</small>
+        <small>按回车或点击确定，将名称和当前标签的全部内容保存到脚本库。</small>
       </form>
       <template #footer>
         <el-button :disabled="saving" @click="renameTarget = undefined">取消</el-button>

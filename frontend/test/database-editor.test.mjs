@@ -6,6 +6,7 @@ import { EditorState, EditorSelection, Transaction } from '@codemirror/state'
 import { autocompletion, completionStatus, startCompletion } from '@codemirror/autocomplete'
 import { undo, redo } from '@codemirror/commands'
 import { lineBelow, mirrorEdits, primaryHistory } from '../src/database/sqlSplit.ts'
+import { sqlLineSelection } from '../src/database/sqlSelection.ts'
 import { sqlFontSize, zoomSqlFont } from '../src/database/sqlFont.ts'
 import { objectKey } from '../src/database/dialect.ts'
 
@@ -15,6 +16,45 @@ const server = await createServer({
 })
 after(() => server.close())
 const { identifierInfo } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
+
+test('SQL selection leaves double-click words, single-click drags and modified gestures to CodeMirror', () => {
+  const view = { posAtCoords: () => assert.fail('native gestures should not be intercepted') }
+  const button = { button: 0, detail: 3 }
+  for (const event of [{ detail: 1 }, { detail: 2 }, { button: 2 }, { shiftKey: true }, { altKey: true }, { ctrlKey: true }, { metaKey: true }])
+    assert.equal(sqlLineSelection(view, { ...button, ...event }), null)
+})
+
+test('triple-click selects one physical SQL line without its newline, regardless of statement boundaries', () => {
+  const lines = ['SELECT 用户_编号,', '  author_id  ', 'FROM books; SELECT 2;', '', '-- 末行']
+  const state = EditorState.create({ doc: lines.join('\r\n') })
+  const view = { state, posAtCoords: ({ x }) => x }
+  for (const [i, text] of lines.entries()) {
+    const line = state.doc.line(i + 1)
+    for (const clientX of [line.from, line.to]) {
+      const start = { button: 0, detail: 3, clientX }
+      const selection = sqlLineSelection(view, start).get(start)
+      assert.equal(state.sliceDoc(selection.main.from, selection.main.to), text)
+      const selected = state.update({ selection }).state
+      const changed = selected.update(selected.replaceSelection('updated')).state
+      assert.equal(changed.doc.toString(), lines.map((s, j) => i === j ? 'updated' : s).join('\n'))
+    }
+  }
+})
+
+test('triple-click drag extends in either direction without consuming the next line break', () => {
+  const view = { state: EditorState.create({ doc: 'SELECT\n  book_id\nFROM books;\nSELECT 2;' }), posAtCoords: ({ x }) => x }
+  const style = sqlLineSelection(view, { button: 0, detail: 3, clientX: 10 })
+  const selectionAt = clientX => {
+    const { from, to } = style.get({ clientX }).main
+    return view.state.sliceDoc(from, to)
+  }
+  assert.equal(selectionAt(2), 'SELECT\n  book_id')
+  assert.equal(selectionAt(18), '  book_id\nFROM books;')
+  const edit = view.state.update({ changes: { from: 0, insert: '-- preceding line\n' } })
+  view.state = edit.state
+  style.update(edit)
+  assert.equal(selectionAt(view.state.doc.line(3).from), '  book_id')
+})
 
 test('SQL font zoom handles both modifier keys and leaves normal scrolling alone', () => {
   const before = sqlFontSize.value
