@@ -23,9 +23,9 @@ func (s *Service) DatabaseExport(ctx context.Context, req studio.DatabaseExport)
 		return nil, errors.New("请选择 CSV 或 JSON 文件格式")
 	}
 	ext := "." + req.Options.Format
-	path, err := s.app.Dialog.SaveFile().SetFilename(name+ext).
+	path, err := dialogSelection(s.app.Dialog.SaveFile().SetFilename(name+ext).
 		AddFilter(strings.ToUpper(req.Options.Format), "*"+ext).
-		AttachToWindow(s.window).PromptForSingleSelection()
+		AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || path == "" {
 		return nil, err
 	}
@@ -43,8 +43,8 @@ func (s *Service) DatabasePreview(options dbfile.Options) (*studio.DatabasePrevi
 	if options.Format == "json" {
 		filter = "*.json"
 	}
-	path, err := s.app.Dialog.OpenFile().SetTitle("选择导入文件").AddFilter(strings.ToUpper(options.Format), filter).
-		CanChooseFiles(true).CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection()
+	path, err := dialogSelection(s.app.Dialog.OpenFile().SetTitle("选择导入文件").AddFilter(strings.ToUpper(options.Format), filter).
+		CanChooseFiles(true).CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || path == "" {
 		return nil, err
 	}
@@ -78,3 +78,14 @@ func (s *Service) DatabaseImport(ctx context.Context, req studio.DatabaseImport)
 }
 
 func (s *Service) DatabaseStopTransfer(sessionID string) { s.core.DatabaseStopTransfer(sessionID) }
+
+func (s *Service) DatabaseMockPreview(ctx context.Context, req studio.DatabaseMock) (studio.DatabaseMockPreview, error) {
+	return s.core.DatabaseMockPreview(ctx, req)
+}
+
+func (s *Service) DatabaseMock(ctx context.Context, req studio.DatabaseMock) studio.DatabaseFileProgress {
+	// A rejected bridge call would discard the transaction and partial-write
+	// status. Operational failures arrive in the same result as cancellation.
+	progress, _ := s.core.DatabaseMock(ctx, req, s.databaseProgress)
+	return progress
+}

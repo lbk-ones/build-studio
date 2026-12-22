@@ -3,6 +3,36 @@
   font-size: 12px; color: var(--text); background: var(--canvas);
 }
 .database-studio > .session-shell { flex: 1; }
+body:has(.database-studio) .studio-dialog .ep-dialog__footer > .ep-button + .ep-button { margin-left: 8px; }
+/* Element Plus teleports dialogs, menus and selects to the document body. */
+:is(.database-studio, .db-refresh-dialog, .db-mock-dialog, body:has(.database-studio) :is(.ep-overlay, .ep-popper)) {
+  --db-scroll-thumb: #b6bed3;
+  --db-scroll-hover: #8793b3;
+  --db-scroll-active: #69779c;
+
+  & :not(.session-strip, .tab-strip, .result-strip, .ep-scrollbar__wrap--hidden-default) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--db-scroll-thumb) transparent;
+    /* In Chromium, non-auto standard properties override WebKit thumb styles. */
+    @supports selector(::-webkit-scrollbar) {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
+      &::-webkit-scrollbar { width: 8px; height: 8px; }
+      &::-webkit-scrollbar-track, &::-webkit-scrollbar-corner { background: transparent; }
+      &::-webkit-scrollbar-thumb {
+        border-radius: 8px; border: 1px solid transparent; background: var(--db-scroll-thumb) padding-box;
+      }
+      &::-webkit-scrollbar-thumb:hover { background-color: var(--db-scroll-hover); }
+      &::-webkit-scrollbar-thumb:active { background-color: var(--db-scroll-active); }
+    }
+  }
+  & .ep-scrollbar {
+    --ep-scrollbar-bg-color: var(--db-scroll-thumb);
+    --ep-scrollbar-hover-bg-color: var(--db-scroll-hover);
+    --ep-scrollbar-opacity: 1;
+    --ep-scrollbar-hover-opacity: 1;
+  }
+}
 .database-studio .db-btn {
   display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px;
   height: 26px; min-width: 24px; padding: 0 6px; border: 1px solid transparent; background: transparent;

@@ -11,11 +11,14 @@ const props = defineProps<{
   current: number
   disabled: boolean
   loading: boolean
+  closeDisabled: boolean
 }>()
 defineEmits<{
   select: [tab: Tab]
   load: [id: string]
+  close: [tab: Tab]
   forget: [tab: Tab]
+  dismiss: [id: string]
   library: []
   hide: []
 }>()
@@ -64,8 +67,10 @@ watch(() => props.current, () => {
               <span class="truncate">{{ item.title }}</span>
               <i v-if="hasDraft(item)" aria-label="未保存" />
             </button>
-            <button v-if="group.closed" class="forget" :disabled="disabled" title="移除本次编辑记录"
+            <button v-if="group.closed" class="forget" :disabled="disabled || loading" title="移除本次编辑记录，保留脚本库内容"
               :aria-label="'移除编辑记录 ' + item.title" @click="$emit('forget', item)"><X :size="12" /></button>
+            <button v-else class="forget" :disabled="disabled || closeDisabled" title="关闭脚本，可从已关闭列表恢复"
+              :aria-label="'关闭脚本 ' + item.title" @click="$emit('close', item)"><X :size="12" /></button>
           </div>
         </template>
       </template>
@@ -74,8 +79,10 @@ watch(() => props.current, () => {
         <button :title="[item.name, item.scope].filter(Boolean).join(' · ')" :disabled="disabled || loading" @click="$emit('load', item.id)">
           <BookOpen :size="13" /><span class="truncate">{{ item.name }}</span>
         </button>
+        <button class="forget" :disabled="disabled || loading" title="从本次列表隐藏，可从脚本库打开"
+          :aria-label="'隐藏已保存脚本 ' + item.name" @click="$emit('dismiss', item.id)"><X :size="12" /></button>
       </div>
-      <p v-if="!groups.some(g => g.items.length) && !savedItems.length">没有匹配的脚本</p>
+      <p v-if="!groups.some(g => g.items.length) && !savedItems.length">{{ search.trim() ? '没有匹配的脚本' : '暂无脚本' }}</p>
     </div>
     <button class="db-btn library" :disabled="disabled || loading" @click="$emit('library')"><BookOpen :size="13" />脚本库</button>
   </aside>
@@ -96,8 +103,11 @@ watch(() => props.current, () => {
 .script-line i { width: 5px; height: 5px; border-radius: 50%; background: #be751f; margin-left: auto; }
 .script-line:hover { background: #eef1fa; }
 .script-line [aria-current=true] { background: #ebe8ff; color: var(--accent-dark); font-weight: 600; }
-.script-line .forget { padding: 0 2px; visibility: hidden; }
-.script-line:is(:hover,:focus-within) .forget { visibility: visible; }
-.forget:hover { color: #a42a46; }
+.script-line .forget { flex-shrink: 0; padding: 0 2px; color: var(--muted); }
+.script-line .forget:enabled:hover { color: #a42a46; background: #fbe6ec; }
+.script-line button:disabled { cursor: default; opacity: .5; }
+@media (hover: hover) {
+  .script-line:not(:hover,:focus-within) .forget { visibility: hidden; }
+}
 .script-side .library { border-radius: 0; border-top: 1px solid var(--line); color: var(--accent-dark); }
 </style>

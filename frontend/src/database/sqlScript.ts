@@ -7,12 +7,16 @@ export interface Statement {
   end: number
   verb: string
   write: boolean
+  unsafeReplay?: boolean
   references: string[][]
   aliases?: { name: string, path: string[] }[]
 }
 
 const read = /^(SELECT|VALUES|SHOW|DESCRIBE|DESC|EXPLAIN|TABLE|WITH)$/
 const mutation = /^(CREATE|ALTER|RENAME|TRUNCATE|DROP|INSERT|UPDATE|DELETE|MERGE|REPLACE|UPSERT|CALL|EXEC|EXECUTE|COPY|INTO|LOCK|GRANT|REVOKE|SET|NEXTVAL|SETVAL)$/
+// A SELECT can change session state, take locks, use a sequence or write files.
+// This guard is for automatic repeats. It does not restrict deliberate runs.
+const sideEffect = /^(NEXTVAL|SETVAL|PG_(?:TRY_)?ADVISORY_\w+|PG_NOTIFY|PG_CANCEL_BACKEND|PG_TERMINATE_BACKEND|SET_CONFIG|GET_LOCK|RELEASE_LOCK|RELEASE_ALL_LOCKS|UPDLOCK|XLOCK|HOLDLOCK|FILE_WRITE|CSVWRITE|WRITEFILE|LOAD_EXTENSION|RUNSCRIPT|SHUTDOWN|OUTFILE|DUMPFILE)$/
 const hiveUnsafe = /^(TRANSFORM|USING|REFLECT|REFLECT2|JAVA_METHOD|IN_FILE|DFS|EXPORT|IMPORT|OVERWRITE)$/
 const ident = /[\p{L}_][\p{L}\p{N}_$#]*/uy
 const hashCommentIdent = /[\p{L}_][\p{L}\p{N}_$]*/uy
@@ -55,6 +59,7 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
   let path: string[] | undefined
   let component = false, executable = false, writes = false, block = false, level = 0
   let routine = false, afterEnd = false
+  let unsafeReplay = false, nextWord = false
   let inspection = false, gaussDefinition = false
   let readArgument: 'function' | 'object' | 'column' | undefined
 
@@ -71,8 +76,10 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
         write: writes || (!!readArgument && readArgument !== 'column') || (!read.test(words[0]) && !adminCheck) || (inspection && !olapInspection.test(words.join(' '))) ||
           (hive && sql.includes('${')),
         references: refs.filter(parts => parts.length), aliases })
+      if (unsafeReplay) statements[statements.length - 1].unsafeReplay = true
     }
     start = i = end
+    unsafeReplay = nextWord = false
     executable = writes = block = component = inspection = gaussDefinition = false
     readArgument = undefined
     words = []
@@ -119,6 +126,8 @@ export function splitSQL(text: string, language: EditorLanguage = 'sql', tokens?
   }
   function identifier(name: string, from: number, to: number, quoted = false) {
     const word = name.toUpperCase()
+    unsafeReplay ||= (nextWord && word === 'VALUE') || sideEffect.test(word)
+    nextWord = word === 'NEXT'
     // PostgreSQL folds bare names to lower case and preserves quoted ones.
     // Keep the distinction when both "Orders" and orders are present.
     if (postgres && !quoted) name = name.toLowerCase()

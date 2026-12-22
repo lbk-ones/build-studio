@@ -15,6 +15,8 @@ import Modal from '../components/Modal.vue'
 import ConnectionDialog from '../database/ConnectionDialog.vue'
 import SessionPanel from '../database/SessionPanel.vue'
 import SessionTabs from '../database/SessionTabs.vue'
+import RefreshTasks from '../database/RefreshTasks.vue'
+import { refreshTasks } from '../database/refreshTasks'
 import '../database/workbench.css'
 
 const props = defineProps<{ local?: boolean }>()
@@ -23,6 +25,12 @@ const store = useStudio()
 const route = useRoute()
 const active = ref(true)
 const expanded = ref(false)
+async function closeWindow() {
+  if (!store.info?.tray) { store.closeRequest = 'quit'; return }
+  refreshTasks.stopAll('窗口已隐藏')
+  try { await api.Quit('tray') }
+  catch (reason) { error.value = errorText(reason) }
+}
 function panelKey(event: KeyboardEvent) {
   if (!active.value || event.defaultPrevented || event.isComposing) return
   if (event.key === 'F11') {
@@ -181,13 +189,15 @@ onBeforeUnmount(() => {
         <Database :size="17" />{{ local ? '本地数据库' : 'Agent 数据库' }}<span v-if="sessions.length">{{ sessions.length }}</span>
       </button>
       <SessionTabs v-model="current" :active="active" :sessions="sessions" :agent-name="agentName" @disconnect="disconnect" />
+      <RefreshTasks v-if="active" />
       <button class="db-btn new-profile" @click="edit()"><Plus :size="15" />新建连接</button>
       <button class="db-btn" :title="expanded ? '退出全屏 (Esc)' : '全屏 (F11)'" :aria-label="expanded ? '退出全屏' : '全屏'" @click="expanded = !expanded">
         <Minimize2 v-if="expanded" :size="16" /><Maximize2 v-else :size="16" />
       </button>
       <div v-if="expanded" class="db-window-controls">
         <button class="db-btn" title="最小化" aria-label="最小化" @click="Window.Minimise()"><Minus :size="16" /></button>
-        <button class="db-btn quit" title="退出程序" aria-label="退出程序" @click="store.closeRequest = 'quit'"><X :size="16" /></button>
+        <button class="db-btn quit" :title="store.info?.tray ? '隐藏到托盘' : '退出程序'"
+          :aria-label="store.info?.tray ? '隐藏到托盘' : '退出程序'" @click="closeWindow"><X :size="16" /></button>
       </div>
     </header>
     <div v-if="error" class="database-error" role="alert">

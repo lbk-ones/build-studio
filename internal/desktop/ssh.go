@@ -54,8 +54,8 @@ func (s *Service) sshProgress(progress studio.SSHProgress) {
 
 // 只有原生文件对话框能指定本机读写路径，前端仅传递会话标识和远程路径。
 func (s *Service) SSHUpload(ctx context.Context, id, directory string) (bool, error) {
-	local, err := s.app.Dialog.OpenFile().SetTitle("上传文件到服务器").CanChooseFiles(true).
-		CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection()
+	local, err := dialogSelection(s.app.Dialog.OpenFile().SetTitle("上传文件到服务器").CanChooseFiles(true).
+		CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || local == "" {
 		return false, err
 	}
@@ -67,7 +67,7 @@ func (s *Service) SSHDownload(ctx context.Context, id, remote string) (bool, err
 	if !filepath.IsLocal(name) || name == "." || strings.ContainsAny(name, "\\:*?\"<>|\r\n\x00") {
 		name = "download"
 	}
-	local, err := s.app.Dialog.SaveFile().SetFilename(name).AttachToWindow(s.window).PromptForSingleSelection()
+	local, err := dialogSelection(s.app.Dialog.SaveFile().SetFilename(name).AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || local == "" {
 		return false, err
 	}

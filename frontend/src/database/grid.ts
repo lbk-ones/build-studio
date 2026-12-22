@@ -4,6 +4,8 @@ export type Point = { row: number; col: number }
 export type Rect = { top: number; left: number; bottom: number; right: number }
 export type CopyFormat = 'value' | 'header' | 'tsv' | 'csv' | 'json'
 export type LayoutColumn = { index: number; order: number; left: number; width: number; column: Column }
+export type SortDirection = 'ASC' | 'DESC'
+export type GridSort = { index: number; direction: SortDirection }
 export const gutter = 50
 export const headerHeight = 40
 export const rowHeight = 28
@@ -23,7 +25,7 @@ function textWidth(s: string) {
 }
 
 export function measuredWidth(column: Column, rows: Cell[][], index: number, max = 310) {
-  let width = Math.max(textWidth(column.name) + 44, textWidth(column.type) + 26, 96)
+  let width = Math.max(textWidth(column.name) + 50, textWidth(column.type) + 40, 96)
   for (const row of rows) {
     width = Math.max(width, textWidth(row[index] ?? 'NULL') + 22)
     if (width >= max) return max
@@ -64,6 +66,48 @@ export function rowWindow(count: number, top: number, height: number) {
   const start = Math.max(0, Math.floor(top / rowHeight) - 5)
   const limit = Math.min(count, Math.ceil((top + height) / rowHeight) + 5)
   return Array.from({ length: Math.max(0, limit - start) }, (_, i) => i + start)
+}
+
+export function numericColumn(column: Column) {
+  return [-6, 5, 4, -5, 2, 3, 6, 7, 8].includes(column.jdbcType) ||
+    /^(?:Nullable\()?(?:U?Int\d*|TinyInt|SmallInt|Integer|BigInt|LargeInt|Number|Numeric|Decimal\d*|Double|Real|Float\d*)\b/i.test(column.type)
+}
+
+const natural = new Intl.Collator('zh-CN', { numeric: true })
+const decimal = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/
+
+// Compare signed decimal strings without rounding 64-bit integers or expanding exponents.
+function numberKey(raw: string) {
+  const parts = decimal.exec(raw.trim())
+  if (!parts || !(parts[2] || parts[3])) return
+  const digits = (parts[2] + (parts[3] || '')).replace(/^0+/, '')
+  if (!digits) return { sign: 0, exponent: 0, digits: '' }
+  const exponent = digits.length - (parts[3]?.length ?? 0) + Number(parts[4] || 0)
+  if (!Number.isSafeInteger(exponent)) return
+  let end = digits.length
+  while (digits[end - 1] === '0') end--
+  return { sign: parts[1] === '-' ? -1 : 1, exponent, digits: digits.slice(0, end) }
+}
+
+// Never mutate the cursor's page. Repeated clicks can restore its original order
+// and navigation keeps using the server's cursor, even for non-replayable SQL.
+export function sortedPage(rows: Cell[][], columns: Column[], sort?: GridSort) {
+  if (!sort || !columns[sort.index]) return rows
+  const { index, direction } = sort
+  const numeric = numericColumn(columns[index])
+  const items = rows.map(row => {
+    const value = row[index]
+    return { row, value, key: numeric && value != null ? numberKey(value) : undefined }
+  })
+  items.sort((a, b) => {
+    if (a.value == null || b.value == null) return Number(a.value == null) - Number(b.value == null)
+    const x = a.key, y = b.key
+    const order = x && y ? x.sign - y.sign || x.sign * (x.exponent - y.exponent ||
+      (x.digits < y.digits ? -1 : x.digits > y.digits ? 1 : 0)) :
+      x || y ? (x ? -1 : 1) : natural.compare(a.value, b.value)
+    return direction === 'ASC' ? order : -order
+  })
+  return items.map(item => item.row)
 }
 
 export function searchRows(rows: Cell[][], fields: LayoutColumn[], keyword: string) {
@@ -158,7 +202,7 @@ export function selectionStats(rows: Cell[][]) {
     const s = cell.trim()
     if (!s) { blanks++; continue }
     if (s.length > 256) continue
-    const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/.exec(s)
+    const m = decimal.exec(s)
     if (!m || !(m[2] || m[3]) || Math.abs(Number(m[4] || 0)) > 256) continue
     const places = (m[3]?.length ?? 0) - Number(m[4] || 0)
     if (places > scale) {

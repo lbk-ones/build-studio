@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, ListTree, LoaderCircle, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
+import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, DatabaseZap, ListTree, LoaderCircle, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { Session, Tab } from './workspace'
-import { sqlEngine } from './dialect'
-import { touch } from './paging'
+import { baseTable, sqlEngine } from './dialect'
+import { touch, type Result } from './paging'
+import RefreshControl from './RefreshControl.vue'
 import DataGrid from './DataGrid.vue'
 
 const props = defineProps<{
@@ -15,13 +16,19 @@ const props = defineProps<{
   fullscreen: boolean
   collapsed: boolean
   waiting?: boolean
+  active?: boolean
+  cancelled?: boolean
+  refreshing?: boolean
+  refreshResult?: (entry: Result, signal: AbortSignal, editing: () => boolean) => Promise<boolean>
 }>()
 const emit = defineEmits<{
   close: [index: number]
   flip: [step: 1 | -1]
   refresh: []
+  mock: []
   sql: [text: string]
   sort: [clause: string]
+  applySort: [clause: string]
   filter: [clause: string]
   running: [active: boolean]
   transaction: [active: boolean]
@@ -30,6 +37,7 @@ const emit = defineEmits<{
   structure: [path?: string[]]
 }>()
 const strip = ref<HTMLElement>()
+const grid = ref<InstanceType<typeof DataGrid>>()
 const result = computed(() => props.tab.results[props.tab.selected])
 const page = computed(() => result.value?.pages[result.value.page])
 const data = computed(() => page.value?.response)
@@ -63,7 +71,7 @@ watch(() => result.value?.id, () => {
           <Table2 v-else-if="item.pages[item.page]?.response.columns.length" :size="13" />
           <CheckCircle2 v-else :size="13" />
           {{ item.title }}
-          <button v-if="tab.kind === 'query'" class="db-btn" :disabled="busy" title="关闭此结果并释放游标" aria-label="关闭结果" @click.stop="emit('close', i)"><X :size="12" /></button>
+          <button v-if="tab.kind === 'query'" class="db-btn" :disabled="busy && !refreshing" title="关闭此结果并释放游标" aria-label="关闭结果" @click.stop="emit('close', i)"><X :size="12" /></button>
         </div>
       </div>
       <span v-else class="result-label"><Table2 :size="14" />查询结果</span>
@@ -72,6 +80,13 @@ watch(() => result.value?.id, () => {
         <span v-if="data?.columns.length">{{ data.columns.length }} 列</span>
         <Clock3 :size="12" />{{ result.duration.toLocaleString() }} ms
       </div>
+      <RefreshControl v-if="refreshResult && result?.refresh && data?.columns.length && !changedDialect && !collapsed && active"
+        :key="result.id" :active="active" :result="result" :tab="tab" :session="session" :refresh="refreshResult"
+        :busy="busy" :cancelled="cancelled" :editing="!!grid?.editing" />
+      <button v-if="tab.kind === 'table' && baseTable(tab.table) && !session.profile.readOnly && !session.connection.readOnly"
+        class="db-btn" :disabled="blocked || busy" title="批量生成模拟数据，预览后确认写入" aria-label="插入 Mock 数据" @click="emit('mock')">
+        <DatabaseZap :size="14" />Mock 数据
+      </button>
       <el-dropdown v-if="references.length > 1" trigger="click" :disabled="blocked">
         <button class="db-btn" :disabled="blocked"><ListTree :size="14" />查看结构<ChevronDown :size="12" /></button>
         <template #dropdown>
@@ -104,13 +119,14 @@ watch(() => result.value?.id, () => {
       <details><summary>查看提交的 SQL</summary><pre>{{ result.sql }}</pre></details>
     </div>
     <div v-else-if="data?.columns.length && page" class="grid-host">
-      <DataGrid :key="result.id" :result="data" :profile="session.profile" :session-id="session.connection.sessionId"
+      <DataGrid ref="grid" :key="result.id" :result="data" :profile="session.profile" :session-id="session.connection.sessionId"
         :table="tab.kind === 'table' && !changedDialect ? tab.table : undefined" :description="tab.description"
-        :source-sql="result.title === '执行计划' || changedDialect ? '' : result.sql" :busy="busy"
+        :source-sql="result.title === '执行计划' || changedDialect ? '' : result.sql" :busy="busy" :references="references"
         :page="page.number" :can-previous="result.page > 0" :in-transaction="session.transaction"
         @refresh="emit('refresh')" @next="emit('flip', 1)" @previous="emit('flip', -1)"
         @sql="text => emit('sql', text)" @running="active => emit('running', active)"
         @sort="clause => emit('sort', clause)" @filter="clause => emit('filter', clause)"
+        @apply-sort="clause => emit('applySort', clause)"
         @transaction="active => emit('transaction', active)" />
     </div>
     <div v-else-if="data" class="result-info">

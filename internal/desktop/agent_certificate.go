@@ -17,8 +17,8 @@ func (s *Service) GenerateAgentCertificate(host string) (*studio.AgentCertificat
 	if err != nil {
 		return nil, err
 	}
-	dir, err := s.app.Dialog.OpenFile().SetTitle("选择 Agent 证书和私钥的保存目录").
-		CanChooseFiles(false).CanChooseDirectories(true).AttachToWindow(s.window).PromptForSingleSelection()
+	dir, err := dialogSelection(s.app.Dialog.OpenFile().SetTitle("选择 Agent 证书和私钥的保存目录").
+		CanChooseFiles(false).CanChooseDirectories(true).AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || dir == "" {
 		return nil, err
 	}
@@ -64,9 +64,9 @@ func (s *Service) RestartAgent(ctx context.Context, request studio.AgentUpdateRe
 
 // PickAgentCertificate 只导入服务器的公钥证书。
 func (s *Service) PickAgentCertificate() (*studio.AgentCertificate, error) {
-	path, err := s.app.Dialog.OpenFile().SetTitle("选择 Agent 服务器证书 server.crt").
+	path, err := dialogSelection(s.app.Dialog.OpenFile().SetTitle("选择 Agent 服务器证书 server.crt").
 		AddFilter("PEM 服务器证书", "*.crt;*.pem;*.cer").CanChooseFiles(true).
-		CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection()
+		CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || path == "" {
 		return nil, err
 	}

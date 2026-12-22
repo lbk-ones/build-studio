@@ -67,5 +67,5 @@ func (s *Service) DatabaseDeleteScript(ctx context.Context, profileID, id, revis
 }
 
 func (s *Service) DatabasePickFile() (string, error) {
-	return s.app.Dialog.OpenFile().SetTitle("选择本机数据库文件").CanChooseFiles(true).CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection()
+	return dialogSelection(s.app.Dialog.OpenFile().SetTitle("选择本机数据库文件").CanChooseFiles(true).CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection())
 }

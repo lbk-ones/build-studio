@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Braces, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns3, Copy, CopyPlus,
+import { ArrowDown, ArrowUp, ArrowUpDown, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns3, Copy, CopyPlus,
   Download, Eye, EyeOff, FileText, KeyRound, Maximize2, Pencil, Pin, PinOff, Plus, RefreshCw, Search,
   Sigma, Table2, Trash2, Upload, X } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
@@ -8,18 +8,19 @@ import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject, Profile, Response } from './api'
 import { baseTable, quote, sqlEngine, tableSQL, viewKind } from './dialect'
 import { columnWindow, copyRange, filterDraft, gridLayout, gutter, headerHeight, inside, measuredWidth, rectangle,
-  prettyJSON, rowHeight, rowWindow, searchRows, selectionStats, type CopyFormat, type LayoutColumn, type Point } from './grid'
-import { editBlock, type EditMode } from './gridEdit'
+  prettyJSON, rowHeight, rowWindow, searchRows, selectionStats, sortedPage, type CopyFormat, type GridSort, type LayoutColumn, type Point } from './grid'
+import { appliedOrder, copyInserts, tableOrder } from './gridSql'
+import { editBlock, generated, type EditMode } from './gridEdit'
 import GridRowEditor from './GridRowEditor.vue'
 import TransferDialog from './TransferDialog.vue'
 
 const props = defineProps<{
   result: Response; profile: Profile; sessionId: string; table?: DBObject; description?: Response
-  sourceSql?: string; busy: boolean; page: number; canPrevious: boolean; inTransaction: boolean
+  sourceSql?: string; references?: string[][]; busy: boolean; page: number; canPrevious: boolean; inTransaction: boolean
 }>()
 const emit = defineEmits<{
   next: []; previous: []; refresh: []; sql: [text: string]; running: [active: boolean]; transaction: [active: boolean]
-  sort: [clause: string]; filter: [clause: string]
+  sort: [clause: string]; applySort: [clause: string]; filter: [clause: string]
 }>()
 const store = useStudio()
 const databaseActive = inject('databaseActive', computed(() => true))
@@ -44,17 +45,24 @@ const statsOpen = ref(false)
 const pretty = ref(true)
 const transfer = ref<'import' | 'export'>()
 const editing = ref<EditMode>()
+const insertTarget = ref<string>()
+const targetPath = computed(() => insertTarget.value?.split('.').map(part => part.trim()))
+const pageSort = ref<GridSort>()
+const engine = computed(() => sqlEngine(props.profile, props.result.compatibility))
+const activeSort = computed(() => props.table ? appliedOrder(engine.value, props.sourceSql || '', props.result.columns) : pageSort.value)
+const rows = computed(() => props.table ? props.result.rows : sortedPage(props.result.rows, props.result.columns, pageSort.value))
+const displayed = computed(() => rows.value === props.result.rows ? props.result : { ...props.result, rows: rows.value })
 const menu = ref<{ x: number; y: number }>()
 const anchor = ref<Point>({ row: 0, col: 0 })
 const focus = ref<Point>({ row: 0, col: 0 })
 const focused = computed(() => layout.value.fields[focus.value.col])
-const cell = computed(() => props.result.rows[focus.value.row]?.[focused.value?.index])
+const cell = computed(() => rows.value[focus.value.row]?.[focused.value?.index])
 const range = computed(() => rectangle(anchor.value, focus.value))
 const selection = computed(() => {
   const { top, left, bottom, right } = range.value
   const fields = layout.value.fields.slice(left, right + 1)
   return { columns: fields.map(field => field.column.name),
-    rows: props.result.rows.slice(top, bottom + 1).map(row => fields.map(field => row[field.index])) }
+    rows: rows.value.slice(top, bottom + 1).map(row => fields.map(field => row[field.index])) }
 })
 const layout = computed(() => gridLayout(props.result.columns, widths.value, hidden.value, pin.value, pos.width))
 const stats = computed(() => selectionStats(selection.value.rows))
@@ -67,9 +75,8 @@ const writable = computed(() => baseTable(props.table)
 const metadata = computed(() => props.description?.columns ?? [])
 const ready = computed(() => !!writable.value && metadata.value.length > 0 && !props.description?.truncated)
 const byName = computed(() => new Map(metadata.value.map(col => [col.name, col])))
-const engine = computed(() => sqlEngine(props.profile, props.result.compatibility))
 const blocked = computed(() => editBlock(engine.value, metadata.value, props.result, focus.value.row))
-const hitList = computed(() => searchRows(props.result.rows, layout.value.fields, filter.value))
+const hitList = computed(() => searchRows(rows.value, layout.value.fields, filter.value))
 const namedColumns = computed(() => {
   const q = columnQuery.value.trim().toLowerCase()
   return props.result.columns.map((column, index) => ({ column, index }))
@@ -81,7 +88,9 @@ const listed = computed(() => {
 })
 const jsonText = computed(() => prettyJSON(cell.value ?? ''))
 
-let dragging = false
+const dragging = ref(false)
+defineExpose({ editing: computed(() => !!(editing.value || transfer.value || inspecting.value || statsOpen.value ||
+  menu.value || insertTarget.value !== undefined || dragging.value)) })
 let resizing: { index: number; origin: number; width: number } | undefined
 let searchTimer: ReturnType<typeof setTimeout>
 let observer: ResizeObserver | undefined
@@ -93,7 +102,7 @@ function dragColumn(event: PointerEvent) {
   if (!resizing) return
   widths.value[resizing.index] = Math.min(1200, Math.max(74, resizing.width + event.clientX - resizing.origin))
 }
-function stopDrag() { dragging = false; resizing = undefined }
+function stopDrag() { dragging.value = false; resizing = undefined }
 function onOutside(e: Event) {
   if (!(e.target as Element)?.closest?.('.grid-menu, .copy-trigger')) menu.value = undefined
 }
@@ -139,7 +148,7 @@ function select(row: number, col: number, event?: PointerEvent) {
   if (event && event.button !== 0) return
   viewport.value?.focus({ preventScroll: true })
   place({ row, col }, event?.shiftKey)
-  dragging = !!event
+  dragging.value = !!event
 }
 function whole(row = -1, col = -1) {
   viewport.value?.focus({ preventScroll: true })
@@ -193,8 +202,11 @@ watch(keyword, text => {
 })
 watch(columnQuery, () => { if (columnList.value) columnList.value.scrollTop = 0; columnTop.value = 0 })
 watch(hitList, hits => { if (match.value >= hits.length) match.value = 0 })
-watch(() => props.result, (result, previous) => {
-  if (!previous || previous.columns.length !== result.columns.length || result.columns.some((c, i) => c.name !== previous.columns[i].name)) {
+watch([() => props.result, () => props.page], ([result, page], [previous, previousPage]) => {
+  const sameColumns = previous && previous.columns.length === result.columns.length &&
+    result.columns.every((c, i) => c.name === previous.columns[i].name)
+  if (!sameColumns) {
+    pageSort.value = undefined
     const sample = result.rows.slice(0, 40)
     widths.value = result.columns.map((column, i) => measuredWidth(column, sample, i))
     hidden.value.clear()
@@ -203,6 +215,14 @@ watch(() => props.result, (result, previous) => {
   menu.value = undefined
   statsOpen.value = false
   inspecting.value = false
+  if (sameColumns && page === previousPage) {
+    // Periodic refresh replaces this page in place. Keep the viewport and
+    // selection, clamping both ends when rows have disappeared.
+    const end = focus.value
+    place(anchor.value)
+    place(end, true)
+    return
+  }
   if (viewport.value) viewport.value.scrollTop = 0
   place({ row: 0, col: focus.value.col })
   match.value = 0
@@ -211,9 +231,44 @@ watch(() => props.result, (result, previous) => {
 async function copy(format: CopyFormat = 'value', data?: string) {
   menu.value = undefined
   try {
-    await copyText(data ?? copyRange(props.result.rows, layout.value.fields, range.value, format))
+    await copyText(data ?? copyRange(rows.value, layout.value.fields, range.value, format))
     store.tell('已复制到剪贴板')
   } catch (error) { store.tell(errorText(error)) }
+}
+async function insert(path?: string[]) {
+  menu.value = undefined
+  const target = props.table ?? path ?? (props.references?.length === 1 ? props.references[0] : undefined)
+  if (!target) { insertTarget.value = ''; return }
+  try {
+    const fields = layout.value.fields.slice(range.value.left, range.value.right + 1).map(({ column }) => {
+      const field = (props.table && byName.value.get(column.name)) || column
+      return { ...column, generated: generated(engine.value, field), autoIncrement: field.autoIncrement }
+    })
+    const selected = selection.value.rows
+    const { sql, omitted } = copyInserts(engine.value, target, fields, selected, props.result.truncated)
+    await copyText(sql)
+    insertTarget.value = undefined
+    store.tell('已复制 ' + selected.length + ' 条 INSERT' + (omitted ? '，已跳过 ' + omitted + ' 个自动生成列' : ''))
+  } catch (error) { store.tell(errorText(error)) }
+}
+function nextDirection(field: LayoutColumn) {
+  const direction = activeSort.value?.index === field.index ? activeSort.value.direction : undefined
+  return direction === 'ASC' ? 'DESC' : direction === 'DESC' ? undefined : 'ASC'
+}
+function sortLabel(field: LayoutColumn) {
+  const next = nextDirection(field)
+  return (props.table ? '全表' : '当前页') + (next === 'ASC' ? '升序' : next === 'DESC' ? '降序' : '取消排序') + ' · ' + field.column.name
+}
+function sortColumn(field: LayoutColumn) {
+  const next = nextDirection(field)
+  if (props.table) {
+    if (!props.busy) emit('applySort', next ? tableOrder(engine.value, field.column.name, next, metadata.value) : '')
+    return
+  }
+  pageSort.value = next && { index: field.index, direction: next }
+  place({ row: 0, col: field.order }, false, true)
+  match.value = 0
+  if (filter.value) find(0)
 }
 function openMenu(event: MouseEvent, row?: number, col?: number) {
   if (row !== undefined && col !== undefined && !inside(range.value, row, col)) select(row, col)
@@ -309,6 +364,7 @@ function draft(direction?: 'ASC' | 'DESC') {
           <div class="heads" role="row">
             <button class="gutter corner" title="选择全部 · Ctrl+A" @click="whole()"><Table2 :size="14" /></button>
             <div v-for="f in visible" :key="f.index" class="field head" role="columnheader" :aria-colindex="f.order+1"
+              :aria-sort="activeSort?.index !== f.index ? 'none' : activeSort.direction === 'ASC' ? 'ascending' : 'descending'"
               :class="{ pinned: f.index === pin, marked: f.order >= range.left && f.order <= range.right }"
               :style="fieldStyle(f)" :title="[f.column.name, f.column.type, byName.get(f.column.name)?.comment].filter(Boolean).join(' · ')"
               @click="whole(-1, f.order)" @contextmenu.prevent="whole(-1, f.order); openMenu($event)">
@@ -317,6 +373,12 @@ function draft(direction?: 'ASC' | 'DESC') {
               </b>
               <small>{{ f.column.type }}</small>
               <button :aria-label="'复制列名 ' + f.column.name" title="复制列名" class="copy-name" @click.stop="copy('header', f.column.name)"><Copy :size="12" /></button>
+              <button :aria-label="sortLabel(f)" :title="sortLabel(f)" class="sort-column" :class="{ active: activeSort?.index === f.index }"
+                :disabled="!!table && busy" @click.stop="sortColumn(f)" @keydown.enter.stop>
+                <ArrowUpDown v-if="activeSort?.index !== f.index" :size="13" />
+                <ArrowUp v-else-if="activeSort.direction === 'ASC'" :size="14" />
+                <ArrowDown v-else :size="14" />
+              </button>
               <div class="resize" title="拖动调整列宽，双击自适应" @click.stop
                 @pointerdown.stop.prevent="resizing = { index: f.index, width: f.width, origin: $event.clientX }"
                 @dblclick.stop="widths[f.index] = measuredWidth(f.column, result.rows, f.index, 780)" />
@@ -327,11 +389,11 @@ function draft(direction?: 'ASC' | 'DESC') {
             <button class="gutter" :class="{ marked: row >= range.top && row <= range.bottom }" @click="whole(row)">{{ row + 1 }}</button>
             <div v-for="f in visible" :key="f.index" role="gridcell" :aria-colindex="f.order+1" class="field value"
               :aria-selected="inside(range, row, f.order)" :style="fieldStyle(f)"
-              :class="{ pinned: f.index === pin, current: focus.row === row && focus.col === f.order, nil: result.rows[row][f.index] === null,
-                found: filter && (result.rows[row][f.index] ?? 'NULL').toLowerCase().includes(filter.toLowerCase()) }"
+              :class="{ pinned: f.index === pin, current: focus.row === row && focus.col === f.order, nil: rows[row][f.index] === null,
+                found: filter && (rows[row][f.index] ?? 'NULL').toLowerCase().includes(filter.toLowerCase()) }"
               @pointerdown.prevent="select(row, f.order, $event)" @pointerenter="dragging && place({ row, col: f.order }, true)"
               @contextmenu.prevent="openMenu($event, row, f.order)" @dblclick="inspecting = true">
-              {{ result.rows[row][f.index] === null ? 'NULL' : result.rows[row][f.index]?.slice(0, 500) }}
+              {{ rows[row][f.index] === null ? 'NULL' : rows[row][f.index]?.slice(0, 500) }}
             </div>
           </div>
         </div>
@@ -370,6 +432,9 @@ function draft(direction?: 'ASC' | 'DESC') {
     </div>
     <footer class="grid-footer">
       <span>本页 {{ result.rows.length.toLocaleString() }} 行 · {{ layout.fields.length }} 列</span>
+      <span v-if="activeSort" class="light" :title="table ? '按当前筛选范围在数据库中排序' : '每页单独排序，不改变查询和翻页顺序'">
+        {{ table ? '全表' : '当前页' }}{{ activeSort.direction === 'ASC' ? '升序' : '降序' }}
+      </span>
       <button v-if="hasRows" title="查看选区统计" aria-label="查看选区统计" @click="statsOpen = true">
         <Sigma :size="13" /><span class="selection-count">{{ range.bottom - range.top + 1 }} × {{ range.right - range.left + 1 }} 已选</span>
       </button>
@@ -382,7 +447,7 @@ function draft(direction?: 'ASC' | 'DESC') {
       <span>第 {{ page }} 页</span>
       <button title="下一页" aria-label="下一页" :disabled="busy || !result.more" @click="emit('next')"><ChevronRight :size="15" /></button>
     </footer>
-    <div v-if="menu" class="grid-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px' }">
+    <div v-if="menu" class="grid-menu" :style="{ left: menu.x + 'px', top: menu.y + 'px', maxHeight: 'calc(100% - ' + menu.y + 'px)' }">
       <template v-if="table && focused">
         <button :disabled="busy || !hasRows || result.truncated || range.left !== range.right" @click="draft()">用选中值填入筛选条件</button>
         <div class="sort-actions">
@@ -391,6 +456,7 @@ function draft(direction?: 'ASC' | 'DESC') {
         </div>
       </template>
       <button :disabled="!hasRows" @click="copy()"><Copy :size="13" />复制选区 <kbd>Ctrl+C</kbd></button>
+      <button :disabled="!hasRows" title="仅复制当前页选区，每行一条语句" @click="insert()">复制为 INSERT 语句</button>
       <button @click="copy('header')">复制所选列名</button>
       <button @click="copy('header', result.columns.map(c => c.name).join(', '))">复制所有列名</button>
       <button @click="copy('tsv')">含表头复制 <kbd>Ctrl+Shift+C</kbd></button>
@@ -401,6 +467,18 @@ function draft(direction?: 'ASC' | 'DESC') {
       <button v-if="focused" @click="togglePin(focused.index)">{{ pin === focused.index ? '取消固定' : '固定当前列' }}</button>
       <button v-if="focused && layout.fields.length > 1" @click="toggleColumn(focused.index); menu = undefined">隐藏当前列</button>
     </div>
+    <Modal v-if="insertTarget !== undefined && databaseActive" title="复制为 INSERT 语句" @close="insertTarget = undefined">
+      <p>选区共 {{ selection.rows.length }} 行、{{ selection.columns.length }} 列。请确认目标表，列名将使用结果集的列名。</p>
+      <div v-if="references?.length" class="insert-choices">
+        <el-button v-for="path in references" :key="JSON.stringify(path)" @click="insert(path)">{{ path.join('.') }}</el-button>
+      </div>
+      <el-input v-model="insertTarget" placeholder="输入目标表名，可用点分隔路径，无需引号" aria-label="目标表名"
+        @keydown.enter.prevent="insertTarget?.trim() && insert(targetPath)" />
+      <template #footer>
+        <el-button @click="insertTarget = undefined">取消</el-button>
+        <el-button type="primary" :disabled="!insertTarget.trim()" @click="insert(targetPath)">复制 INSERT</el-button>
+      </template>
+    </Modal>
     <Modal v-if="statsOpen && databaseActive" title="选区统计" @close="statsOpen = false">
       <dl class="grid-stats">
         <dt>单元格</dt><dd>{{ stats.total.toLocaleString() }}</dd>
@@ -438,7 +516,7 @@ function draft(direction?: 'ASC' | 'DESC') {
     <GridRowEditor v-if="editing && table" :mode="editing" :result="result" :row="focus.row" :table="table"
       :columns="metadata" :session-id="sessionId" :profile="profile" :in-transaction="inTransaction"
       @running="emit('running', $event)" @transaction="emit('transaction', $event)" @saved="saved" @close="editing = undefined" />
-    <TransferDialog v-if="transfer" :mode="transfer" :profile="profile" :session-id="sessionId" :result="result"
+    <TransferDialog v-if="transfer" :mode="transfer" :profile="profile" :session-id="sessionId" :result="displayed"
       :source-sql="sourceSql || ''" :selection="selection" :columns="metadata" :table="table" :in-transaction="inTransaction"
       @running="emit('running', $event)" @transaction="emit('transaction', $event)" @saved="saved" @close="transfer = undefined" />
   </section>
@@ -475,13 +553,18 @@ function draft(direction?: 'ASC' | 'DESC') {
 .data-row:hover { background: #f4f7ff; }
 .field { position: absolute; top: 0; height: 100%; padding: 0 9px; border-right: 1px solid #e5e8f2; overflow: hidden; }
 .pinned { z-index: 2; border-right: 1px solid #c6ccdc; background: inherit; box-shadow: 3px 0 5px #20254809; }
-.head { padding-top: 3px; text-align: left; cursor: pointer; }
+.head { padding-top: 3px; padding-right: 28px; text-align: left; cursor: pointer; }
 .head b { display: flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; }
 .head .key { color: #b87913; flex-shrink: 0; }
 .head b span, .head small, .jump span, .jump small { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .head small, .jump small { color: var(--muted); font-size: 10px; margin-top: 1px; }
-.db-grid .head button.copy-name { display: none; position: absolute; right: 4px; top: 5px; background: #f4f6fa; }
-.head:hover b { padding-right: 18px; }
+.db-grid .head button.copy-name, .db-grid .head button.sort-column {
+  position: absolute; top: 8px; min-width: 21px; height: 24px; padding: 0 3px;
+}
+.db-grid .head button.sort-column { right: 5px; color: #828da4; }
+.db-grid .head button.sort-column.active { color: var(--accent-dark); background: #e2dcff; }
+.db-grid .head button.copy-name { display: none; right: 26px; background: inherit; }
+.head:hover b, .head:hover small { padding-right: 20px; }
 .db-grid .head:hover button.copy-name { display: flex; }
 .resize { position: absolute; top: 0; right: 0; bottom: 0; width: 5px; cursor: col-resize; touch-action: none; }
 .resize:hover { background: #b9b4f5; }
@@ -522,6 +605,8 @@ function draft(direction?: 'ASC' | 'DESC') {
 }
 .db-grid .grid-menu button { justify-content: flex-start; height: 29px; }
 .sort-actions { display: flex; gap: 6px; border-bottom: 1px solid var(--line); }
+.insert-choices { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; max-height: 28vh; overflow: auto; }
+.insert-choices .ep-button { margin: 0; max-width: 100%; overflow: hidden; }
 kbd { margin-left: auto; font: 10px Inter, sans-serif; color: var(--muted); }
 .viewer-meta { gap: 12px; font-size: 12px; color: var(--muted); padding: 0; }
 .viewer { margin: 10px 0 0; padding: 14px; border-radius: 6px; border: 1px solid var(--line); background: #f7f8fc; min-height: 160px; max-height: 53vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
@@ -529,6 +614,8 @@ kbd { margin-left: auto; font: 10px Inter, sans-serif; color: var(--muted); }
   .tools { gap: 1px; padding-inline: 4px; }
   .db-grid .tools button { padding-inline: 4px; }
   .selection-count { display: none; }
+  .grid-footer { gap: 4px; }
+  .grid-footer .warn, .grid-footer .light { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .navigator { flex-basis: min(232px,65%); }
 }
 </style>

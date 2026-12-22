@@ -233,7 +233,7 @@ async function install() {
     await operation
     await refresh()
     if (driver.value?.installed) success.value = '驱动已下载到' + location.value + '并通过校验'
-  } catch (e) { problem.value = errorText(e) }
+  } catch (e) { if (!(e instanceof Error && e.name === 'CancelError')) problem.value = errorText(e) }
   finally { busy.value = ''; abort = undefined }
 }
 async function irisTerms() {
@@ -258,7 +258,7 @@ async function act(action: 'save' | 'test' | 'connect') {
     } else {
       emit('saved', await db.save(settings), action === 'connect')
     }
-  } catch (e) { problem.value = errorText(e) }
+  } catch (e) { if (!(e instanceof Error && e.name === 'CancelError')) problem.value = errorText(e) }
   finally { busy.value = ''; abort = undefined }
 }
 async function pickFile() {

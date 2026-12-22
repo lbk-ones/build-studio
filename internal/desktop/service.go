@@ -92,8 +92,8 @@ func (s *Service) SetBuildTimeoutMinutes(ctx context.Context, minutes int) error
 // PickFolder 在主窗口上打开原生目录选择框，供导入本地项目时选择一个目录。
 // 返回选择的路径或对话框错误，后续由 Import 校验目录并登记项目。
 func (s *Service) PickFolder() (string, error) {
-	return s.app.Dialog.OpenFile().SetTitle("选择项目目录").CanChooseFiles(false).
-		CanChooseDirectories(true).AttachToWindow(s.window).PromptForSingleSelection()
+	return dialogSelection(s.app.Dialog.OpenFile().SetTitle("选择项目目录").CanChooseFiles(false).
+		CanChooseDirectories(true).AttachToWindow(s.window).PromptForSingleSelection())
 }
 
 // Quit 根据前端提交的 action 处理关窗操作。tray 在启用托盘时隐藏窗口，后台任务继续运行。
@@ -294,8 +294,8 @@ func (s *Service) ReadLog(id string, offset int64) (studio.LogPage, error) {
 // ExportLog 打开绑定主窗口的保存对话框，取执行 ID 的前八个字符生成默认 TXT 文件名。
 // 对话框返回空路径时结束操作。选定路径后，由核心服务将日志导出到新文件。
 func (s *Service) ExportLog(id string) error {
-	path, err := s.app.Dialog.SaveFile().SetFilename("build-" + id[:min(len(id), 8)] + ".txt").
-		AttachToWindow(s.window).PromptForSingleSelection()
+	path, err := dialogSelection(s.app.Dialog.SaveFile().SetFilename("build-" + id[:min(len(id), 8)] + ".txt").
+		AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || path == "" {
 		return err
 	}
@@ -353,8 +353,8 @@ func (s *Service) openFolder(path string) error {
 }
 
 func (s *Service) ExportEnvironment(ctx context.Context, password string) (bool, error) {
-	path, err := s.app.Dialog.SaveFile().SetFilename("BuildStudio-environment.zip").
-		AddFilter("Build Studio 环境备份", "*.zip").AttachToWindow(s.window).PromptForSingleSelection()
+	path, err := dialogSelection(s.app.Dialog.SaveFile().SetFilename("BuildStudio-environment.zip").
+		AddFilter("Build Studio 环境备份", "*.zip").AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || path == "" {
 		return false, err
 	}
@@ -366,8 +366,8 @@ func (s *Service) ExportEnvironment(ctx context.Context, password string) (bool,
 }
 
 func (s *Service) ImportEnvironment(ctx context.Context, password string) (bool, error) {
-	path, err := s.app.Dialog.OpenFile().SetTitle("导入环境配置").
-		AddFilter("Build Studio 环境备份", "*.zip").AttachToWindow(s.window).PromptForSingleSelection()
+	path, err := dialogSelection(s.app.Dialog.OpenFile().SetTitle("导入环境配置").
+		AddFilter("Build Studio 环境备份", "*.zip").AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || path == "" {
 		return false, err
 	}

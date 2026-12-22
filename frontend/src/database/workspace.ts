@@ -80,15 +80,16 @@ export function useWorkspace(session: Session) {
   const scripts = computed(() => tabs.value.filter(item => item.kind === 'query'))
   const sessionScripts = computed(() => [...scripts.value, ...closedScripts.value])
   const current = ref(0)
-  const tab = computed(() => tabs.value.find(item => item.id === current.value)!)
-  const sourceScript = computed(() => sessionScripts.value.find(item => item.id === tab.value.sourceScriptId))
-  const result = computed(() => tab.value.results[tab.value.selected])
+  const tab = computed(() => tabs.value.find(item => item.id === current.value))
+  const sourceScript = computed(() => sessionScripts.value.find(item => item.id === tab.value?.sourceScriptId))
+  const result = computed(() => tab.value?.results[tab.value.selected])
   const page = computed(() => result.value?.pages[result.value.page])
   const history = ref<QueryLog[]>([])
   const pageSize = ref(50)
   const timeout = ref(60)
   const gridBusy = ref(false)
   const cancelled = ref(false)
+  const refreshing = ref(false)
   const metadataBusy = ref(0)
   const issue = ref('')
   const objectsRevision = ref(0)
@@ -110,14 +111,13 @@ export function useWorkspace(session: Session) {
       filter: '', order: '', detail: 'columns', error: '', origin: origin || (sql ? sessionScope(session) : ''),
     })
     current.value = id
-    return tab.value
+    return tab.value!
   }
   newTab('query')
-  const editor = shallowRef(tab.value)
+  const editor = shallowRef<Tab | undefined>(tab.value)
 
   watch(tab, item => {
-    if (item.kind === 'query') editor.value = item
-    else if (!tabs.value.includes(editor.value)) editor.value = tabs.value.find(t => t.kind === 'query') ?? item
+    if (item?.kind === 'query') editor.value = item
     if (result.value) touch(result.value)
   }, { flush: 'sync' })
   watch(() => sessionScripts.value.some(hasDraft),
@@ -125,12 +125,14 @@ export function useWorkspace(session: Session) {
 
   // Each connection owns a single JDBC session. Serialize metadata, cursor
   // cleanup and foreground requests without blocking work on other connections.
-  function request(req: Request) {
+  function request(req: Request, signal?: AbortSignal) {
     const sessionId = session.connection.sessionId
     const send = async () => {
       if (disposed || session.expired || session.closing || sessionId !== session.connection.sessionId)
         throw new Error('会话已关闭，请重新连接')
-      if (cancelled.value && req.action !== 'release') throw new Error('已停止执行')
+      if (signal?.aborted || (cancelled.value && req.action !== 'release')) throw new Error('已停止执行')
+      const abort = () => { void stop() }
+      signal?.addEventListener('abort', abort, { once: true })
       try {
         const response = await db.run(sessionId, req)
         if (sessionId !== session.connection.sessionId || disposed || session.expired) throw new Error('会话已失效')
@@ -143,7 +145,7 @@ export function useWorkspace(session: Session) {
           session.transaction = error.result.inTransaction
         }
         throw error
-      }
+      } finally { signal?.removeEventListener('abort', abort) }
     }
     const pending = queue.then(send)
     queue = pending.catch(() => {})
@@ -203,10 +205,9 @@ export function useWorkspace(session: Session) {
       for (const entry of item.results) dropCursor(entry, '脚本已重新打开，请重新执行以继续翻页')
       closedScripts.value.unshift(item)
     }
-    if (tabs.value.length === 1) newTab('query')
-    if (tab.value === item) current.value = (tabs.value[index + 1] ?? tabs.value[index - 1]).id
+    if (tab.value === item) current.value = tabs.value[index + 1]?.id ?? tabs.value[index - 1]?.id ?? 0
     tabs.value.splice(index, 1)
-    if (editor.value === item) editor.value = tabs.value.find(t => t.kind === 'query') ?? tab.value
+    if (editor.value === item) editor.value = scripts.value[0]
   }
   function forgetScript(item: Tab) {
     const index = closedScripts.value.indexOf(item)
@@ -218,7 +219,21 @@ export function useWorkspace(session: Session) {
     else item.selected = Math.max(0, Math.min(item.selected, item.results.length - 1))
   }
 
+  let columnRevision = 0
+  function invalidateFolder(kind: string) {
+    columnRevision++
+    columns.value = new Map()
+    for (const item of tabs.value) {
+      if (!item.table || item.table.type.toUpperCase().replace(/^BASE TABLE$/, 'TABLE') !== kind) continue
+      item.ddl = undefined
+      if (item.kind === 'object') {
+        item.description = undefined
+        if (item === tab.value) void inspect(item, item.detail, true)
+      }
+    }
+  }
   function resetMetadata() {
+    columnRevision++
     columns.value = new Map()
     for (const item of tabs.value) {
       item.description = undefined
@@ -242,14 +257,14 @@ export function useWorkspace(session: Session) {
   }
   const probing = new Map<string, Promise<void>>()
   async function describe(tables: DBObject[]) {
-    const revision = objectsRevision.value
+    const revision = columnRevision
     for (const table of tables) {
       const key = objectKey(table)
-      if (busy.value || revision !== objectsRevision.value) break
+      if (busy.value || revision !== columnRevision) break
       if (columns.value.has(key)) continue
       if (!probing.has(key)) {
         const job = metadata({ action: 'describe', ...objectRequest(table) })
-          .then(response => { if (revision === objectsRevision.value) cache(table, response) })
+          .then(response => { if (revision === columnRevision) cache(table, response) })
           .catch(() => { /* Completion is optional, surface errors on explicit inspection. */ })
           .finally(() => { probing.delete(key) })
         probing.set(key, job)
@@ -282,7 +297,7 @@ export function useWorkspace(session: Session) {
     if (cut >= 0) history.value.splice(Math.max(1, cut))
   }
 
-  async function execute(item: Tab, statements: Statement[], mode: RunMode) {
+  async function execute(item: Tab, statements: Statement[], mode: RunMode, applied = { filter: item.filter, order: item.order }) {
     if (busy.value || !statements.length) return
     const total = statements.length
     const action = mode === 'explain' ? 'explain' : 'query'
@@ -322,13 +337,21 @@ export function useWorkspace(session: Session) {
           if (mode === 'statement' && item.kind === 'table' && item.table &&
               !(engine.value === 'postgresql' && inTransaction)) {
             Object.assign(operation, objectRequest(item.table), { action: 'browse' })
-            if (!item.order.trim() && engine.value !== 'postgresql') {
+            if (!applied.order.trim() && engine.value !== 'postgresql') {
               const keys = item.description?.columns.filter(c => c.primaryKey).map(c => quote(engine.value, c.name))
               if (keys?.length) operation.sql += '\nORDER BY ' + keys.join(', ')
             }
           }
           const response = await request(operation)
           appendPage(entry, response)
+          if (item.kind === 'table') {
+            entry.appliedFilter = applied.filter
+            entry.appliedOrder = applied.order
+          }
+          if (action === 'query' && !write && !statements[i].unsafeReplay && /^(SELECT|WITH)$/.test(verb) && response.columns.length) {
+            const { sessionId, catalog, schema } = session.connection
+            entry.refresh = { operation, sessionId, catalog, schema }
+          }
           if (write && mode !== 'explain' && !/^(INSERT|DELETE|UPDATE|MERGE|UPSERT|REPLACE)$/.test(verb)) changed = true
           if (syncContext(response)) changed = true
         } catch (error) {
@@ -351,18 +374,57 @@ export function useWorkspace(session: Session) {
     if (changed) resetMetadata()
   }
 
-  async function browse(item: Tab) {
+  async function refreshResult(entry: Result, signal: AbortSignal, editing: () => boolean) {
+    if (busy.value || metadataBusy.value || editing() || signal.aborted) return false
+    const source = entry.refresh
+    const { sessionId, catalog, schema } = session.connection
+    const stale = () => signal.aborted || entry !== result.value || entry.pages[entry.page]?.number !== 1 ||
+      disposed || session.expired || session.closing || session.connection.sessionId !== sessionId
+    if (!source || stale() || session.transaction || source.sessionId !== sessionId ||
+        source.catalog !== catalog || source.schema !== schema) throw new Error('连接或查询范围已改变，请重新查询')
+    // Use only the original result's request, including server paging and
+    // implicit key order. Preserve the last successful page on errors.
+    refreshing.value = true
+    session.busy = '定时刷新'
+    try {
+      const response = await request({ ...source.operation, limit: pageSize.value, timeout: timeout.value }, signal)
+      if (stale() || editing() || cancelled.value || !response.columns.length) {
+        release(response.cursor)
+        if (!response.columns.length) throw new Error('查询没有返回结果集，已暂停刷新')
+        return false
+      }
+      const previous = entry.cursor
+      const updated = makeResult(entry.title, entry.sql)
+      appendPage(updated, response)
+      entry.duration = updated.duration
+      entry.cursor = updated.cursor
+      entry.warning = entry.error = ''
+      entry.touched = updated.touched
+      entry.pages = updated.pages
+      if (previous !== entry.cursor) release(previous)
+      enforceLimits()
+      return true
+    } finally {
+      if (cancelling) await cancelling
+      cancelling = undefined
+      cancelled.value = false
+      session.busy = ''
+      refreshing.value = false
+    }
+  }
+
+  async function browse(item: Tab, appliedFilter = item.filter, appliedOrder = item.order) {
     if (!item.table || busy.value) return
     const sql = tableSQL(engine.value, item.table) +
-      (item.filter.trim() ? '\nWHERE ' + item.filter.trim() : '') +
-      (item.order.trim() ? '\nORDER BY ' + item.order.trim() : '')
+      (appliedFilter.trim() ? '\nWHERE ' + appliedFilter.trim() : '') +
+      (appliedOrder.trim() ? '\nORDER BY ' + appliedOrder.trim() : '')
     const statements = splitSQL(sql, dialect(engine.value).language)
     if (statements.length !== 1 || statements[0].write || statements[0].verb !== 'SELECT') {
       issue.value = '筛选和排序仅支持单条 SELECT 表达式，复杂语句请在查询页运行'
       return
     }
     item.sql = statements[0].sql
-    await execute(item, statements, 'statement')
+    await execute(item, statements, 'statement', { filter: appliedFilter, order: appliedOrder })
   }
   // One physical connection can execute one statement at a time. Switch
   // immediately and coalesce rapid clicks without cancelling SQL or a transaction.
@@ -389,7 +451,7 @@ export function useWorkspace(session: Session) {
   })
   async function openObject(table: DBObject, target: Detail | 'data') {
     if (navigationBlocked.value) return
-    const source = tab.value.kind === 'query' ? tab.value.id : tab.value.sourceScriptId
+    const source = tab.value?.kind === 'query' ? tab.value.id : tab.value?.sourceScriptId
     const kind = target === 'data' ? 'table' : 'object'
     const existing = tabs.value.find(t => t.kind === kind && t.table && objectKey(t.table) === objectKey(table))
     const item = existing ?? newTab(kind, '', table)
@@ -452,7 +514,7 @@ export function useWorkspace(session: Session) {
 
   return { engine, tabs, tab, current, editor, result, page, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
     scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
-    activateTab, navigationBlocked, waiting,
+    activateTab, navigationBlocked, waiting, refreshing,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse,
-    metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata }
+    metadata, describe, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, invalidateFolder }
 }

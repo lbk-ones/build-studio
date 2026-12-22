@@ -1,4 +1,4 @@
-import type { Response } from './api'
+import type { Request, Response } from './api'
 
 // JDBC cursors are forward-only. Cache server pages without issuing a second
 // SELECT on Previous. A row/byte cap keeps large BLOBs from accumulating.
@@ -11,6 +11,10 @@ export interface Result {
   id: number
   sql: string
   references?: string[][]
+  // Re-run the original read only. Editor text and filter drafts may have changed.
+  refresh?: { operation: Request; sessionId: string; catalog: string; schema: string }
+  appliedFilter?: string
+  appliedOrder?: string
   scope?: { catalog: string, schema: string }
   title: string
   pages: ResultPage[]

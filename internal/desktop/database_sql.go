@@ -34,8 +34,8 @@ func readDatabaseScript(source io.Reader) (string, error) {
 
 // Opening a script only produces an editor buffer. It never executes SQL.
 func (s *Service) DatabaseOpenScript() (*DatabaseScript, error) {
-	path, err := s.app.Dialog.OpenFile().SetTitle("打开 SQL 文件").AddFilter("SQL 文件", "*.sql;*.txt").
-		CanChooseFiles(true).CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection()
+	path, err := dialogSelection(s.app.Dialog.OpenFile().SetTitle("打开 SQL 文件").AddFilter("SQL 文件", "*.sql;*.txt").
+		CanChooseFiles(true).CanChooseDirectories(false).AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || path == "" {
 		return nil, err
 	}
@@ -62,7 +62,7 @@ func (s *Service) DatabaseSaveScript(script DatabaseScript) (string, error) {
 	if !strings.EqualFold(filepath.Ext(name), ".sql") {
 		name += ".sql"
 	}
-	path, err := s.app.Dialog.SaveFile().SetFilename(name).AddFilter("SQL 文件", "*.sql").AttachToWindow(s.window).PromptForSingleSelection()
+	path, err := dialogSelection(s.app.Dialog.SaveFile().SetFilename(name).AddFilter("SQL 文件", "*.sql").AttachToWindow(s.window).PromptForSingleSelection())
 	if err != nil || path == "" {
 		return "", err
 	}

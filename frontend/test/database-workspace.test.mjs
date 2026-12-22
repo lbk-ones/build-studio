@@ -73,6 +73,110 @@ test('saved scripts open without executing and only unsaved edits require a disc
   assert.equal(session.drafts, true)
 })
 
+test('refresh only repeats the selected original read, preserving other results, drafts and history', async t => {
+  const requests = []
+  const ws = open(t, async (_, req) => {
+    requests.push(req)
+    return response({ rows: [[String(requests.length)]], more: true, cursor: 'c' + requests.length })
+  })
+  const item = ws.tab.value
+  await ws.execute(item, splitSQL('SELECT 1; SELECT 2; UPDATE books SET id = 3'), 'script')
+  assert.equal(item.results[2].refresh, undefined)
+  const other = item.results[1]
+  item.selected = 0
+  item.sql = 'DELETE FROM books'
+  const entry = ws.result.value
+  const refresh = (editing = false) => ws.refreshResult(entry, new AbortController().signal, () => editing)
+  assert.equal(await refresh(true), false)
+  assert.equal(await refresh(), true)
+  await ws.metadata({ action: 'tables' })
+  assert.equal(requests[3].sql, 'SELECT 1')
+  assert.deepEqual(requests[4], { action: 'release', cursor: 'c1' })
+  assert.equal(ws.result.value, entry)
+  assert.equal(entry.cursor, 'c4')
+  assert.deepEqual(ws.page.value.response.rows, [['4']])
+  assert.equal(item.results[1], other)
+  assert.equal(ws.history.value.length, 3)
+  ws.session.transaction = true
+  await assert.rejects(refresh(), /范围/)
+  ws.session.transaction = false
+  ws.session.connection.schema = 'other'
+  await assert.rejects(refresh(), /范围/)
+  assert.equal(requests.length, 6)
+})
+
+test('automatic refresh excludes writes, sequence allocation, named locks and side effects', async t => {
+  const ws = open(t, async () => response())
+  const sql = "SELECT NEXT /* allocation */ VALUE FOR dbo.s; SELECT pg_advisory_lock(42); SELECT pg_catalog.\"pg_notify\"('x','y'); " +
+    "SELECT * INTO t FROM source; SELECT * FROM t FOR UPDATE; SELECT 'pg_advisory_lock' FROM t OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY"
+  await ws.execute(ws.tab.value, splitSQL(sql, 'postgresql'), 'script')
+  assert.deepEqual(ws.tab.value.results.map(r => !!r.refresh), [false, false, false, false, false, true])
+})
+
+test('a cancelled or failed refresh keeps the last page, and closes only the abandoned cursor', async t => {
+  const controller = new AbortController()
+  const released = []
+  let calls = 0, cancels = 0
+  const ws = open(t, async (_, req) => {
+    if (req.action === 'release') released.push(req.cursor)
+    if (req.action !== 'query') return response()
+    if (++calls === 2) controller.abort()
+    if (calls === 3) throw new Error('statement timeout')
+    return response({ rows: [[String(calls)]], cursor: 'read' + calls, more: true })
+  }, async () => { ++cancels })
+  await ws.execute(ws.tab.value, splitSQL('SELECT * FROM books'), 'statement')
+  const result = ws.result.value
+  assert.equal(await ws.refreshResult(result, controller.signal, () => false), false)
+  assert.equal(cancels, 1)
+  assert.equal(ws.busy.value, false)
+  await assert.rejects(ws.refreshResult(result, new AbortController().signal, () => false), /timeout/)
+  assert.equal(ws.busy.value, false)
+  assert.deepEqual(released, ['read2'])
+  assert.equal(result.cursor, 'read1')
+  assert.deepEqual(ws.page.value.response.rows, [['1']])
+})
+
+test('periodic table refresh reuses the applied filter and order, leaving unsent edits alone', async t => {
+  const requests = []
+  const ws = open(t, async (_, req) => { requests.push(req); return response() })
+  await ws.openObject(table, 'data')
+  const item = ws.tab.value
+  item.filter = 'id > 10'
+  item.order = 'id DESC'
+  await ws.browse(item)
+  item.filter = 'id ='
+  item.order = 'unfinished,'
+  const old = ws.result.value
+  assert.equal(await ws.refreshResult(old, new AbortController().signal, () => false), true)
+  assert.deepEqual(requests.at(-1), requests.at(-2))
+  await ws.browse(item, old.appliedFilter, old.appliedOrder)
+  assert.deepEqual(requests.at(-1), requests.at(-2))
+  assert.equal(item.order, 'unfinished,')
+  assert.equal(item.filter, 'id =')
+})
+
+test('mock rules skip generated and default columns and validate bounded requests', async () => {
+  const { makeRule, mockColumns, mockIssue } = await server.ssrLoadModule('/src/database/mockData.ts')
+  const fields = [
+    { name: 'id', type: 'BIGINT', primaryKey: true },
+    { name: 'stamp', type: 'TIMESTAMP', default: 'CURRENT_TIMESTAMP' },
+    { name: 'computed', type: 'INT', generated: true },
+    { name: 'auto', type: 'INT', autoIncrement: true },
+    { name: 'identifier', type: 'UUID', jdbcType: -2 },
+    { name: 'email', type: 'VARCHAR' },
+    { name: 'n', type: 'DECIMAL' },
+  ].map(c => makeRule('h2', c))
+  assert.deepEqual(mockColumns(fields).map(c => c.kind), ['sequence', 'uuid', 'email', 'decimal'])
+  assert.equal(mockIssue(2_000_000, 500, fields), '')
+  for (const [rows, batch] of [[1.5,500],[0,500],[10_000_001,500],[1000,501],[1000,0]]) assert.ok(mockIssue(rows, batch, fields))
+  assert.equal(makeRule('sqlserver', { name: 'v', type: 'ROWVERSION' }).locked, true)
+  fields[0].kind = 'null'
+  assert.match(mockIssue(100, 1, fields), /id/)
+  fields[0].kind = 'sequence'
+  fields[0].value = 'abc'
+  assert.match(mockIssue(100, 1, fields), /起始值/)
+})
+
 test('forward cursors allow previous/next without re-querying and release on close', async t => {
   const requests = []
   const ws = open(t, async (id, req) => {
@@ -277,7 +381,8 @@ test('session serializes metadata and query, deduplicates completion and preserv
   assert.equal(ws.busy.value, false)
   assert.equal(ws.editor.value.sql, 'SELECT 1;')
   ws.closeTab(ws.tab.value)
-  assert.equal(ws.tabs.value.length, 1)
+  assert.equal(ws.tabs.value.length, 0)
+  assert.equal(ws.editor.value, undefined)
   assert.equal(ws.session.drafts, true)
   assert.equal(ws.closedScripts.value[0].sql, 'SELECT 1;')
   ws.forgetScript(ws.closedScripts.value[0])
@@ -546,7 +651,7 @@ test('rapid navigation keeps only the last pending object and preserves the runn
   assert.equal(ws.page.value.response.rows[0][0], 'ignored')
 })
 
-test('tab close ranges use the context target and closing all leaves one empty query', t => {
+test('tab close ranges use the context target and closing all leaves no synthetic query', t => {
   const ws = open(t, async () => response())
   const first = ws.tab.value, second = ws.newTab('query', 'select 1'), third = ws.newTab('object', '', table)
   const targets = mode => closeTargets(ws.tabs.value, second, mode)
@@ -556,10 +661,61 @@ test('tab close ranges use the context target and closing all leaves one empty q
   assert.deepEqual(targets('nonScripts'), [third])
   assert.deepEqual(targets('current'), [second])
   targets('all').forEach(ws.closeTab)
-  assert.equal(ws.tabs.value.length, 1)
-  assert.equal(ws.tab.value.kind, 'query')
+  assert.deepEqual(ws.tabs.value, [])
+  assert.equal(ws.current.value, 0)
+  assert.equal(ws.tab.value, undefined)
+  assert.equal(ws.editor.value, undefined)
+  assert.equal(ws.result.value, undefined)
+  assert.equal(ws.page.value, undefined)
+  assert.equal(ws.sourceScript.value, undefined)
   assert.equal(ws.session.drafts, true)
   assert.deepEqual(ws.closedScripts.value, [second, first])
+})
+
+test('an empty workbench can open an object, restore a draft, or create the next query without phantom tabs', async t => {
+  const actions = []
+  const ws = open(t, async (_, req) => {
+    actions.push(req.action)
+    return response()
+  })
+  const draft = ws.tab.value
+  draft.sql = 'SELECT 1'
+  ws.closeTab(draft)
+  ws.closeTab(draft)
+  assert.deepEqual(ws.sessionScripts.value, [draft])
+  assert.equal(ws.session.drafts, true)
+  await ws.openObject(table, 'columns')
+  assert.equal(ws.tab.value.kind, 'object')
+  assert.equal(ws.sourceScript.value, undefined)
+  assert.equal(ws.editor.value, undefined)
+  ws.closeTab(ws.tab.value)
+  await ws.activateTab(draft)
+  assert.deepEqual(ws.tabs.value, [draft])
+  assert.equal(ws.editor.value, draft)
+  assert.equal(ws.closedScripts.value.length, 0)
+  ws.closeTab(draft)
+  ws.forgetScript(draft)
+  assert.equal(ws.session.drafts, false)
+  await ws.activateTab(draft)
+  assert.deepEqual(ws.tabs.value, [])
+  assert.deepEqual(ws.sessionScripts.value, [])
+  assert.equal(ws.newTab('query').title, '查询 2')
+  assert.deepEqual(actions, ['describe'])
+})
+
+test('sidebar distinguishes closing, discarding a session record and hiding a saved script', async t => {
+  const { default: ScriptSidebar } = await server.ssrLoadModule('/src/database/ScriptSidebar.vue')
+  const ws = open(t, () => assert.fail('listing scripts must not execute SQL'))
+  const draft = ws.newTab('query', 'SELECT 1', undefined, '未保存草稿')
+  ws.closeTab(draft)
+  const html = await renderToString(h(ScriptSidebar, {
+    opened: ws.scripts.value, closed: ws.closedScripts.value, current: ws.current.value,
+    disabled: false, loading: false, closeDisabled: true, saved: [{ id: 'sample', name: '统计', scope: 'shop' }],
+  }))
+  assert.match(html, /<button[^>]*disabled[^>]*aria-label="关闭脚本 查询 1"/)
+  assert.match(html, /aria-label="移除编辑记录 未保存草稿"/)
+  assert.match(html, /aria-label="隐藏已保存脚本 统计"/)
+  assert.doesNotMatch(html, /删除脚本/)
 })
 
 test('closing a split script preserves its document and cached page without keeping a server cursor', async t => {

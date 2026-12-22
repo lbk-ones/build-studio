@@ -50,6 +50,9 @@ type DatabaseFileProgress struct {
 	Protected     int64  `json:"protected"`
 	ElapsedMS     int64  `json:"elapsedMs"`
 	InTransaction bool   `json:"inTransaction"`
+	Status        string `json:"status,omitempty"`
+	Message       string `json:"message,omitempty"`
+	Outcome       string `json:"outcome,omitempty"`
 }
 
 // A preview grants access only to the exact selected file and format. The
@@ -100,6 +103,7 @@ func PreviewDatabaseFile(path string, opt dbfile.Options) (*DatabaseSource, Data
 type databaseTransferKey struct{}
 type databaseTransfer struct {
 	cancel      context.CancelFunc
+	link        context.Context
 	session     *databaseHandle
 	studio      *Studio
 	stop        func() bool
@@ -120,7 +124,7 @@ func (s *Studio) beginDatabaseTransfer(ctx context.Context, id string, report fu
 		return ctx, nil, errors.New("当前数据库会话正在执行其他操作")
 	}
 	child, cancel := context.WithCancel(ctx)
-	t := &databaseTransfer{studio: s, cancel: cancel, stop: context.AfterFunc(link.ctx, cancel), session: session, report: report, start: time.Now()}
+	t := &databaseTransfer{studio: s, cancel: cancel, link: link.ctx, stop: context.AfterFunc(link.ctx, cancel), session: session, report: report, start: time.Now()}
 	t.progress.SessionID = id
 	session.transfer = t
 	return context.WithValue(child, databaseTransferKey{}, t), t, nil
@@ -350,56 +354,107 @@ func (s *Studio) DatabaseImport(ctx context.Context, src *DatabaseSource, req Da
 		return result, err
 	}
 	defer t.finish()
-	describe, err := s.DatabaseRun(ctx, req.SessionID, p.DBRequest{
+	plan, err := t.prepareInsert(ctx, req, false)
+	if err != nil {
+		return result, err
+	}
+	if err = t.writeRows(ctx, req, plan, reader.Read); err != nil {
+		return result, err
+	}
+	return t.update(0, true), nil
+}
+
+type databaseInsertPlan struct {
+	request p.DBRequest
+	columns []p.DBColumn
+	indexes []int
+	checks  databaseImportValidators
+}
+
+// Validate the live table and transaction before consuming any rows. The
+// single-session transfer reservation is held until the final commit/rollback.
+func (t *databaseTransfer) prepareInsert(ctx context.Context, req DatabaseImport, forMock bool) (plan databaseInsertPlan, err error) {
+	describe, err := t.studio.DatabaseRun(ctx, req.SessionID, p.DBRequest{
 		Action: "describe", Catalog: req.Table.Catalog, Schema: req.Table.Schema, Table: req.Table.Name, ObjectType: req.Table.Type,
 	})
 	if err != nil {
-		return result, err
+		return plan, err
 	}
-	if describe.ReadOnly || describe.Truncated {
-		return result, errors.New("当前连接只读或列结构不完整，无法导入")
-	}
-	request, indexes, err := databaseInsert(t.session.engine, describe.Compatibility, req, describe.Columns)
-	if err != nil {
-		return result, err
-	}
-	checks := databaseImportChecks(t.session.engine, describe.Columns, req.Mapping)
-	direct := dbdrivers.Analytical(t.session.engine)
 	t.progress.InTransaction = describe.InTransaction
+	if describe.ReadOnly || describe.Truncated {
+		return plan, errors.New("当前连接只读或列结构不完整，无法写入")
+	}
+	if forMock && t.session.engine == "h2" {
+		// H2 reports UUID as BINARY. File exports use hex bytes, whereas a
+		// generated UUID is canonical text for the worker's UUID binder.
+		for i, col := range describe.Columns {
+			if strings.EqualFold(col.Type, "UUID") {
+				describe.Columns[i].JDBCType = 1111 // java.sql.Types.OTHER
+			}
+		}
+	}
+	plan.request, plan.indexes, err = databaseInsert(t.session.engine, describe.Compatibility, req, describe.Columns)
+	if err != nil {
+		return plan, err
+	}
+	plan.columns = describe.Columns
+	plan.checks = databaseImportChecks(t.session.engine, describe.Columns, req.Mapping)
+	direct := dbdrivers.Analytical(t.session.engine)
 	switch req.Mode {
 	case "current":
 		if !describe.InTransaction || direct {
-			return result, errors.New("当前事务状态已变化，请刷新后重试")
+			return plan, errors.New("当前事务状态已变化，请刷新后重试")
 		}
-	case "atomic":
-		if describe.InTransaction || direct {
-			return result, errors.New("此会话无法开启独立导入事务")
+	case "atomic", "batch":
+		if describe.InTransaction || direct || (req.Mode == "batch" && !forMock) {
+			return plan, errors.New("此会话无法使用所选事务模式")
 		}
-		if _, err = s.DatabaseRun(ctx, req.SessionID, p.DBRequest{Action: "begin"}); err != nil {
-			return result, err
-		}
-		t.progress.InTransaction = true
 	case "direct":
 		if !direct || describe.InTransaction {
-			return result, errors.New("此连接请使用事务导入")
+			return plan, errors.New("此连接请使用事务写入")
 		}
 	default:
-		return result, errors.New("请选择有效的导入模式")
+		return plan, errors.New("请选择有效的写入模式")
 	}
+	return plan, nil
+}
+
+// Both files and mock sources stream into the same size-bounded JDBC batches.
+// In batch mode the JDBC worker manages each batch independently.
+func (t *databaseTransfer) writeRows(ctx context.Context, req DatabaseImport, plan databaseInsertPlan, read func() ([]*string, error)) (err error) {
+	s := t.studio
+	request, indexes := plan.request, plan.indexes
+	if req.Mode == "atomic" {
+		if _, err = s.DatabaseRun(ctx, req.SessionID, p.DBRequest{Action: "begin"}); err != nil {
+			return err
+		}
+		t.progress.InTransaction = true
+	}
+	attempted, committing := false, false
 	defer func() {
 		if err == nil {
 			return
 		}
 		if req.Mode == "atomic" && t.progress.InTransaction {
 			_, rollback := s.DatabaseRun(context.WithoutCancel(ctx), req.SessionID, p.DBRequest{Action: "rollback"})
-			if rollback != nil {
+			if rollback != nil || committing {
+				t.progress.Outcome = "unknown"
+				if rollback == nil {
+					t.progress.InTransaction = false
+					err = fmt.Errorf("%w。无法确认提交结果，请核对数据库", err)
+					return
+				}
 				err = fmt.Errorf("%w。无法确认回滚结果，请检查连接和数据库: %v", err, rollback)
 			} else {
-				err = fmt.Errorf("%w。本次导入已回滚", err)
+				t.progress.InTransaction = false
+				t.progress.Outcome = "rolledBack"
+				err = fmt.Errorf("%w。本次写入已回滚", err)
 			}
 		} else if req.Mode == "current" {
+			t.progress.Outcome = "pending"
 			err = fmt.Errorf("%w。已处理 %d 行，当前事务尚未提交，请核对或回滚", err, t.progress.Rows)
-		} else {
+		} else if attempted {
+			t.progress.Outcome = "partial"
 			err = fmt.Errorf("%w。已处理 %d 行，失败批次也可能部分写入，请先核对再重试", err, t.progress.Rows)
 		}
 	}()
@@ -412,6 +467,10 @@ func (s *Studio) DatabaseImport(ctx context.Context, src *DatabaseSource, req Da
 		if len(request.Batch) == 0 {
 			return nil
 		}
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		attempted = true
 		_, e := s.DatabaseRun(ctx, req.SessionID, request)
 		if e != nil {
 			return fmt.Errorf("数据第 %d 至 %d 行: %w", t.progress.Rows+1, t.progress.Rows+int64(len(request.Batch)), e)
@@ -423,49 +482,57 @@ func (s *Studio) DatabaseImport(ctx context.Context, src *DatabaseSource, req Da
 	}
 	for {
 		if err = ctx.Err(); err != nil {
-			return result, err
+			return err
 		}
-		row, readErr := reader.Read()
+		row, readErr := read()
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
-			return result, readErr
+			return readErr
 		}
-		if err = checks.validate(row, t.progress.Rows+int64(len(request.Batch))+1); err != nil {
-			return result, err
+		if err = plan.checks.validate(row, t.progress.Rows+int64(len(request.Batch))+1); err != nil {
+			return err
 		}
-		values := make([]*string, len(indexes))
-		for i, index := range indexes {
-			values[i] = row[index]
+		values := row
+		if len(indexes) != len(row) {
+			values = make([]*string, len(indexes))
+			for i, index := range indexes {
+				values[i] = row[index]
+			}
 		}
 		data, e := json.Marshal(values)
 		if e != nil {
-			return result, e
+			return e
 		}
 		if len(data) > 2<<20 {
-			return result, fmt.Errorf("数据第 %d 行超过单行传输限制 2 MiB", t.progress.Rows+int64(len(request.Batch))+1)
+			return fmt.Errorf("数据第 %d 行超过单行传输限制 2 MiB", t.progress.Rows+int64(len(request.Batch))+1)
 		}
 		if len(request.Batch) >= batchLimit || size+len(data) > 2<<20 {
 			if err = flush(); err != nil {
-				return result, err
+				return err
 			}
 		}
 		size += len(data) + 1
 		request.Batch = append(request.Batch, values)
 	}
 	if err = flush(); err != nil {
-		return result, err
+		return err
 	}
 	if err = ctx.Err(); err != nil {
-		return result, err
+		return err
 	}
 	if req.Mode == "atomic" {
 		// Once the transaction is being committed, await the definitive result.
+		committing = true
 		if _, err = s.DatabaseRun(context.WithoutCancel(ctx), req.SessionID, p.DBRequest{Action: "commit"}); err != nil {
-			return result, err
+			return err
 		}
 		t.progress.InTransaction = false
 	}
-	return t.update(0, true), nil
+	t.progress.Outcome = "committed"
+	if req.Mode == "current" {
+		t.progress.Outcome = "pending"
+	}
+	return nil
 }

@@ -18,8 +18,11 @@
 .work-menu button svg { position: absolute; left: 9px; }
 .work-menu button:is(:hover,:focus-visible):enabled { background: #f1efff; color: var(--accent-dark); outline: none; }
 .work-menu button:disabled { opacity: .45; cursor: default; }
-.script-option { max-width: 260px; min-width: 120px; }
+.script-option { flex: 1; max-width: 260px; min-width: 120px; margin-right: 10px; }
 .script-option.chosen { color: var(--accent-dark); font-weight: 600; }
+.script-close { display: grid; place-items: center; width: 22px; height: 22px; margin-left: 8px; border: 0; background: transparent; border-radius: 5px; color: var(--muted); }
+.script-close:enabled:hover { background: #fbe6ec; color: #a42a46; }
+.script-close:disabled { opacity: .5; cursor: default; }
 .tabs-head > .db-divider { margin-left: auto; }
 .db-divider { height: 15px; width: 1px; background: #dce0eb; margin-inline: 4px; flex-shrink: 0; }
 .commit { color: #0b7651; }
@@ -34,6 +37,10 @@
 .query-area > .scripts-handle { grid-area: 1 / 2; }
 .query-area > .script-side { grid-area: 1 / 3; }
 .query-area.editing > :is(.results, .db-handle[aria-orientation="horizontal"]) { grid-column: 1 / -1; }
+.query-empty { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 10px; padding: 18px; overflow: auto; color: var(--muted); text-align: center; line-height: 1.6; }
+.query-empty h3 { font-size: 15px; color: var(--text); }
+.query-empty > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.query-empty .db-btn { color: var(--accent-dark); background: #f3f2fc; }
 .spacer { flex: 1; }
 .db-status { height: 29px; background: #f8f9fe; border-top: 1px solid var(--line); color: var(--muted); gap: 10px; font-size: 11px; white-space: nowrap; }
 .db-status b { max-width: 180px; font-weight: 600; color: #485073; }

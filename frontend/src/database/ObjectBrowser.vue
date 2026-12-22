@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
-  Check, ChevronLeft, ChevronRight, Copy, FileCode2, Folder, FolderOpen, ListTree, LoaderCircle, Code2,
+  Check, ChevronLeft, ChevronRight, Copy, DatabaseZap, FileCode2, Folder, FolderOpen, ListTree, LoaderCircle, Code2,
   MousePointer2, RefreshCw, Search, SquareSigma, Table2, TableProperties, View, X,
 } from 'lucide-vue-next'
 import { copyText, errorText } from '../studio'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { DBObject, Request, Response } from './api'
-import { dialect, objectKey, qualified, sqlEngine, tableSQL, viewKind } from './dialect'
+import { baseTable, dialect, objectKey, qualified, sqlEngine, tableSQL, viewKind } from './dialect'
 import type { Detail, Session } from './workspace'
 import { objectFolders } from './objectFolders'
 import ScopePicker from './ScopePicker.vue'
@@ -25,6 +26,8 @@ const emit = defineEmits<{
   query: [sql: string]
   insert: [text: string]
   refresh: []
+  refreshFolder: [kind: string]
+  mock: [table: DBObject]
   error: [message: string]
 }>()
 const engine = sqlEngine(props.session.profile, props.session.connection.compatibility)
@@ -142,6 +145,21 @@ function toggle(folder: FolderState) {
   folder.open = !folder.open
   if (folder.open && !folder.loaded) void load(folder)
 }
+async function reloadFolder(folder: FolderState) {
+  if (props.busy || folder.loading) return
+  const revision = serial
+  hover.value = undefined
+  folder.open = true
+  if (folder.relation) {
+    completions.clear()
+    for (const [key, item] of hints) {
+      if (item.type === folder.kind || (folder.kind === 'TABLE' && baseTable(item))) hints.delete(key)
+    }
+    emit('update', [...hints.values()])
+  }
+  await load(folder)
+  if (revision === serial && !folder.problem) emit('refreshFolder', folder.kind)
+}
 function resetFolders() {
   serial++
   hover.value = undefined
@@ -226,12 +244,24 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
     </div>
     <div class="object-list" :aria-label="title" :aria-busy="loading" @scroll="hover = undefined" @keydown.esc="hover = undefined">
       <section v-for="folder in folders" :key="folder.kind">
-        <button class="folder" :aria-expanded="folder.open" @click="toggle(folder)">
-          <ChevronRight :size="13" class="caret" /><component :is="folder.open ? FolderOpen : Folder" :size="15" />
-          {{ folder.label }}
-          <LoaderCircle v-if="folder.loading" class="db-spin" :size="12" />
-          <small v-else-if="folder.loaded">{{ folder.offset + folder.entries.length }}{{ folder.more ? '+' : '' }}</small>
-        </button>
+        <el-dropdown class="folder-menu" trigger="contextmenu" placement="bottom-start" :tabindex="-1">
+          <!-- The menu sets aria-expanded on its trigger. The folder has its own independent open state. -->
+          <div class="folder-trigger">
+            <button class="folder" :aria-expanded="folder.open" title="单击展开或收起，右键刷新此目录" @click="toggle(folder)">
+              <ChevronRight :size="13" class="caret" /><component :is="folder.open ? FolderOpen : Folder" :size="15" />
+              {{ folder.label }}
+              <LoaderCircle v-if="folder.loading" class="db-spin" :size="12" />
+              <small v-else-if="folder.loaded">{{ folder.offset + folder.entries.length }}{{ folder.more ? '+' : '' }}</small>
+            </button>
+          </div>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item :disabled="busy || folder.loading" @click="reloadFolder(folder)">
+                <RefreshCw :size="14" /> 刷新「{{ folder.label }}」
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
         <template v-if="folder.open">
           <div v-if="folder.problem" class="browser-error" role="alert">{{ folder.problem }}
             <button class="db-btn" :disabled="busy" @click="load(folder)">重试</button>
@@ -274,6 +304,8 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
     <div v-if="selected" class="selected-object">
       <div class="object-identity">
         <b class="truncate" :title="sqlName">{{ selected.name }}</b>
+        <button v-if="baseTable(selected) && !session.connection.readOnly && !session.profile.readOnly" class="db-btn"
+          :disabled="busy" title="插入 Mock 数据" aria-label="为选中表生成模拟数据" @click="emit('mock', selected)"><DatabaseZap :size="14" /></button>
         <button class="db-btn" title="复制限定名称" aria-label="复制限定名称" @click="copyName"><Check v-if="copied" :size="13" /><Copy v-else :size="13" /></button>
         <button class="db-btn" title="插入到 SQL 编辑器" aria-label="插入对象名" @click="emit('insert', selected.name)"><MousePointer2 :size="13" /></button>
         <button v-if="isRelation" class="db-btn" title="生成 SELECT" aria-label="生成查询" @click="emit('query', tableSQL(engine, selected))"><FileCode2 :size="13" /></button>
@@ -302,6 +334,7 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
 .object-list { flex: 1; overflow-y: auto; padding: 2px 6px; min-height: 60px; border-top: 1px solid var(--line); }
 .folder { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; border-radius: 5px; background: transparent; color: #454b68; padding: 0 7px; height: 29px; font-weight: 600; }
 .folder:hover { background: #eff1f9; }
+.folder-menu, .folder-trigger { display: flex; width: 100%; font-size: inherit; }
 .folder svg { color: #8376cf; }
 .folder .caret { color: #7c86a2; }
 .folder[aria-expanded=true] .caret { transform: rotate(90deg); }

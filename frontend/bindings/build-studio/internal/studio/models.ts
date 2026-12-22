@@ -329,6 +329,9 @@ export interface DatabaseFileProgress {
     "protected": number;
     "elapsedMs": number;
     "inTransaction": boolean;
+    "status"?: string;
+    "message"?: string;
+    "outcome"?: string;
 }
 
 export interface DatabaseImport {
@@ -338,6 +341,32 @@ export interface DatabaseImport {
     "table": agentprotocol$0.DBObject;
     "mapping": string[] | null;
     "batchSize": number;
+}
+
+/**
+ * Only the generation rules cross the desktop bridge. The Agent sees the same
+ * prepared INSERT and bounded parameter batches as it does for a file import.
+ */
+export interface DatabaseMock {
+    "sessionId": string;
+    "table": agentprotocol$0.DBObject;
+    "mode": string;
+    "rows": number;
+    "batchSize": number;
+    "seed"?: number;
+    "confirmed": boolean;
+    "columns": DatabaseMockColumn[] | null;
+}
+
+export interface DatabaseMockColumn {
+    "name": string;
+    "kind": string;
+    "value": string;
+}
+
+export interface DatabaseMockPreview {
+    "columns": string[] | null;
+    "rows": ((string | null)[] | null)[] | null;
 }
 
 export interface DatabasePreview {

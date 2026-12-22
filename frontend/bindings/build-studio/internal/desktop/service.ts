@@ -198,6 +198,14 @@ export function DatabaseInstall(agentID: string, driverID: string): $Cancellable
     return $Call.ByID(3263067324, agentID, driverID);
 }
 
+export function DatabaseMock(req: studio$0.DatabaseMock): $CancellablePromise<studio$0.DatabaseFileProgress> {
+    return $Call.ByID(4073301199, req);
+}
+
+export function DatabaseMockPreview(req: studio$0.DatabaseMock): $CancellablePromise<studio$0.DatabaseMockPreview> {
+    return $Call.ByID(2849734937, req);
+}
+
 export function DatabaseNotes(id: string): $CancellablePromise<string> {
     return $Call.ByID(2873228358, id);
 }
