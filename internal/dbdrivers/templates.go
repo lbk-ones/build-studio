@@ -68,6 +68,14 @@ func readTemplates() (registry, []family) {
 				f.Protocol = e.Protocol
 			}
 			p, ok := r.Protocols[f.Protocol]
+			if e.Protocol == "builtin" {
+				if f.Protocol != e.Protocol || f.Port <= 0 || f.Port > 65535 || f.Kind != "builtin" ||
+					!slices.Equal(f.Versions, []string{"builtin"}) || f.Prefix != "" || f.Class != "" || f.Coordinate != "" {
+					panic(fmt.Sprintf("invalid built-in protocol %q", e.ID))
+				}
+				list = append(list, f)
+				continue
+			}
 			if !ok || p.File != r.Protocols[e.Protocol].File || p.File != (f.Port == 0) || p.File && f.Protocol != e.ID ||
 				f.Class == "" || !strings.HasPrefix(f.Prefix, "jdbc:") || len(f.Versions) == 0 {
 				panic(fmt.Sprintf("invalid driver in JDBC template %q", e.ID))
@@ -91,11 +99,14 @@ func ProfileEngine(engine, driverID string) string {
 		return engine
 	}
 	id, version, ok := strings.Cut(driverID, "@")
-	if !ok || !versionPattern.MatchString(version) || templates.byID[id].ID == "" {
+	if !ok || !versionPattern.MatchString(version) || templates.byID[id].ID == "" || NativeEngine(id) {
 		return ""
 	}
 	return id
 }
+
+// NativeEngine denotes a built-in protocol client that never loads a JDBC JAR.
+func NativeEngine(engine string) bool { return templates.byID[engine].Protocol == "builtin" }
 
 func FileEngine(engine string) bool {
 	return templates.Protocols[templates.byID[engine].Protocol].File
@@ -113,6 +124,10 @@ func Analytical(engine string) bool { return templates.byID[engine].Analytical }
 // MetadataTemplate is an upper bound. Only the local JDBC worker knows the
 // actual driver and server version and may narrow the list when opening.
 func MetadataTemplate(engine string) p.DBMetadata {
+	if NativeEngine(engine) {
+		// Native clients advertise their own protocol-specific kinds on open.
+		return p.DBMetadata{}
+	}
 	e, ok := templates.byID[engine]
 	if !ok {
 		e = templates.byID["generic"]

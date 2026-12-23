@@ -55,6 +55,26 @@ async function mount(t, request, props = {}, visible = shallowRef(true)) {
   return { ...client, button, content, folders, session }
 }
 
+test('the session sidebar shows the namespace immediately but initially leaves all object folders closed', async t => {
+  const calls = []
+  const { session, folders, button, role } = await mount(t, async req => {
+    calls.push(req.action)
+    return { objects: [table] }
+  }, { initiallyCollapsed: true })
+  assert.ok(button('数据库 library'))
+  assert.ok(folders().length)
+  assert.ok(folders().every(folder => !folder.props['aria-expanded']))
+  assert.deepEqual(calls, [])
+  await click(folders()[0])
+  assert.deepEqual(calls, ['tables'])
+  assert.equal(role('treeitem').length, 1)
+  session.connection = connection('reconnected', ['TABLE', 'VIEW'])
+  await settle()
+  assert.equal(folders().length, 2)
+  assert.ok(folders().every(folder => !folder.props['aria-expanded']))
+  assert.deepEqual(calls, ['tables'])
+})
+
 test('root context actions leave the tree expanded and the right-hand refresh reloads just one folder', async t => {
   const requests = [], events = []
   const { find, folders, role } = await mount(t, async req => {
@@ -211,7 +231,8 @@ test('Database Objects belong to the database and preserve each selected schema 
     calls.push(req)
     return { objects: [] }
   })
-  session.connection = connection('b', ['TABLE', 'FUNCTION', 'INDEX', 'ROLE'])
+  session.connection = connection('b', ['TABLE', 'FUNCTION', 'INDEX', 'ROLE', 'EXTENSION'])
+  session.connection.metadata.globals.EXTENSION = 'database'
   await settle()
   const picker = all().find(el => el.type === 'scope-picker')
   assert.equal(picker.parent.props.class, 'connection-head')
@@ -226,8 +247,52 @@ test('Database Objects belong to the database and preserve each selected schema 
   await click(button('Database Objects'))
   const functions = folders().filter(el => content(el) === '函数')
   assert.equal(functions.length, 2)
+  const extensions = folders().filter(el => content(el) === '扩展')
+  assert.equal(extensions.length, 1)
+  await click(extensions[0])
+  assert.deepEqual([calls.at(-1).objectType, calls.at(-1).catalog, calls.at(-1).schema], ['EXTENSION', 'library', ''])
   await click(functions[1])
   assert.deepEqual([calls.at(-1).action, calls.at(-1).catalog, calls.at(-1).schema], ['objects', 'library', 'reports'])
+})
+
+test('MongoDB views are listed as objects and opened with a scoped find command', async t => {
+  const calls = [], commands = []
+  const view = { type: 'MONGO VIEW', name: 'published', catalog: 'books', schema: '', comment: '' }
+  const session = reactive({
+    profile: { name: 'mongo', engine: 'mongodb', database: 'books' },
+    connection: { sessionId: 'm', catalog: 'books', schema: '', metadata: {
+      kinds: ['COLLECTION', 'MONGO VIEW'], namespaces: [{ kind: 'DATABASE', field: 'catalog', selectable: true }],
+    } },
+  })
+  const { button, role, folders } = await mount(t, async req => {
+    calls.push(req)
+    return { objects: [view] }
+  }, { session, onCommand: text => commands.push(JSON.parse(text)) })
+  await click(button('Database Objects'))
+  await click(folders()[1])
+  assert.equal(calls.at(-1).action, 'objects')
+  assert.equal(calls.at(-1).objectType, view.type)
+  role('treeitem')[0].props.onDblclick({})
+  assert.deepEqual(commands, [{ find: 'published', filter: {}, limit: 100, $db: 'books' }])
+})
+
+test('only negotiated routine definitions open a DDL tab and carry the selected overload', async t => {
+  const opened = [], inserts = []
+  const fn = { ...table, name: 'sum_pay', type: 'FUNCTION', specificName: 'sum_pay_2' }
+  const { session, button, role, folders } = await mount(t, async req => ({
+    objects: [req.objectType === 'FUNCTION' ? fn : { ...fn, name: 'seq', type: 'SEQUENCE' }],
+  }), { onOpen: (...args) => opened.push(args), onInsert: text => inserts.push(text) })
+  session.connection = connection('new', ['FUNCTION', 'SEQUENCE'])
+  session.connection.metadata.definitions = ['FUNCTION']
+  await settle()
+  assert.equal(button('Server Objects'), undefined)
+  await click(button('Database Objects'))
+  await click(folders()[0])
+  await click(folders()[1])
+  role('treeitem')[0].props.onDblclick({})
+  role('treeitem')[1].props.onDblclick({})
+  assert.deepEqual(opened, [[fn, 'ddl']])
+  assert.deepEqual(inserts, ['seq'])
 })
 
 test('nested namespace branches keep the actual catalog, switch databases and retain collapsed pages', async t => {

@@ -56,6 +56,7 @@ final class TableBrowse implements PageSource {
                 "\nOFFSET "+offset+" ROWS FETCH NEXT "+count+" ROWS ONLY";
             case "gbase" -> "SELECT SKIP "+offset+" FIRST "+count+sql.substring(6);
             case "hive","doris","starrocks" -> sql+"\nLIMIT "+offset+", "+count;
+            case "trino" -> sql+"\nOFFSET "+offset+" LIMIT "+count;
             // IRIS exposes the position in a derived table as %VID.
             case "iris" -> "SELECT TOP "+count+" * FROM (SELECT TOP "+(offset+count)+sql.substring(6)+
                 "\n) AS src WHERE src.%VID > "+offset+" ORDER BY src.%VID";

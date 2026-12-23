@@ -67,7 +67,7 @@ func (d DatabaseConfig) policy() *p.DatabasePolicy {
 
 func (r *Runtime) databaseTarget(owner string, e agentwire.DatabaseEndpoint) (string, error) {
 	d := r.config.Database
-	if e.Engine != "sqlite" && e.Engine != "h2" {
+	if !dbdrivers.FileEngine(e.Engine) {
 		target := net.JoinHostPort(e.Host, strconv.Itoa(e.Port))
 		if len(d.AllowedHosts) != 0 && !slices.ContainsFunc(d.AllowedHosts, func(s string) bool { return strings.EqualFold(s, target) }) {
 			return "", errors.New("目标不在 Agent 的 database.allowedHosts 中")
@@ -76,7 +76,7 @@ func (r *Runtime) databaseTarget(owner string, e agentwire.DatabaseEndpoint) (st
 	}
 	// Even in-memory databases can issue server-side file operations via SQL.
 	if !d.FileAccess {
-		return "", errors.New("使用 H2 或 SQLite 需要在可信 Agent 开启 database.fileAccess")
+		return "", errors.New("使用文件数据库需要在可信 Agent 开启 database.fileAccess")
 	}
 	if e.Database == ":memory:" {
 		return e.Database, nil
@@ -127,7 +127,11 @@ func checkDatabaseFile(path, engine string, readOnly bool) (string, error) {
 	if engine == "h2" {
 		required += ".mv.db"
 	}
-	for _, suffix := range []string{"", ".mv.db", ".trace.db", ".lock.db", ".temp.db", "-journal", "-wal", "-shm"} {
+	suffixes := []string{"", ".mv.db", ".trace.db", ".lock.db", ".temp.db", "-journal", "-wal", "-shm"}
+	if engine == "duckdb" {
+		suffixes = []string{"", ".wal"}
+	}
+	for _, suffix := range suffixes {
 		fi, err := os.Lstat(path + suffix)
 		if readOnly && path+suffix == required && os.IsNotExist(err) {
 			return "", errMissingDatabaseFile
@@ -146,6 +150,10 @@ func databaseFileOptions(engine, database string, readOnly bool) map[string]stri
 		return nil
 	}
 	switch engine {
+	case "duckdb":
+		if readOnly {
+			return map[string]string{"duckdb.read_only": "true"}
+		}
 	case "h2":
 		options := map[string]string{"TRACE_LEVEL_FILE": "0"}
 		if readOnly {

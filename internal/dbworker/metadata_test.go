@@ -96,6 +96,15 @@ func testObjectMetadata(t *testing.T, s *Session, info p.DBResponse, engine stri
 		if len(rows) != 1 || rows[0].OwnerTable != "nav.child" || rows[0].Name != "nav_trigger" {
 			t.Fatalf("trigger ownership: %+v", rows)
 		}
+		ddl := p.DBRequest{Action: "ddl", Table: rows[0].Name, ObjectType: "TRIGGER", OwnerTable: rows[0].OwnerTable}
+		source := run(t, s, ddl)
+		if !source.NativeDDL || source.DDL != "CREATE TRIGGER nav_trigger AFTER INSERT ON \"nav.child\" BEGIN SELECT 1; END" {
+			t.Errorf("trigger DDL: %q", source.DDL)
+		}
+		ddl.OwnerTable = "nav_parent"
+		if _, err := s.Call(t.Context(), ddl); err == nil {
+			t.Fatal("loaded trigger for a different owner")
+		}
 		return
 	}
 

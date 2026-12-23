@@ -32,7 +32,7 @@ function setup(engine, name = 'sales', catalog = 'warehouse', schema = 'app') {
 }
 
 test('the designer creates one non-executing DDL statement in each supported namespace', () => {
-  const engines = 'mysql postgresql mariadb h2 sqlite oracle db2 sqlserver doris starrocks opengauss opengauss-b clickhouse dm kingbase gbase shenzhou vastbase oceanbase gaussdb gaussdb-b tidb hive iris'
+  const engines = 'mysql postgresql mariadb h2 sqlite duckdb trino oracle db2 sqlserver doris starrocks opengauss opengauss-b clickhouse dm kingbase gbase shenzhou vastbase oceanbase gaussdb gaussdb-b tidb hive iris'
   for (const engine of engines.split(' ')) {
     const { design, target, ddl } = setup(engine)
     const before = structuredClone(design)
@@ -50,6 +50,8 @@ test('the designer creates one non-executing DDL statement in each supported nam
   assert.ok(templateNote('shenzhou').includes('模板'))
   assert.ok(templateNote('oceanbase').includes('MySQL'))
   assert.ok(templateNote('custom').includes('模板'))
+  assert.doesNotMatch(setup('trino').ddl(), /PRIMARY KEY|NOT NULL/)
+  setup('trino', 'sample', 'memory', '').invalid(/模式/)
 })
 
 test('Dolphin DDL uses AUTO_INCREMENT and DATETIME and rejects unsupported backticks in names', () => {

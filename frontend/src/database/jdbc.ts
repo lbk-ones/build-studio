@@ -57,7 +57,7 @@ function properties(address: Address, tail: string, initialTLS?: boolean) {
     if ((protocol === 'sqlserver' && key === 'encrypt') || (protocol === 'db2' && key === 'sslconnection') ||
         (protocol === 'flight' && key === 'useencryption') ||
         (mysql.includes(protocol) && key === 'usessl') ||
-        ((protocol === 'postgresql' || ['hive','clickhouse','mariadb'].includes(protocol)) && key === 'ssl')) {
+        (['postgresql','hive','clickhouse','mariadb','trino'].includes(protocol) && key === 'ssl')) {
       flag = tlsFlag(value)
     } else if ((protocol === 'postgresql' || mysql.includes(protocol) || protocol === 'clickhouse') && key === 'sslmode') {
       flag = tlsMode(value)
@@ -102,6 +102,7 @@ export function parseJdbc(input: string, drivers: Driver[], current?: Driver): A
     const split = rest.indexOf(protocol === 'h2' ? ';' : '?')
     const path = split < 0 ? rest : rest.slice(0, split)
     if (protocol === 'h2' && /^mem:[\p{L}\p{N}_.-]*$/iu.test(path)) address.database = ':memory:'
+    else if (protocol === 'duckdb' && (!path || path === ':memory:')) address.database = ':memory:'
     else if (protocol === 'sqlite' && path === ':memory:') address.database = path
     else {
       address.database = protocol === 'h2' ? path.replace(/^file:/i, '') : path
@@ -123,7 +124,8 @@ export function parseJdbc(input: string, drivers: Driver[], current?: Driver): A
   const name = protocol === 'iris' ? database.replace(/\/:::true$/, '') : database
   address.database = protocol === 'iris' && /^%sys$/i.test(name) ? name : decode(name)
   properties(address, split < 0 ? '' : path.slice(split), tls)
-  if ((address.database && (!/^[\p{L}\p{N}_$.-]+$/u.test(address.database) || /^\.\.?$/.test(address.database))) &&
+  const segments = protocol === 'trino' ? address.database.split('/') : [address.database]
+  if (address.database && (segments.length > 2 || segments.some(s => !/^[\p{L}\p{N}_$.-]+$/u.test(s) || /^\.\.?$/.test(s))) &&
       !(protocol === 'iris' && /^%sys$/i.test(address.database))) throw new Error('请检查 JDBC 地址中的数据库名')
   if (!address.database && requiredDatabase) throw new Error('此驱动要求填写数据库名或服务名')
   return address
@@ -143,7 +145,12 @@ export function formatJdbc(profile: Fields, driver?: Driver) {
   if (protocol === 'h2') {
     url = urlPrefix + (database === ':memory:' ? 'mem:buildstudio' : 'file:' + database)
     separator = ';'
-  } else if (protocol === 'sqlite') url = urlPrefix + database
+  } else if (protocol === 'duckdb') url = urlPrefix + (database === ':memory:' ? '' : database)
+  else if (protocol === 'sqlite') url = urlPrefix + database
+  else if (protocol === 'trino') {
+    if (database) url += '/' + database
+    params.set('SSL', String(ssl))
+  }
   else if (protocol === 'sqlserver') {
     separator = ';'
     if (database) params.set('databaseName', database)

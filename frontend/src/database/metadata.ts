@@ -38,11 +38,14 @@ export function capabilities(engine: string, metadata?: DBMetadata | null, datab
     const value = globals?.[kind]
     if (value === 'server' || value === 'storage') return value
   }
-  return { namespaces, kinds: [...new Set(kinds)], globalCategory }
+  const databaseScoped = (kind: string) => globals?.[kind] === 'database'
+  return { namespaces, kinds: [...new Set(kinds)], globalCategory, databaseScoped }
 }
 
 export function relationKind(table: Pick<DBObject, 'type'>, kinds?: readonly string[]) {
   const kind = table.type.toUpperCase()
+  // MongoDB views are read with find, never with JDBC table operations.
+  if (kind === 'MONGO VIEW') return
   if (kind === 'FOREIGN TABLE' && (!kinds || kinds.includes(kind))) return kind
   if (kind === 'MATERIALIZED VIEW') return kind
   if (kind === 'VIEW' || kind.endsWith(' VIEW')) return 'VIEW'

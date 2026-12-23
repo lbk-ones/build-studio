@@ -85,6 +85,12 @@ func buildCatalog() []entry {
 				Kind: family.Kind, Port: family.Port, Detail: family.Detail,
 				RequiredJava: max(17, family.RequiredJava[version]),
 			}}
+			if NativeEngine(e.Engine) {
+				e.Installed = true
+				e.RequiredJava = 0
+				entries = append(entries, e)
+				continue
+			}
 			for _, coord := range family.dependencies(version) {
 				file, ok := locked[coord]
 				if !ok {

@@ -3,7 +3,9 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Copy, FileCode2, KeyRound, ListTree, PencilLine, RefreshCw, Search, Table2, TableProperties } from 'lucide-vue-next'
 import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject } from './api'
-import { objectKey, qualified, referencedTable, tableSQL } from './dialect'
+import { definitionDraft } from './objectDefinition'
+import { relationKind } from './metadata'
+import { objectKey, qualified, referencedTable, scopeNames, tableSQL } from './dialect'
 import type { Tab, Detail } from './workspace'
 import { alt } from './sqlShortcuts'
 import SqlEditor from './SqlEditor.vue'
@@ -16,7 +18,7 @@ const emit = defineEmits<{
   browse: []
   back: []
   reference: [table: DBObject]
-  query: [sql: string]
+  query: [sql: string, title?: string, origin?: string]
   alter: [selected: string[]]
   error: [message: string]
 }>()
@@ -24,6 +26,12 @@ const store = useStudio()
 const search = ref('')
 const ddl = computed(() => ({ sql: props.tab.ddl?.ddl ?? '' }))
 const table = computed(() => props.tab.table!)
+const relation = computed(() => !!relationKind(table.value))
+function editDefinition() {
+  const item = table.value
+  emit('query', definitionDraft(props.engine, item, ddl.value.sql, props.version),
+    '修改 ' + item.name, scopeNames(props.engine, item).join(' / '))
+}
 const blocked = computed(() => changeTargetIssue({
   standardTemplate: needsStandardTemplate(props.engine),
   engine: props.engine.toLowerCase(), table: table.value, description: props.tab.description, ddl: props.tab.ddl,
@@ -96,24 +104,25 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
       <b class="truncate" :title="table.comment">{{ qualified(engine, table) }}</b>
       <span>{{ table.type }}</span>
       <small class="truncate">{{ table.comment }}</small>
-      <button class="db-btn" :disabled="!!blocked" :title="blocked || '修改表属性、字段或索引，预览变更 SQL'" @click="emit('alter', [...selected])">
+      <button v-if="relation" class="db-btn" :disabled="!!blocked" :title="blocked || '修改表属性、字段或索引，预览变更 SQL'" @click="emit('alter', [...selected])">
         <TableProperties :size="14" />结构变更
       </button>
-      <button class="db-btn" :disabled="busy" @click="emit('browse')"><Table2 :size="14" />浏览数据</button>
+      <button v-if="relation" class="db-btn" :disabled="busy" @click="emit('browse')"><Table2 :size="14" />浏览数据</button>
       <button class="db-btn" :disabled="busy" @click="emit('inspect', tab.detail, true)"><RefreshCw :size="14" />刷新</button>
     </div>
     <div class="detail-tools">
-      <button v-for="(label, detail) in groups" :key="detail" class="db-btn" :class="{ picked: tab.detail === detail }"
+      <button v-for="(label, detail) in (relation ? groups : { ddl: '创建语句' })" :key="detail" class="db-btn" :class="{ picked: tab.detail === detail }"
         :disabled="busy" @click="emit('inspect', detail)">{{ label }}</button>
       <template v-if="tab.detail === 'columns' && columns.length">
         <label class="db-search"><Search :size="13" /><input v-model="search" placeholder="搜索列、类型或注释" aria-label="搜索列、类型或注释" /></label>
         <button class="db-btn" title="复制选中列名，未勾选时复制全部列" @click="copy(listed.join(', '))"><Copy :size="13" />复制列名{{ selected.size ? ' · ' + selected.size : '' }}</button>
         <button class="db-btn" title="使用勾选的列生成查询" @click="emit('query', tableSQL(engine, table, listed))"><FileCode2 :size="13" />生成查询</button>
       </template>
-      <template v-if="tab.detail === 'ddl' && tab.ddl">
+      <template v-if="tab.detail === 'ddl' && tab.ddl && !tab.error">
         <span class="ddl-source" :class="{ native: tab.ddl.nativeDdl }">{{ tab.ddl.nativeDdl ? '原生 DDL' : '依据元数据生成' }}</span>
         <button class="db-btn" @click="copy(ddl.sql)"><Copy :size="13" />复制 DDL</button>
-        <button class="db-btn" @click="emit('query', ddl.sql)"><ArrowUpRight :size="14" />在编辑器打开</button>
+        <button v-if="!relation && !readOnly && tab.ddl.nativeDdl" class="db-btn" :disabled="busy" title="在新脚本中修改，核对后运行" @click="editDefinition"><PencilLine :size="14" />修改定义</button>
+        <button v-else class="db-btn" @click="emit('query', ddl.sql)"><ArrowUpRight :size="14" />在编辑器打开</button>
       </template>
     </div>
     <p v-if="tab.detail !== 'ddl' && tab.description?.message" class="ddl-note">{{ tab.description.message }}</p>

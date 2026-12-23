@@ -34,6 +34,22 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
                 objects = ObjectCatalog::sqlite;
             }
             case "h2" -> objects = ObjectCatalog::h2;
+            case "duckdb","trino" -> {
+                catalogs = Metadata::jdbcCatalogs;
+                schemas = m -> {
+                    if (m.catalog.isEmpty()) return;
+                    try (ResultSet rs = m.db.conn.getMetaData().getSchemas(m.catalog,"%")) {
+                        m.eachRow(rs, row -> m.add(m.catalog,row.getString(1),row.getString(1),"SCHEMA",""));
+                    }
+                };
+                // Trino can connect without a default catalog. Avoid querying
+                // every connector or assigning its tables to an empty catalog.
+                tables = m -> {
+                    if (m.catalog.isEmpty() || m.schema.isEmpty()) throw new SQLException("请先选择目录和模式");
+                    m.jdbcTables();
+                };
+                if (engine.equals("duckdb")) objects = ObjectCatalog::duckdb;
+            }
             case "oracle","dm" -> objects = ObjectCatalog::oracle;
             case "iris" -> {
                 // SQLUser is usable before its first table appears in getSchemas().
@@ -128,6 +144,7 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
                 if (major < 11) kinds.remove("PROCEDURE");
                 if (major < 9 || (major == 9 && minor >= 0 && minor < 3)) kinds.remove("MATERIALIZED VIEW");
                 if (major < 9 || (major == 9 && minor == 0)) kinds.remove("FOREIGN TABLE");
+                if (major < 9 || (major == 9 && minor == 0)) kinds.remove("EXTENSION");
             }
             case "mariadb" -> {
                 if (major < 10 || (major == 10 && minor >= 0 && minor < 3)) kinds.remove("SEQUENCE");
@@ -153,6 +170,25 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
         if (kind.equals("TABLE") || kind.endsWith(" TABLE") || kind.equals("GLOBAL TEMPORARY")
                 || kind.equals("LOCAL TEMPORARY") || kind.equals("SYSTEM VERSIONED")) return "TABLE";
         return "";
+    }
+
+    // Only extra, non-relation sources. Listing an object does not imply
+    // that JDBC can supply a runnable definition for it.
+    Set<String> definitionKinds() {
+        return switch (engine) {
+            case "oracle", "dm" -> Set.of("FUNCTION","PROCEDURE","TRIGGER","INDEX","SEQUENCE","PACKAGE","PACKAGE BODY","TYPE","SYNONYM");
+            case "postgresql" -> Set.of("FUNCTION","PROCEDURE","TRIGGER","INDEX","TYPE","EXTENSION");
+            case "opengauss","gaussdb","vastbase","kingbase" -> Set.of("FUNCTION","PROCEDURE","TRIGGER","INDEX");
+            case "mysql","oceanbase" -> Set.of("FUNCTION","PROCEDURE","TRIGGER","EVENT","INDEX");
+            case "mariadb" -> Set.of("FUNCTION","PROCEDURE","TRIGGER","EVENT","SEQUENCE","INDEX");
+            case "tidb" -> Set.of("SEQUENCE");
+            case "db2" -> Set.of("FUNCTION","PROCEDURE","TRIGGER");
+            case "sqlserver" -> Set.of("FUNCTION","PROCEDURE","TRIGGER","INDEX");
+            case "sqlite" -> Set.of("TRIGGER","INDEX");
+            case "duckdb" -> Set.of("FUNCTION","SEQUENCE","INDEX");
+            case "clickhouse" -> Set.of("FUNCTION");
+            default -> Set.of();
+        };
     }
 
     void check(Metadata m) throws SQLException {

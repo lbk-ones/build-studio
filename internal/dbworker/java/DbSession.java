@@ -19,10 +19,11 @@ final class DbSession {
     boolean transaction, readOnly, mysql, sqlite, flight;
     private final Map<String,PageSource> cursors = new HashMap<>();
     private String exportCursor;
+    private final OracleScript oracleScript = new OracleScript();
     private static final Set<String> MYSQL = Set.of("mysql","mariadb","doris","starrocks","tidb","oceanbase");
     // Their JDBC adapters may emulate MySQL metadata, but setting autocommit
     // to false does not guarantee that ROLLBACK undoes even a single INSERT.
-    private static final Set<String> NO_JDBC_TX = Set.of("doris","starrocks","clickhouse","hive");
+    private static final Set<String> NO_JDBC_TX = Set.of("doris","starrocks","clickhouse","hive","trino");
     private static final Set<String> POSTGRES = Set.of("opengauss","gaussdb","kingbase","vastbase","postgresql");
     static boolean isMySQL(String engine) { return MYSQL.contains(engine); }
     static boolean isPg(String engine) { return POSTGRES.contains(engine); }
@@ -122,7 +123,18 @@ final class DbSession {
         if (engine.equals("gbase") && catalog.isBlank()) catalog = database;
         Reply out = new Reply();
         out.product = optional(() -> conn.getMetaData().getDatabaseProductName(),engine);
-        out.version = optional(() -> conn.getMetaData().getDatabaseProductVersion(),"");
+        if (engine.equals("trino")) {
+            // Trino connects lazily. Its validateConnection endpoint rejects
+            // valid unauthenticated HTTP deployments. A real query exercises
+            // authentication and gives us the coordinator's version.
+            try (Statement s = conn.createStatement()) {
+                s.setQueryTimeout(30);
+                try (ResultSet rs = s.executeQuery("SELECT version()")) {
+                    if (!rs.next()) throw new SQLException("Trino 未返回版本信息");
+                    out.version = rs.getString(1);
+                }
+            }
+        } else out.version = optional(() -> conn.getMetaData().getDatabaseProductVersion(),"");
         // These drivers may advertise the MySQL or PostgreSQL wire protocol
         // version instead of the database release that the user connected to.
         if (hasCatalogParent()) {
@@ -239,6 +251,10 @@ final class DbSession {
     }
 
     private Reply withContext(Reply out) {
+        if (!out.objectKinds.isEmpty()) {
+            out.definitionKinds.addAll(out.objectKinds);
+            out.definitionKinds.retainAll(metadata.definitionKinds());
+        }
         out.catalog = catalog;
         out.schema = schema;
         return out;
@@ -287,8 +303,12 @@ final class DbSession {
                 boolean batch = req.action.equals("batch");
                 boolean export = req.action.equals("export");
                 boolean browse = req.action.equals("browse");
-                SqlText.Parsed parsed = SqlText.single(req.sql,engine,compatibility,readOnly || export || browse || req.action.equals("pooledRead"),explain,batch);
+                boolean oracleQuery = engine.equals("oracle") && req.action.equals("query") && !readOnly;
+                boolean autoCommit = oracleQuery && !transaction && conn.getAutoCommit();
+                SqlText.Parsed parsed = SqlText.single(req.sql,engine,compatibility,readOnly || export || browse || req.action.equals("pooledRead"),explain,batch,autoCommit);
                 String sql = parsed.sql();
+                if (oracleQuery && (parsed.verb().equals("SERVEROUTPUT") || parsed.verb().equals("COMMIT")))
+                    yield oracleScript.command(conn,op,parsed);
                 if (export && !parsed.verb().equals("SELECT"))
                     throw new SQLException("全量导出仅支持单条 SELECT 查询");
                 if (batch) yield batch(op,req,sql);
@@ -300,6 +320,7 @@ final class DbSession {
                     ? new PostgresBrowse(this,req,parsed) : new TableBrowse(this,req,parsed));
                 if (export && !transaction && engine.equals("postgresql")) yield streamExport(op,req,sql);
                 Reply result = query(op,req,sql,parsed.verb().equals("EXPLAIN"));
+                if (oracleQuery && result.columns.isEmpty()) oracleScript.readOutput(conn,op,result);
                 // Do not issue a second SELECT after DML. It would invalidate
                 // ROW_COUNT() and similar session-specific diagnostics.
                 switch (parsed.verb()) {
@@ -433,7 +454,16 @@ final class DbSession {
             if (!rows) {
                 if (dmPlan) return firstPage(op,req.limit,new DamengPlan(stmt));
                 Reply out = new Reply();
-                out.affected = Math.max(0,optional(stmt::getLargeUpdateCount,(long)stmt.getUpdateCount()));
+                // Oracle consumes its update count on the first read. An
+                // eagerly evaluated fallback would turn successful DML into 0.
+                try { out.affected = Math.max(0,stmt.getLargeUpdateCount()); }
+                catch (SQLException | UnsupportedOperationException | AbstractMethodError unsupported) {
+                    out.affected = Math.max(0,stmt.getUpdateCount());
+                }
+                if (engine.equals("oracle")) {
+                    SQLWarning warning = stmt.getWarnings();
+                    if (warning != null) OracleScript.compilation(this,op,req,sql,warning,out);
+                }
                 return out;
             }
             Cursor cursor = new Cursor(stmt,stmt.getResultSet(),sqlite);

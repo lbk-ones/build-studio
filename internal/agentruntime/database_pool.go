@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"build-studio/internal/agentwire"
-	"build-studio/internal/dbworker"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -37,8 +36,17 @@ type databaseSession struct {
 	lost map[string]bool // lane -> was in transaction
 }
 
+// The pool serializes calls, timeouts and cancellation for both native
+// protocol clients and isolated JDBC processes.
+type databaseWorker interface {
+	Call(context.Context, p.DBRequest) (p.DBResponse, error)
+	Done() <-chan struct{}
+	Abort()
+	Close()
+}
+
 type physicalConnection struct {
-	worker                    *dbworker.Session
+	worker                    databaseWorker
 	release                   func()
 	id, serverID, lane, label string
 	created, last             time.Time

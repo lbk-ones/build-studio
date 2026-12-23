@@ -51,7 +51,7 @@ final class Postgres {
 
     static void checkContext(Metadata m) throws SQLException {
         checkCatalog(m.db,m.catalog);
-        if (m.req.action.equals("objects") && Set.of("ROLE","TABLESPACE").contains(m.req.objectType)) return;
+        if (m.req.action.equals("objects") && Set.of("ROLE","TABLESPACE","EXTENSION").contains(m.req.objectType)) return;
         if (m.schema.isEmpty() && !m.req.action.equals("catalogs") && !m.req.action.equals("schemas"))
             throw new SQLException("当前 search_path 没有可用模式，请选择目标模式","3F000");
     }
@@ -64,16 +64,24 @@ final class Postgres {
                  SELECT pg_catalog.has_table_privilege('pg_catalog.pg_roles','SELECT'),
                         pg_catalog.has_table_privilege('pg_catalog.pg_tablespace','SELECT'),
                         pg_catalog.has_table_privilege('pg_catalog.pg_rewrite','SELECT') AND
-                        pg_catalog.has_table_privilege('pg_catalog.pg_depend','SELECT')
+                        pg_catalog.has_table_privilege('pg_catalog.pg_depend','SELECT'),
+                        pg_catalog.has_table_privilege('pg_catalog.pg_type','SELECT'),
+                        EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                           WHERE n.nspname='pg_catalog' AND c.relname='pg_extension'
+                             AND pg_catalog.has_table_privilege(c.oid,'SELECT'))
                  """)) {
             if (rs.next()) {
                 if (!rs.getBoolean(1)) kinds.remove("ROLE");
                 if (!rs.getBoolean(2)) kinds.remove("TABLESPACE");
                 db.canReadViewDependencies = rs.getBoolean(3);
+                if (!rs.getBoolean(4)) kinds.remove("TYPE");
+                if (!rs.getBoolean(5)) kinds.remove("EXTENSION");
             }
         } catch (SQLException | UnsupportedOperationException unavailable) {
             kinds.remove("ROLE");
             kinds.remove("TABLESPACE");
+            kinds.remove("TYPE");
+            kinds.remove("EXTENSION");
         }
     }
 

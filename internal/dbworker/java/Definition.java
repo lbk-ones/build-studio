@@ -19,6 +19,8 @@ final class Definition {
 
     Reply load() throws SQLException {
         if (req.table.isEmpty()) throw new SQLException("缺少对象名称");
+        if (!req.objectType.isEmpty() && db.metadata.relationKind(req.objectType,db.objectKinds).isEmpty())
+            return ObjectDefinition.load(meta);
         // PostgreSQL has pg_get_viewdef but no pg_get_tabledef. Calling
         // the latter even as a probe would abort an open transaction.
         if (db.engine.equals("postgresql")) return Postgres.definition(meta);
@@ -129,6 +131,8 @@ final class Definition {
                 });
                 return text.toString();
             }
+            case "duckdb": return DuckDB.definition(meta);
+            case "trino": return meta.scalar("SHOW CREATE " + type + " " + name,1);
             case "clickhouse": return meta.scalar("SHOW CREATE TABLE " + name,1);
             case "oracle":
             case "dm":

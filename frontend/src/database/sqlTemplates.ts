@@ -154,6 +154,15 @@ const native: Record<string, SQLTemplate[]> = {
   mysql, tidb, starrocks, doris, postgresql: pg,
   opengauss: gauss, 'opengauss-b': dolphin, gaussdb, 'gaussdb-b': [...gaussdb, ...dolphinFunctions],
   pgInfo, hive, iris, oracle, dm,
+  duckdb: [
+    { label: 'duckddl', detail: '查看 DuckDB 建表语句', text: "SELECT sql FROM duckdb_tables() WHERE database_name = current_database() AND schema_name = current_schema() AND table_name = '${table_name}';" },
+    { label: 'duckrows', detail: '查询前 100 行', text: 'SELECT * FROM "${catalog}"."${schema_name}"."${table_name}" LIMIT 100;' },
+  ],
+  trino: [
+    { label: 'catalogs', detail: '列出 Trino 目录', text: 'SHOW CATALOGS;' },
+    { label: 'schemas', detail: '列出目录下的模式', text: 'SHOW SCHEMAS FROM "${catalog}";' },
+    { label: 'trinorows', detail: '查询前 100 行', text: 'SELECT * FROM "${catalog}"."${schema_name}"."${table_name}" LIMIT 100;' },
+  ],
   clickhouse: [showDDL,
     { label: 'chparts', detail: '活跃数据分片', text: "SELECT partition, sum(rows) AS row_count\nFROM system.parts\nWHERE active AND database = currentDatabase() AND table = '${table_name}'\nGROUP BY partition;" },
     { label: 'chmerge', detail: 'MergeTree 表', text: 'CREATE TABLE ${events} (\n  event_id UInt64,\n  payload String\n)\nENGINE = MergeTree()\nORDER BY event_id;' }],
@@ -165,7 +174,8 @@ const native: Record<string, SQLTemplate[]> = {
   shenzhou: [{ label: 'allrows', detail: '按字段排序', text: 'SELECT * FROM ${table_name} ORDER BY ${id} DESC;' }],
 }
 export function templatesFor(engine: string) {
-  const { snippets, omitUpdate } = engineTemplate(engine)
+  const { snippets, omitUpdate, protocol } = engineTemplate(engine)
+  if (protocol === 'builtin') return []
   const general = omitUpdate ? common.filter(t => t.label !== 'upd') : common
   return [...(native[snippets] ?? []), ...general]
 }

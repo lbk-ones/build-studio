@@ -65,6 +65,12 @@ func TestDatabaseMetadata(t *testing.T) {
 	for _, kind := range md.Kinds {
 		t.Run(kind, func(t *testing.T) {
 			q := p.DBRequest{Action: "objects", Catalog: catalog, Schema: schema, Limit: 2, ObjectType: kind}
+			if md.Globals[kind] != "" {
+				q.Schema = ""
+				if md.Globals[kind] != "database" {
+					q.Catalog = ""
+				}
+			}
 			if slices.Contains([]string{"TABLE", "VIEW", "MATERIALIZED VIEW", "FOREIGN TABLE"}, kind) {
 				q.Action = "tables"
 			}
@@ -76,7 +82,11 @@ func TestDatabaseMetadata(t *testing.T) {
 				t.Errorf("page exceeded limit: %d", len(r.Objects))
 			}
 			for _, o := range r.Objects {
-				if md.Globals[kind] != "" && (o.Catalog != "" || o.Schema != "") {
+				if md.Globals[kind] == "database" {
+					if o.Catalog != catalog || o.Schema != "" {
+						t.Errorf("unexpected database owner: %+v", o)
+					}
+				} else if md.Globals[kind] != "" && (o.Catalog != "" || o.Schema != "") {
 					t.Errorf("global object in local namespace: %+v", o)
 				}
 			}
@@ -144,6 +154,13 @@ func TestDatabaseMetadata(t *testing.T) {
 	case "sqlite":
 		body = " BEFORE INSERT ON " + table + " BEGIN SELECT 1; END"
 	case "postgresql":
+		if slices.Contains(md.Kinds, "TYPE") {
+			typeName := name + "_color"
+			d.create("CREATE TYPE "+typeName+" AS ENUM ('red','blue')", "DROP TYPE "+typeName)
+			if o := find("objects", "TYPE", typeName); o.Schema != schema || o.Catalog != catalog {
+				t.Errorf("type namespace: %+v", o)
+			}
+		}
 		fn := name + "_fn"
 		d.create("CREATE FUNCTION "+fn+"() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$", "DROP FUNCTION "+fn+"()")
 		if f := find("objects", "FUNCTION", fn); f.SpecificName == "" {

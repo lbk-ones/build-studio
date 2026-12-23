@@ -20,11 +20,18 @@ import (
 )
 
 func TestCatalog(t *testing.T) {
-	want := strings.Fields("mysql mariadb postgresql h2 sqlite oracle db2 sqlserver doris starrocks opengauss clickhouse hive iris dm kingbase gbase shenzhou vastbase oceanbase gaussdb tidb")
+	want := strings.Fields("mysql mariadb postgresql h2 sqlite oracle db2 sqlserver doris starrocks opengauss clickhouse hive iris dm kingbase gbase shenzhou vastbase oceanbase gaussdb tidb duckdb trino")
 	known := map[string]bool{}
 	engines := map[string]int{}
 	used := map[string]bool{}
 	for _, r := range builtin {
+		if NativeEngine(r.Engine) {
+			if r.ID != r.Engine+"@builtin" || known[r.ID] || !r.Installed || r.Size != 0 || len(r.files) != 0 || r.RequiredJava != 0 {
+				t.Fatalf("invalid native protocol entry: %+v", r)
+			}
+			known[r.ID] = true
+			continue
+		}
 		if r.ID != r.Engine+"@"+r.Version || known[r.ID] || !classPattern.MatchString(r.Class) ||
 			!strings.HasPrefix(r.URLPrefix, "jdbc:") || r.Size == 0 || r.Installed || len(r.files) == 0 {
 			t.Fatalf("invalid catalog entry: %+v", r)

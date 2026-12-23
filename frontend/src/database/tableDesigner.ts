@@ -51,6 +51,8 @@ const types: Record<string, string> = {
   dm: 'BIGINT INT INTEGER SMALLINT DECIMAL DOUBLE VARCHAR VARCHAR2 CHAR BIT DATE TIME DATETIME TIMESTAMP CLOB BLOB',
   db2: 'BIGINT INTEGER SMALLINT DECIMAL DOUBLE REAL VARCHAR CHAR DATE TIMESTAMP TIME CLOB BLOB',
   h2: 'BIGINT INTEGER SMALLINT DECIMAL DOUBLE REAL VARCHAR CHAR BOOLEAN DATE TIME TIMESTAMP UUID CLOB BLOB',
+  duckdb: 'BIGINT INTEGER SMALLINT TINYINT DECIMAL DOUBLE REAL VARCHAR BOOLEAN DATE TIME TIMESTAMP UUID BLOB',
+  trino: 'BIGINT INTEGER SMALLINT TINYINT DECIMAL DOUBLE REAL VARCHAR CHAR BOOLEAN DATE TIME TIMESTAMP',
   sqlserver: 'BIGINT INT SMALLINT TINYINT DECIMAL FLOAT REAL NVARCHAR VARCHAR CHAR NCHAR BIT DATE DATETIME2 TIME UNIQUEIDENTIFIER VARBINARY',
   sqlite: 'INTEGER TEXT REAL NUMERIC BLOB',
   gbase: 'BIGINT INTEGER SMALLINT DECIMAL FLOAT VARCHAR CHAR DATE DATETIME_YEAR_TO_SECOND TEXT BYTE',
@@ -69,6 +71,7 @@ export function templateNote(engine: string) {
   if (!Object.hasOwn(types, engine)) return '通用 SQL 模板，请按数据库语法核对类型和约束。'
   if (engine === 'oceanbase') return 'MySQL 租户模板，请核对当前租户的兼容模式。'
   if (engine === 'hive') return 'Hive 表默认允许空值。主键不保证唯一，不生成主键和默认值约束。'
+  if (engine === 'trino') return 'Trino 的建表和非空约束支持取决于连接器。此模板不生成主键和默认值。'
   if (isDolphin(engine)) return 'B 兼容模式使用反引号限定模式名、表名和列名。自增列使用 AUTO_INCREMENT。'
   if (engine === 'dm') return '达梦自增列使用 IDENTITY(1,1)，支持 INT、INTEGER 和 BIGINT。'
   if (engine === 'iris') return '使用当前 IRIS 命名空间中的 SQL 模式。IDENTITY 由服务器生成。'
@@ -103,7 +106,7 @@ export function dimensions(engine: string, type: string) {
 }
 
 export function keyAllowed(engine: string, type: string) {
-  if (engine === 'hive') return false
+  if (engine === 'hive' || engine === 'trino') return false
   if (isOlap(engine)) return integer.test(type) || /^(?:VARCHAR|CHAR|DATETIME|DATE)$/.test(type)
   if (engine === 'sqlite') return true
   if (engine === 'postgresql' || engine === 'postgres') return type !== 'JSON'
@@ -124,7 +127,7 @@ export function newField(engine: string, id: number, primary = false): Field {
   const options = fieldTypes(engine)
   const field: Field = {
     id, name: primary ? 'id' : '', type: '', size: '', scale: '',
-    key: primary && engine !== 'hive', nullable: !primary || engine === 'hive', mode: 'none', value: '',
+    key: primary && keyAllowed(engine, options[0]), nullable: !primary || !keyAllowed(engine, options[0]), mode: 'none', value: '',
   }
   setFieldType(engine, field, primary ? options[0] :
     options.find(t => ['VARCHAR', 'VARCHAR2', 'NVARCHAR', 'String', 'STRING'].includes(t)) ?? options[1])
@@ -141,7 +144,7 @@ export function newDesign(engine: string): Design {
 export function defaultModes(engine: string, field: Field): DefaultMode[] {
   const { type, key, nullable } = field
   const options: DefaultMode[] = ['none']
-  if (engine === 'hive') return options
+  if (engine === 'hive' || engine === 'trino') return options
   const pgLiteral = (engine === 'postgresql' || engine === 'postgres') && /^(TEXT|JSONB?)$/.test(type)
   if (large.test(type) && !pgLiteral && !(engine === 'sqlite' && type === 'TEXT')) return options
   options.push('literal')
@@ -308,6 +311,7 @@ export function buildTableDDL(target: Target, design: Design, ids: Identifiers):
   const fail = (issue: string, fieldId?: number) => ({ issue, fieldId, sql: '' })
   const tableIssue = identifierIssue(engine, design.name)
   if (tableIssue) return fail('表名 · ' + tableIssue)
+  if (['duckdb', 'trino'].includes(engine) && (!target.catalog || !target.schema)) return fail('请先选择目录和模式')
   if (isDolphin(engine) && target.schema.includes('`')) return fail('B 兼容模式下模式名不能包含反引号')
   if ([target.catalog, target.schema].some(value => value && /[\u0000-\u001f\u007f\\]/u.test(value)))
     return fail('当前库或模式名称含特殊字符，请在查询编辑器中手动核对')
@@ -398,10 +402,10 @@ export type TableChange = {
 }
 
 const relational = new Set([
-  'mysql', 'mariadb', 'tidb', 'oceanbase', 'sqlite', 'h2', 'db2', 'oracle', 'sqlserver',
+  'mysql', 'mariadb', 'tidb', 'oceanbase', 'sqlite', 'h2', 'duckdb', 'db2', 'oracle', 'sqlserver',
   'opengauss', 'opengauss-b', 'postgresql', 'postgres', 'kingbase', 'gaussdb', 'gaussdb-b', 'dm', 'iris',
 ])
-const renameColumn = new Set(['db2', 'h2', 'oracle', 'opengauss', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'postgresql', 'postgres', 'dm'])
+const renameColumn = new Set(['db2', 'h2', 'duckdb', 'oracle', 'opengauss', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'postgresql', 'postgres', 'dm'])
 const fold = (s: string) => s.normalize('NFC').toLowerCase()
 const mysqlFamily = new Set(['mysql', 'mariadb', 'tidb', 'oceanbase'])
 const pgFamily = new Set(['postgresql', 'postgres', 'opengauss', 'opengauss-b', 'gaussdb', 'gaussdb-b', 'kingbase'])
@@ -508,7 +512,7 @@ export function operationIssue(target: ChangeTarget, kind: ChangeKind,
       return '此方言没有可用的注释变更模板'
     if (kind === 'tableComment') return ''
   }
-  if (kind === 'default') return standard || pgFamily.has(engine) || mysqlFamily.has(engine) || engine === 'h2' ? '' :
+  if (kind === 'default') return standard || pgFamily.has(engine) || mysqlFamily.has(engine) || engine === 'h2' || engine === 'duckdb' ? '' :
     '此方言修改默认值需核对默认约束或完整列定义'
   if (kind === 'rename' || kind === 'drop') {
     if (description?.message && /约束|索引|外键/.test(description.message))
@@ -527,7 +531,7 @@ export function operationIssue(target: ChangeTarget, kind: ChangeKind,
       return '修改字段需要完整的原生建表语句，以保留原有列属性'
     return ''
   }
-  if (standard || kind === 'comment' || pgFamily.has(engine) || ['sqlserver', 'oracle', 'dm', 'db2', 'h2'].includes(engine)) return ''
+  if (standard || kind === 'comment' || pgFamily.has(engine) || ['sqlserver', 'oracle', 'dm', 'db2', 'h2', 'duckdb'].includes(engine)) return ''
   return '此方言修改字段定义需手动核对类型和特殊属性'
 }
 

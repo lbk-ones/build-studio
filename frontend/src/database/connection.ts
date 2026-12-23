@@ -37,12 +37,12 @@ export function driverOptions(catalog: Driver[], engine: string, selectedId = ''
   // database.java can refer to a different runtime than the Java toolchain.
   const java = major(catalog.find(d => major(d.agentJava))?.agentJava)
   const generic = engine === 'generic'
-  const drivers = generic ? [...catalog].sort((a, b) => Number(b.engine === 'generic') - Number(a.engine === 'generic')) :
+  const drivers = generic ? catalog.filter(d => d.kind !== 'builtin').sort((a, b) => Number(b.engine === 'generic') - Number(a.engine === 'generic')) :
     catalog.filter(d => d.engine === engine)
   const selected = drivers.find(d => d.id === selectedId)
   const candidates = selected ? drivers.filter(d => d.engine === selected.engine && d.urlPrefix === selected.urlPrefix) : drivers
   const builtIn = candidates.filter(d => d.kind !== 'custom')
-  const supported = (d: Driver) => java === undefined || requiredJava(d) <= java
+  const supported = (d: Driver) => d.kind === 'builtin' || java === undefined || requiredJava(d) <= java
   const preferred = generic && !selectedId ? candidates.find(d => d.engine === 'generic' && supported(d)) : undefined
   const recommended = preferred ?? builtIn.find(supported) ?? candidates.find(supported)
   // Keep the Agent's preference order. An explicit version remains selected

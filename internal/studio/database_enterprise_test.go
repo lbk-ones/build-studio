@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"build-studio/internal/agentruntime"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -207,11 +208,78 @@ func TestDatabaseOracleNative(t *testing.T) {
 	d.check("SELECT RAWTOHEX(RAW_VALUE) FROM "+table+" WHERE ID=21", "00FFA1")
 	d.check("SELECT CODE FROM "+table+" ORDER BY ID OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY", "B")
 	d.denied("SELECT " + key + "_SEQ.NEXTVAL FROM DUAL")
+	if !strings.Contains(d.exec("COMMIT").Message, "自动提交") {
+		t.Error("expected an autocommit notice")
+	}
+	d.call(d.writable.SessionID, p.DBRequest{Action: "begin"})
 	enterpriseBlockGuard(t, d, block)
+	if _, err := d.s.DatabaseRun(t.Context(), d.writable.SessionID, p.DBRequest{Action: "query", SQL: "BEGIN COMMIT; END;"}); err == nil {
+		t.Error("PL/SQL committed the panel transaction")
+	}
+	d.call(d.writable.SessionID, p.DBRequest{Action: "rollback"})
 	enterpriseDDL(t, d, table, view, "oracle")
 	enterprisePlan(t, d, table, "oracle")
 	d.check("SELECT CAST(AMOUNT AS INTEGER) FROM "+table+" WHERE ID=21", "11")
 	t.Log("Oracle identity, virtual column, PL/SQL, q-quote, MERGE, hierarchical queries, analytics, native DDL and DBMS_XPLAN exercised")
+}
+
+func TestDatabaseOracleRoutines(t *testing.T) {
+	cfg := databaseServerFixture(t, "oracle")
+	t.Run("agent", func(t *testing.T) {
+		d, _ := openNativeDatabase(t, "oracle")
+		oracleRoutines(t, d)
+	})
+	t.Run("local", func(t *testing.T) {
+		s, _ := localJDBCStudio(t)
+		_, rw := connectTestDatabase(t, s, agentruntime.LocalDatabaseID, cfg)
+		ro := cfg
+		ro.ReadOnly = true
+		_, reader := connectTestDatabase(t, s, agentruntime.LocalDatabaseID, ro)
+		oracleRoutines(t, &nativeDatabase{t, s, rw, reader})
+	})
+}
+
+func oracleRoutines(t *testing.T, d *nativeDatabase) {
+	key := "BSR_" + strings.ToUpper(p.ID()[:9])
+	table, fn, proc, trg := key+"_T", key+"_F", key+"_P", key+"_TR"
+	d.create("CREATE TABLE "+table+" (id NUMBER PRIMARY KEY, amount NUMBER)", "DROP TABLE "+table+" PURGE")
+	d.create("CREATE OR REPLACE FUNCTION "+fn+"\n(v IN NUMBER) RETURN NUMBER IS BEGIN RETURN v * 12; END "+fn+";\n/", "DROP FUNCTION "+fn)
+	d.create("CREATE OR REPLACE PROCEDURE "+proc+"\n(v IN NUMBER, n OUT NUMBER) IS BEGIN INSERT INTO "+table+
+		" (id,amount) VALUES (1,v) RETURNING amount INTO n; END "+proc+";", "DROP PROCEDURE "+proc)
+	d.create("CREATE OR REPLACE TRIGGER "+trg+" BEFORE INSERT ON "+table+
+		" FOR EACH ROW BEGIN IF :NEW.amount IS NOT NULL THEN :NEW.amount := :NEW.amount+1; END IF; END "+trg+";", "DROP TRIGGER "+trg)
+	for kind, name := range map[string]string{"FUNCTION": fn, "PROCEDURE": proc, "TRIGGER": trg} {
+		result := d.call(d.reader.SessionID, p.DBRequest{Action: "ddl", Schema: d.reader.Schema, Table: name, ObjectType: kind})
+		if !result.NativeDDL || !strings.Contains(result.DDL, name) {
+			t.Fatalf("missing %s definition: %s", kind, result.DDL)
+		}
+		d.exec(strings.Replace(result.DDL, "* 12", "* 13", 1))
+	}
+	d.check("SELECT "+fn+"(10000) FROM dual", "130000")
+	d.denied("SET SERVEROUTPUT ON")
+	d.exec("SET SERVEROUTPUT ON;")
+	r := d.exec("DECLARE n NUMBER; BEGIN " + proc + "(10,n); DBMS_OUTPUT.PUT_LINE('金额: ' || n); DBMS_OUTPUT.PUT_LINE('已提交'); COMMIT; END;\n/")
+	if r.Message != "金额: 11\n已提交" {
+		t.Fatalf("unexpected output %q", r.Message)
+	}
+	d.exec("SET SERVEROUTPUT OFF")
+	if n := d.exec("UPDATE " + table + " SET amount=amount+2 WHERE id=1").Affected; n != 1 {
+		t.Fatalf("expected one affected row, got %d", n)
+	}
+	d.check("SELECT amount FROM "+table+" WHERE id=1", "13")
+	pkg := key + "_PK"
+	d.create("CREATE PACKAGE "+pkg+" IS FUNCTION f(v NUMBER) RETURN NUMBER; PROCEDURE p; END "+pkg+";", "DROP PACKAGE "+pkg)
+	d.exec("CREATE PACKAGE BODY " + pkg + " IS FUNCTION f(v NUMBER) RETURN NUMBER IS BEGIN RETURN v+1; END; PROCEDURE p IS BEGIN NULL; END; END " + pkg + ";")
+	for _, kind := range []string{"PACKAGE", "PACKAGE BODY"} {
+		ddl := d.call(d.reader.SessionID, p.DBRequest{Action: "ddl", Schema: d.reader.Schema, ObjectType: kind, Table: pkg})
+		d.exec(ddl.DDL)
+	}
+	d.check("SELECT "+pkg+".f(1) FROM dual", "2")
+	bad := "CREATE OR REPLACE FUNCTION " + fn + " RETURN NUMBER IS BEGIN RETURN missing_value; END;"
+	r, err := d.s.DatabaseRun(t.Context(), d.writable.SessionID, p.DBRequest{Action: "query", SQL: bad})
+	if err == nil || r.ErrorCode != 24344 || !strings.Contains(r.Error, "PLS-") {
+		t.Fatalf("missing Oracle compile error: %v %s", err, r.Error)
+	}
 }
 
 func TestDatabaseSQLServerNative(t *testing.T) {
@@ -223,6 +291,19 @@ func TestDatabaseSQLServerNative(t *testing.T) {
 	d.exec("CREATE INDEX " + key + "_IX ON " + table + "(AMOUNT DESC) INCLUDE (CODE) WHERE AMOUNT>0")
 	d.create("CREATE VIEW "+view+" AS SELECT ID,CODE,TOTAL FROM "+table, "DROP VIEW "+view)
 	d.create("CREATE OR ALTER PROCEDURE "+proc+" AS BEGIN SET NOCOUNT ON; SELECT COUNT(*) FROM "+table+"; END;", "DROP PROCEDURE "+proc)
+	procedureDDL := d.call(d.reader.SessionID, p.DBRequest{Action: "ddl", Catalog: d.reader.Catalog, Schema: d.reader.Schema, Table: proc, ObjectType: "PROCEDURE"})
+	if !procedureDDL.NativeDDL || !strings.Contains(procedureDDL.DDL, proc) {
+		t.Fatalf("bad procedure definition %q", procedureDDL.DDL)
+	}
+	// SQL Server can canonicalize CREATE OR ALTER to CREATE in sql_modules.
+	d.exec("DROP PROCEDURE " + proc)
+	d.exec(procedureDDL.DDL)
+	idx := d.call(d.reader.SessionID, p.DBRequest{Action: "ddl", Catalog: d.reader.Catalog, Schema: d.reader.Schema, Table: key + "_IX", OwnerTable: table, ObjectType: "INDEX"})
+	if idx.NativeDDL || !strings.Contains(idx.DDL, "INCLUDE") || !strings.Contains(idx.DDL, "WHERE") {
+		t.Fatalf("bad index definition %q", idx.DDL)
+	}
+	d.exec("DROP INDEX " + key + "_IX ON " + table)
+	d.exec(idx.DDL)
 	out := d.exec("INSERT INTO " + table + " (CODE,AMOUNT,NOTE) OUTPUT INSERTED.ID VALUES (N'A',1,N'中文')")
 	if cellAt(out, 0, 0) != "21" {
 		t.Errorf("SQL Server OUTPUT: %q", cellAt(out, 0, 0))

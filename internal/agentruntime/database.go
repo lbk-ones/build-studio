@@ -12,6 +12,7 @@ import (
 
 	"build-studio/internal/agentwire"
 	"build-studio/internal/dbdrivers"
+	"build-studio/internal/dbnative"
 	"build-studio/internal/dbworker"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/coder/websocket"
@@ -25,7 +26,7 @@ type databaseHub struct {
 	pending map[string]context.CancelFunc
 }
 
-// DatabaseExecutor runs JDBC workers on the current machine. A desktop
+// DatabaseExecutor runs JDBC workers and built-in clients. A desktop
 // executor needs neither an Agent runtime nor a network listener.
 type DatabaseExecutor struct {
 	ctx                  context.Context
@@ -237,9 +238,20 @@ func (h *DatabaseExecutor) dial(ctx context.Context, e agentwire.DatabaseEndpoin
 	if err != nil {
 		return nil, empty, err
 	}
+	// Apply the same Agent target policy before either client can dial.
 	database, err := h.target(e)
 	if err != nil {
 		return nil, empty, err
+	}
+	readOnly := h.policy.ReadOnly || e.ReadOnly
+	if driver.Kind == "builtin" && dbdrivers.NativeEngine(e.Engine) {
+		e.Database, e.ReadOnly, e.TrustedCertificate = database, readOnly, cert
+		client, res, err := dbnative.Open(ctx, e)
+		if err != nil {
+			return nil, empty, err
+		}
+		retained = true
+		return newPhysical(client, res, func() { <-h.dbSlots }), res, nil
 	}
 	url, properties, err := dbdrivers.JDBCConnection(driver.Driver, e.Host, e.Port, database, e.SSL, e.Options)
 	if err != nil {
@@ -254,7 +266,6 @@ func (h *DatabaseExecutor) dial(ctx context.Context, e agentwire.DatabaseEndpoin
 			releaseJava()
 		}
 	}()
-	readOnly := h.policy.ReadOnly || e.ReadOnly
 	fileOptions := databaseFileOptions(e.Engine, database, readOnly)
 	if properties == nil {
 		properties = fileOptions
@@ -279,9 +290,13 @@ func (h *DatabaseExecutor) dial(ctx context.Context, e agentwire.DatabaseEndpoin
 		return nil, res, err
 	}
 	retained = true
+	return newPhysical(worker, res, func() { releaseJava(); <-h.dbSlots }), res, nil
+}
+
+func newPhysical(worker databaseWorker, res p.DBResponse, release func()) *physicalConnection {
 	now := time.Now()
 	return &physicalConnection{worker: worker, id: p.ID(), serverID: res.ServerID, created: now, last: now, cursors: make(map[string]string),
-		release: func() { releaseJava(); <-h.dbSlots }}, res, nil
+		release: release}
 }
 
 func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.DatabaseEndpoint, test bool) (p.DBResponse, error) {
@@ -290,7 +305,7 @@ func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.Data
 	}
 	e.Pool = e.Pool.Effective()
 	e.Pool.MaxConnections = min(e.Pool.MaxConnections, cap(h.dbSlots))
-	if e.Engine == "h2" || e.Engine == "sqlite" {
+	if dbdrivers.FileEngine(e.Engine) || dbdrivers.NativeEngine(e.Engine) {
 		e.Pool.MaxConnections = 1
 	}
 	w, res, err := h.dial(ctx, e)

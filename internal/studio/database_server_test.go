@@ -214,6 +214,8 @@ func databaseTestTable(engine, name string) (string, bool) {
 		return prefix + " (id Int32, label Nullable(String)) ENGINE=MergeTree ORDER BY id", true
 	case "hive":
 		return prefix + " (id INT, label STRING) STORED AS ORC", true
+	case "trino":
+		return prefix + " (id INTEGER, label VARCHAR(100))", true
 	default:
 		return prefix + " (id INTEGER NOT NULL PRIMARY KEY, label VARCHAR(100))", false
 	}
@@ -271,7 +273,7 @@ func testDatabaseServer(t *testing.T, s *Studio, agentID string, cfg databaseSer
 		t.Fatalf("missing DDL for %s: %s", name, ddl.DDL)
 	}
 	t.Logf("metadata %d columns, %d indexes, primary=%v, native DDL=%v (%d bytes)", len(described.Columns), len(described.Indexes), described.Columns[0].PrimaryKey, ddl.NativeDDL, len(ddl.DDL))
-	if slices.Contains([]string{"sqlite", "h2", "opengauss", "doris", "starrocks", "clickhouse", "mysql", "mariadb", "tidb", "hive"}, cfg.Engine) && !ddl.NativeDDL {
+	if slices.Contains([]string{"sqlite", "h2", "duckdb", "trino", "opengauss", "doris", "starrocks", "clickhouse", "mysql", "mariadb", "tidb", "hive"}, cfg.Engine) && !ddl.NativeDDL {
 		t.Error("expected native DDL")
 	}
 	if !analytical {
@@ -279,7 +281,11 @@ func testDatabaseServer(t *testing.T, s *Studio, agentID string, cfg databaseSer
 			t.Error("missing primary key")
 		}
 		child := name + "_fk"
-		query("CREATE TABLE " + child + " (parent_id INTEGER, FOREIGN KEY (parent_id) REFERENCES " + name + " (id) ON DELETE CASCADE)")
+		onDelete := " ON DELETE CASCADE"
+		if cfg.Engine == "duckdb" {
+			onDelete = "" // DuckDB does not implement cascading foreign keys.
+		}
+		query("CREATE TABLE " + child + " (parent_id INTEGER, FOREIGN KEY (parent_id) REFERENCES " + name + " (id)" + onDelete + ")")
 		defer func() {
 			if _, err := s.DatabaseRun(t.Context(), sid, p.DBRequest{Action: "query", SQL: "DROP TABLE " + child}); err != nil {
 				t.Errorf("drop %s: %v", child, err)
@@ -294,10 +300,10 @@ func testDatabaseServer(t *testing.T, s *Studio, agentID string, cfg databaseSer
 			t.Errorf("expected one foreign key on %s, got %d", child, len(ref.ForeignKeys))
 		} else if key := ref.ForeignKeys[0]; !strings.EqualFold(key.Table, name) || len(key.Columns) != 1 ||
 			!strings.EqualFold(key.Columns[0], "parent_id") || len(key.ReferencedColumns) != 1 ||
-			!strings.EqualFold(key.ReferencedColumns[0], "id") || !strings.EqualFold(key.OnDelete, "cascade") {
+			!strings.EqualFold(key.ReferencedColumns[0], "id") || onDelete != "" && !strings.EqualFold(key.OnDelete, "cascade") {
 			t.Errorf("incorrect foreign key metadata: %+v", key)
 		} else {
-			t.Log("foreign key columns, target and ON DELETE CASCADE passed")
+			t.Log("foreign key columns, target and delete rule passed")
 		}
 	}
 	insert := "INSERT INTO " + name + " (id,label) VALUES (?,?)"

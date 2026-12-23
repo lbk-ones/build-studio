@@ -57,7 +57,7 @@ function scanSQL(text: string, language: EditorLanguage, tokens?: Token[], visit
   const names = language === 'iris' ? irisIdent : dolphin || (visitor && (mysql || clickhouse)) ? hashCommentIdent : ident
   const lineComment = visitor?.lineComment
   const gauss = dolphin || language === 'opengauss'
-  const postgres = language === 'postgresql' || gauss
+  const postgres = language === 'postgresql' || language === 'duckdb' || gauss
   const oracle = language === 'plsql' || language === 'dm'
   const tsql = language === 'transactsql' || language === 'tsql'
   const db2 = language === 'db2'
@@ -76,7 +76,7 @@ function scanSQL(text: string, language: EditorLanguage, tokens?: Token[], visit
   let readArgument: 'function' | 'object' | 'column' | undefined
 
   function finish(to: number, end: number) {
-    const raw = visitor ? '' : text.slice(start, to)
+    const raw = visitor && !tokens ? '' : text.slice(start, to)
     const sql = raw.trim()
     if (executable && sql) {
       const from = start + raw.length - raw.trimStart().length
@@ -118,7 +118,7 @@ function scanSQL(text: string, language: EditorLanguage, tokens?: Token[], visit
         (words[0] === 'BEGIN' && word === 'BEGIN')
       else if (db2) routine = /^CREATE (?:OR REPLACE )?(?:PROCEDURE|FUNCTION|TRIGGER)(?: |$)/.test(head) ||
         (words[0] === 'BEGIN' && word === 'BEGIN')
-      else if (mysql) routine = /^CREATE (?:OR REPLACE )?(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)(?: |$)/.test(head)
+      else if (mysql) routine = /^CREATE (?:OR REPLACE )?(?:DEFINER (?:\w+ ){0,2})?(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)(?: |$)/.test(head)
       else if (sqlite) routine = /^CREATE (?:TEMP(?:ORARY)? )?TRIGGER(?: |$)/.test(head)
     }
     if (!routine) return
@@ -142,7 +142,7 @@ function scanSQL(text: string, language: EditorLanguage, tokens?: Token[], visit
     nextWord = word === 'NEXT'
     // PostgreSQL folds bare names to lower case and preserves quoted ones.
     // Keep the distinction when both "Orders" and orders are present.
-    if (postgres && !quoted) name = name.toLowerCase()
+    if (postgres && language !== 'duckdb' && !quoted) name = name.toLowerCase()
     if (language === 'dm' && !quoted) name = word
     tokens?.push({ from, to, depth, name, word: quoted ? '' : word, path: component ? path : undefined })
     if (path && component && path.length < 3) {
@@ -194,6 +194,14 @@ function scanSQL(text: string, language: EditorLanguage, tokens?: Token[], visit
       const lineEnd = text.indexOf('\n', i)
       const end = lineEnd < 0 ? text.length : lineEnd + 1
       const line = text.slice(i, end).trim()
+      // SQL*Plus accepts this directive without a semicolon. Keep it
+      // separate from the following DECLARE/BEGIN block on the same session.
+      if (!executable && language === 'plsql' && /^SET\s+SERVEROUTPUT\s+(?:ON|OFF)(?:\s+SIZE\s+(?:UNLIMITED|\d+))?$/i.test(line)) {
+        executable = writes = true
+        words.push('SET')
+        finish(end, end)
+        continue
+      }
       const command = !executable && (db2 ? /^--#SET\s+TERMINATOR\s+(\S+)\s*$/i.exec(line)
         : mysql && /^DELIMITER\s+(\S+)\s*$/i.exec(line))
       if (command || (tsql && /^GO(?:\s+--.*)?$/i.test(line)) || ((oracle || gauss) && /^\/(?:\s*--.*)?$/.test(line))) {
@@ -344,6 +352,56 @@ function containingRange(text: string, ranges?: readonly Span[]) {
     const range = selected[index]
     return range && from >= range.from && to <= range.to ? range : undefined
   }
+}
+
+function autoEscape(tokens: Token[], i: number, verb: string, language: EditorLanguage, keywords: ReadonlySet<string>) {
+  const { word, path } = tokens[i]
+  const prev = tokens[i - 1]?.word, next = tokens[i + 1]?.word
+  if (/^(NEXTVAL|CURRVAL|ROWID|ROWNUM|LEVEL|SYSDATE|SYSTIMESTAMP|DUAL|CURRENT_DATE|CURRENT_TIME|CURRENT_TIMESTAMP)$/.test(word)) return false
+  if (next === '(' && !(path && /^(INSERT|REPLACE)$/.test(verb)) && prev !== 'WITH') return false
+  if (prev === 'COLLATE' || (next === 'BY' && /^(GROUP|ORDER|PARTITION|CONNECT|DISTRIBUTE|SORT|CLUSTER)$/.test(word))) return false
+  if (prev === '.' || next === '.') return true
+  // FROM and UPDATE may be followed by modifiers or another clause
+  // instead of the table name (e.g. ON CONFLICT ... DO UPDATE SET).
+  if (path) return !/^(LATERAL|ONLY|SET|LOW_PRIORITY|IGNORE|OUTFILE|DUMPFILE)$/.test(word)
+  if (/^(DATE|TIME|TIMESTAMP|INTERVAL)$/.test(word) && next === '') return false
+  if (/^(YEAR|MONTH|DAY|HOUR|MINUTE|SECOND)$/.test(word) && (next === 'FROM' || prev === '' || /\d/.test(prev))) return false
+  if (/^(KEY|DUPLICATE)$/.test(word) && (prev === 'DUPLICATE' || next === 'KEY')) return false
+  if (word === 'USER' && /^(mysql|mariadb|tidb|doris|starrocks)$/.test(language)) return true
+  if ((word === 'DESC' || word === 'ASC') && (prev === 'SELECT' || prev === ',')) return true
+  // Some dialects include common names such as ID and NAME in the keyword
+  // list. Allow these in expressions, while leaving type casts intact.
+  if (/^(ID|NAME|DATA|VALUE|KEY|ORDER|GROUP|ROLE|STATUS|TYPE|COMMENT|DESCRIPTION|DATE|TIME|NUMBER|YEAR|MONTH|DAY|COUNT|SIZE|POSITION|RANK|SYSTEM|ADMIN)$/.test(word))
+    return !(prev === 'AS' && /^(DATE|TIME|NUMBER)$/.test(word))
+  return !keywords.has(word)
+}
+
+// Work from the script scanner rather than splitting on punctuation. In
+// particular the same-looking word can be a comment, bind name or literal.
+export function sqlEscapeEdits(text: string, language: EditorLanguage, ranges: readonly Span[] | undefined,
+  wrap: (name: string, manual: boolean) => string, keywords: ReadonlySet<string>): Edit[] {
+  const tokens: Token[] = []
+  const statements = scanSQL(text, language, tokens, {})
+  const edits: Edit[] = []
+  const selected = containingRange(text, ranges)
+  let index = 0
+  for (const statement of statements) {
+    const automatic = /^(SELECT|WITH|INSERT|UPDATE|DELETE|REPLACE|MERGE|VALUES|EXPLAIN)$/.test(statement.verb)
+    while (index < tokens.length && tokens[index].from < statement.to) {
+      const i = index++
+      const { from, to, name, word } = tokens[i]
+      if (!name || !word || from < statement.from) continue
+      const range = selected(from, to)
+      if (!range) continue
+      // Don't touch bind variables, numeric exponents, literal introducers,
+      // temporary names or parts of a placeholder such as ${column}.
+      if (/[:@$#%{\d]/.test(text[from - 1] ?? '') || /['"}]/.test(text[to] ?? '') || word.startsWith('%')) continue
+      const manual = !!ranges && from === range.from && to === range.to
+      if (!manual && (!automatic || !autoEscape(tokens, i, statement.verb, language, keywords))) continue
+      edits.push({ from, to, insert: wrap(text.slice(from, to), manual) })
+    }
+  }
+  return edits
 }
 
 export function sqlIdentifierQuoteEdits(text: string, language: EditorLanguage, ranges?: readonly Span[]): Edit[] {

@@ -15,6 +15,12 @@ func TestTemplateCatalog(t *testing.T) {
 		}
 	}
 	for _, d := range Builtins() {
+		if NativeEngine(d.Engine) {
+			if ProfileEngine("generic", d.ID) != "" {
+				t.Errorf("built-in protocol %s exposed as JDBC", d.ID)
+			}
+			continue
+		}
 		if actual := ProfileEngine("generic", d.ID); actual != d.Engine || FileEngine(actual) != (d.Port == 0) {
 			t.Errorf("%s resolved to %q", d.ID, actual)
 		}
@@ -59,7 +65,7 @@ func TestMetadataTemplates(t *testing.T) {
 			}
 		}
 		for kind, category := range model.Globals {
-			if !slices.Contains(model.Kinds, kind) || (category != "server" && category != "storage") {
+			if !slices.Contains(model.Kinds, kind) || !slices.Contains([]string{"database", "server", "storage"}, category) {
 				t.Errorf("%s has invalid global object %q (%s)", engine.ID, kind, category)
 			}
 		}

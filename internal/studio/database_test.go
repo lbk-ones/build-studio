@@ -206,8 +206,9 @@ func TestDatabaseCapabilityDisabled(t *testing.T) {
 		t.Fatal("missing offline driver catalog", err)
 	}
 	for i, driver := range drivers {
-		if driver.ID != builtin[i].ID || driver.Installed {
-			t.Errorf("offline driver %d: got %s (installed=%v), want %s", i, driver.ID, driver.Installed, builtin[i].ID)
+		installed := dbdrivers.NativeEngine(driver.Engine)
+		if driver.ID != builtin[i].ID || driver.Installed != installed {
+			t.Errorf("offline driver %d: got %s (installed=%v), want %s (installed=%v)", i, driver.ID, driver.Installed, builtin[i].ID, installed)
 		}
 	}
 	if _, err = s.DatabaseDrivers(t.Context(), id); err == nil || !strings.Contains(err.Error(), "database.enabled") {
@@ -495,7 +496,7 @@ func TestDatabaseReadOnlyFiles(t *testing.T) {
 	}
 	ctx := t.Context()
 	s, id, root := databaseTestAgent(t, agentruntime.DatabaseConfig{Enabled: true, FileAccess: true})
-	for _, engine := range []string{"h2", "sqlite"} {
+	for _, engine := range []string{"h2", "sqlite", "duckdb"} {
 		t.Run(engine, func(t *testing.T) {
 			spec := databaseServerSpec{Engine: engine, Database: "只读 文件-" + engine}
 			if engine == "h2" {

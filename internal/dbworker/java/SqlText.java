@@ -29,9 +29,14 @@ final class SqlText {
 
     static Parsed single(String raw, String engine, String compatibility, boolean readOnly, boolean explain, boolean batch)
             throws SQLException {
+        return single(raw,engine,compatibility,readOnly,explain,batch,false);
+    }
+
+    static Parsed single(String raw, String engine, String compatibility, boolean readOnly, boolean explain, boolean batch,
+            boolean oracleAutoCommit) throws SQLException {
         String sql = raw.strip();
         if (sql.isEmpty() || sql.indexOf(0) >= 0) throw new SQLException("请输入有效的 SQL 语句");
-        boolean pg = DbSession.isPg(engine);
+        boolean pg = DbSession.isPg(engine) || engine.equals("duckdb");
         boolean mysql = DbSession.isMySQL(engine);
         boolean tsql = engine.equals("sqlserver");
         boolean sqlite = engine.equals("sqlite");
@@ -49,7 +54,7 @@ final class SqlText {
         }
         Body body = null;
         if (!readOnly && !explain && !batch && (mysql || sqlite || plsql || gauss))
-            body = new Body(mysql,sqlite,plsql,gauss);
+            body = new Body(mysql,sqlite,plsql,gauss,oracleAutoCommit && engine.equals("oracle"));
         String first = null;
         boolean restricted = readOnly || explain;
         EnterpriseBlock compound = !restricted && !batch && (tsql || engine.equals("db2"))
@@ -197,7 +202,18 @@ final class SqlText {
                     else throw denied();
                 }
             }
-            if (first == null) first = word;
+            if (first == null) {
+                // SQL*Plus commands never reach Statement.execute. Match an
+                // entire command after comments, never a prefix of a script.
+                if (engine.equals("oracle") && !restricted && !batch) {
+                    String command = sql.substring(start);
+                    if (word.equals("SET") && OracleScript.OUTPUT.matcher(command).matches())
+                        return new Parsed(command,"SERVEROUTPUT",null,false);
+                    if (oracleAutoCommit && word.equals("COMMIT") && command.matches("(?i)COMMIT\\s*;?"))
+                        return new Parsed(command,"COMMIT",null,false);
+                }
+                first = word;
+            }
             if (body != null) body.word(word);
             if (compound != null) compound.word(word);
             if (first.equals("SET") && (word.equals("AUTOCOMMIT") || word.equals("TRANSACTION")
@@ -277,16 +293,17 @@ final class SqlText {
     // Only recognize bodies in dialects with an explicit compound-statement
     // grammar. This branch is unreachable in read-only, EXPLAIN or batch mode.
     private static final class Body {
-        private final boolean mysql, sqlite, plsql, gauss;
+        private final boolean mysql, sqlite, plsql, gauss, oracleAutoCommit;
         private boolean start = true, candidate, enabled, began, previousEnd;
-        private boolean routine, afterAs, anonymous, afterBegin;
+        private boolean routine, afterAs, anonymous, afterBegin, definer, inPackage, memberBody;
         private int level;
 
-        Body(boolean mysql, boolean sqlite, boolean plsql, boolean gauss) {
+        Body(boolean mysql, boolean sqlite, boolean plsql, boolean gauss, boolean oracleAutoCommit) {
             this.mysql = mysql;
             this.sqlite = sqlite;
             this.plsql = plsql;
             this.gauss = gauss;
+            this.oracleAutoCommit = oracleAutoCommit;
         }
 
         // Gauss supports both dollar-quoted PostgreSQL functions and bare
@@ -304,7 +321,10 @@ final class SqlText {
                 if (sqlite && (w.equals("TEMP") || w.equals("TEMPORARY"))) return;
                 if (!sqlite && (w.equals("OR") || w.equals("REPLACE"))) return;
                 if (plsql && (w.equals("EDITIONABLE") || w.equals("NONEDITIONABLE"))) return;
-                enabled = w.equals("TRIGGER")
+                if (mysql && w.equals("DEFINER")) { definer = true; return; }
+                if (definer && !Set.of("FUNCTION","PROCEDURE","TRIGGER","EVENT","VIEW").contains(w)) return;
+                inPackage = plsql && w.equals("PACKAGE");
+                enabled = w.equals("TRIGGER") || inPackage
                     || (!sqlite && (w.equals("FUNCTION") || w.equals("PROCEDURE")))
                     || (mysql && w.equals("EVENT"));
                 if (gauss) { routine = enabled; enabled = false; }
@@ -318,7 +338,7 @@ final class SqlText {
                 }
             }
             if (!enabled) return;
-            if (anonymous && (w.equals("COMMIT") || w.equals("ROLLBACK")
+            if (anonymous && ((!oracleAutoCommit && (w.equals("COMMIT") || w.equals("ROLLBACK")))
                     || afterBegin && (w.equals("TRANSACTION") || w.equals("WORK")
                         || w.equals("ISOLATION") || w.equals("READ") || w.equals("DEFERRABLE"))))
                 throw new SQLException("请使用面板事务按钮管理事务");
@@ -331,9 +351,16 @@ final class SqlText {
                     return;
                 }
             }
+            if (inPackage && level == 0 && (w.equals("FUNCTION") || w.equals("PROCEDURE"))) memberBody = true;
+            if (inPackage && w.equals("END") && level == 0) began = true;
             if (w.equals("BEGIN")) { level++; began = afterBegin = true; }
             else if (began && w.equals("CASE")) level++;
-            else if (w.equals("END") && level > 0) { level--; previousEnd = true; }
+            else if (w.equals("END") && level > 0) {
+                level--;
+                // Only the outer package terminator closes the statement.
+                if (inPackage && level == 0 && memberBody) began = memberBody = false;
+                previousEnd = true;
+            }
         }
 
         boolean internal() throws SQLException {

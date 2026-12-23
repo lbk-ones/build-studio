@@ -76,7 +76,7 @@ func (m *Manager) readLocal() error {
 		} else if c.URLPrefix != nil {
 			return fmt.Errorf("驱动 local.json 第 %d 项继承内置协议时不可指定 urlPrefix", i+1)
 		}
-		if !ok || e.Kind == "custom" || !versionPattern.MatchString(c.Version) ||
+		if !ok || e.Kind == "custom" || NativeEngine(e.Engine) || !versionPattern.MatchString(c.Version) ||
 			len(c.Jars) == 0 || len(c.Jars) > 16 {
 			return fmt.Errorf("驱动 local.json 第 %d 项的继承、版本或文件列表错误", i+1)
 		}

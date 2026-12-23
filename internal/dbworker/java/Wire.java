@@ -141,6 +141,8 @@ final class Wire {
             out.writeBoolean(result.schemaSupported);
             out.writeInt(result.objectKinds.size());
             for (String kind : result.objectKinds) write(out,kind);
+            out.writeInt(result.definitionKinds.size());
+            for (String kind : result.definitionKinds) write(out,kind);
         }
         if (buf.size() > MAX_FRAME) throw new IOException("Frame too large");
         dest.writeInt(buf.size());
@@ -163,7 +165,7 @@ final class Wire {
 }
 
 final class Request {
-    final String action, sql, catalog, schema, table, objectType, cursor, search;
+    final String action, sql, catalog, schema, table, objectType, cursor, search, ownerTable, specificName;
     final int limit, offset, timeout;
     final String[] types, params;
     final String[][] batch;
@@ -177,6 +179,8 @@ final class Request {
         objectType = data.text();
         cursor = data.text();
         search = data.text().toLowerCase(Locale.ROOT);
+        ownerTable = data.text();
+        specificName = data.text();
         limit = data.count(2000);
         offset = data.count(Integer.MAX_VALUE);
         timeout = data.count(600);
@@ -207,6 +211,7 @@ final class Reply {
     final List<DbObject> objects = new ArrayList<>();
     final List<DbObject> dependencies = new ArrayList<>();
     final List<String> objectKinds = new ArrayList<>();
+    final List<String> definitionKinds = new ArrayList<>();
     boolean schemaSupported = true;
     String currentNamespace;
     final List<DbIndex> indexes = new ArrayList<>();

@@ -66,7 +66,32 @@ final class ObjectCatalog {
             }
             case "INDEX" -> m.select("SELECT indexname,tablename FROM pg_catalog.pg_indexes WHERE schemaname=? ORDER BY indexname",
                 this::owned,owner);
+            case "EXTENSION" -> m.select("SELECT extname,extversion FROM pg_catalog.pg_extension ORDER BY extname",
+                row -> m.add(m.catalog,"",row.getString(1),kind,row.getString(2)));
+            // Exclude implicit arrays and the row types of tables and views.
+            case "TYPE" -> m.select("""
+                SELECT t.typname,pg_catalog.obj_description(t.oid,'pg_type')
+                  FROM pg_catalog.pg_type t
+                  JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace
+                  LEFT JOIN pg_catalog.pg_class c ON c.oid=t.typrelid
+                 WHERE n.nspname=? AND t.typisdefined
+                   AND (t.typtype IN ('e','d','r','m') OR c.relkind='c' OR (t.typtype='b' AND t.typelem=0))
+                 ORDER BY t.typname
+                """,this::add,owner);
             default -> standard();
+        }
+    }
+
+    void duckdb() throws SQLException {
+        switch (kind) {
+            case "INDEX" -> m.select("SELECT index_name,table_name FROM duckdb_indexes() "+
+                "WHERE database_name=? AND schema_name=? ORDER BY index_name", this::owned,m.catalog,schema);
+            case "SEQUENCE" -> m.select("SELECT sequence_name,comment FROM duckdb_sequences() "+
+                "WHERE database_name=? AND schema_name=? ORDER BY sequence_name", this::add,m.catalog,schema);
+            case "FUNCTION" -> m.select("SELECT function_name,parameters::VARCHAR FROM duckdb_functions() "+
+                "WHERE database_name=? AND schema_name=? AND NOT internal AND macro_definition IS NOT NULL "+
+                "ORDER BY function_name,2", row -> routine(row,null),m.catalog,schema);
+            default -> throw unsupported();
         }
     }
 
@@ -107,6 +132,23 @@ final class ObjectCatalog {
     }
 
     void oracle() throws SQLException {
+        // Query only names available to the current user, never DBA_* views
+        // or credentials, hosts and connection strings of database links.
+        String global = switch (kind) {
+            case "USER" -> "SELECT username FROM all_users ORDER BY username";
+            case "ROLE" -> "SELECT role FROM session_roles ORDER BY role";
+            case "TABLESPACE" -> "SELECT tablespace_name FROM user_tablespaces ORDER BY tablespace_name";
+            default -> "";
+        };
+        if (!global.isEmpty()) {
+            m.select(global, row -> m.add("","",row.getString(1),kind,""));
+            return;
+        }
+        if (kind.equals("DATABASE LINK")) {
+            m.select("SELECT db_link FROM all_db_links WHERE owner=? ORDER BY db_link",
+                row -> m.add(m.catalog,schema,row.getString(1),kind,""),owner);
+            return;
+        }
         // Oracle and DM can put an index in another schema. ownerTable is local to
         // the object's namespace, so never attach it to a same-named table.
         if (kind.equals("INDEX") || kind.equals("TRIGGER")) {
@@ -130,6 +172,18 @@ final class ObjectCatalog {
     }
 
     void sqlServer() throws SQLException {
+        String sys = m.catalog.isEmpty() ? "sys." : m.db.quote(m.catalog)+".sys.";
+        if (kind.equals("DATABASE ROLE")) {
+            m.select("SELECT name FROM "+sys+"database_principals WHERE type='R' ORDER BY name",
+                row -> m.add(m.catalog,"",row.getString(1),kind,""));
+            return;
+        }
+        if (kind.equals("INDEX")) {
+            m.select("SELECT i.name,o.name FROM "+sys+"indexes i JOIN "+sys+"objects o ON o.object_id=i.object_id "+
+                "JOIN "+sys+"schemas s ON s.schema_id=o.schema_id WHERE s.name=? AND o.type IN ('U','V') "+
+                "AND i.index_id>0 AND i.is_hypothetical=0 ORDER BY i.name,o.name",this::owned,owner);
+            return;
+        }
         String types = switch (kind) {
             case "FUNCTION" -> "'FN','IF','TF','FS','FT'";
             case "PROCEDURE" -> "'P','PC'";
@@ -138,7 +192,6 @@ final class ObjectCatalog {
             case "SYNONYM" -> "'SN'";
             default -> throw unsupported();
         };
-        String sys = m.catalog.isEmpty() ? "sys." : m.db.quote(m.catalog)+".sys.";
         m.select("SELECT o.name,o.type_desc,p.name FROM "+sys+"objects o JOIN "+sys+
             "schemas s ON s.schema_id=o.schema_id LEFT JOIN "+sys+"objects p ON p.object_id=o.parent_object_id AND p.schema_id=o.schema_id "+
             "WHERE s.name=? AND o.type IN ("+types+") ORDER BY o.name",this::parent,owner);
@@ -165,6 +218,8 @@ final class ObjectCatalog {
 
     void standard() throws SQLException {
         switch (kind) {
+            case "INDEX" -> m.select("SELECT DISTINCT index_name,table_name FROM information_schema.statistics "+
+                "WHERE table_schema=? ORDER BY index_name,table_name",this::owned,owner);
             case "FUNCTION","PROCEDURE" -> {
                 boolean comments = m.db.engine.equals("mysql") || m.db.engine.equals("mariadb");
                 m.select("SELECT routine_name,specific_name"+(comments ? ",routine_comment" : "")+

@@ -22,7 +22,10 @@ final class Metadata {
         this.op = op;
         this.req = req;
         catalog = req.catalog.isEmpty() ? db.catalog : req.catalog;
-        schema = req.schema.isEmpty() ? db.schema : req.schema;
+        // A schema selected in the default catalog need not exist in a
+        // different connector. Never silently browse that namesake there.
+        boolean otherCatalog = (db.engine.equals("trino") || db.engine.equals("duckdb")) && !catalog.equals(db.catalog);
+        schema = !req.schema.isEmpty() ? req.schema : otherCatalog ? "" : db.schema;
     }
 
     Reply execute() throws Exception {
@@ -172,7 +175,8 @@ final class Metadata {
     }
 
     String jdbcCatalog() {
-        return (db.engine.equals("generic") || db.engine.equals("sqlserver") || db.engine.equals("gbase") || db.mysql) && !catalog.isEmpty()
+        return (db.engine.equals("generic") || db.engine.equals("sqlserver") || db.engine.equals("gbase")
+                || db.engine.equals("duckdb") || db.engine.equals("trino") || db.mysql) && !catalog.isEmpty()
             ? catalog : null;
     }
 
@@ -553,6 +557,12 @@ final class Metadata {
             }
         }
         Map<String,DbIndex> indexes = new LinkedHashMap<>();
+        if (db.engine.equals("duckdb")) {
+            DuckDB.indexes(this,indexes);
+            out.indexes.addAll(indexes.values());
+            return;
+        }
+        if (db.engine.equals("trino")) return;
         try (ResultSet rs = md.getIndexInfo(cat,owner,req.table,false,true)) {
             if (rs == null) throw new SQLFeatureNotSupportedException();
             eachRow(rs,row -> {
@@ -615,7 +625,7 @@ final class Metadata {
         },owner,req.table);
     }
 
-    private void addIndex(Map<String,DbIndex> indexes, String name, boolean unique, String column) throws SQLException {
+    void addIndex(Map<String,DbIndex> indexes, String name, boolean unique, String column) throws SQLException {
         DbIndex idx = indexes.computeIfAbsent(name,k -> new DbIndex(k,unique,new ArrayList<>()));
         int bytes = 64 + Wire.jsonBytes(name) + Wire.jsonBytes(column);
         if (bytes > budget) omitColumnComments();

@@ -15,26 +15,28 @@ const (
 // DBRequest carries typed parameters separately from SQL. A nil cell means
 // SQL NULL. Strings preserve precision for decimals and 64-bit identifiers.
 type DBRequest struct {
-	Sticky      bool        `json:"sticky,omitempty"`
-	Lane        string      `json:"lane,omitempty"`
-	Label       string      `json:"label,omitempty"`
-	OperationID string      `json:"operationId,omitempty"`
-	WorkerID    string      `json:"workerId,omitempty"`
-	LastActive  int64       `json:"lastActive,omitempty"`
-	Action      string      `json:"action"`
-	SQL         string      `json:"sql"`
-	Catalog     string      `json:"catalog"`
-	Schema      string      `json:"schema"`
-	Table       string      `json:"table"`
-	ObjectType  string      `json:"objectType"`
-	Cursor      string      `json:"cursor"`
-	Search      string      `json:"search"`
-	Params      []*string   `json:"params"`
-	Batch       [][]*string `json:"batch"`
-	ParamTypes  []string    `json:"paramTypes"`
-	Limit       int         `json:"limit"`
-	Offset      int         `json:"offset"`
-	Timeout     int         `json:"timeout"`
+	Sticky       bool        `json:"sticky,omitempty"`
+	Lane         string      `json:"lane,omitempty"`
+	Label        string      `json:"label,omitempty"`
+	OperationID  string      `json:"operationId,omitempty"`
+	WorkerID     string      `json:"workerId,omitempty"`
+	LastActive   int64       `json:"lastActive,omitempty"`
+	Action       string      `json:"action"`
+	SQL          string      `json:"sql"`
+	Catalog      string      `json:"catalog"`
+	Schema       string      `json:"schema"`
+	Table        string      `json:"table"`
+	ObjectType   string      `json:"objectType"`
+	OwnerTable   string      `json:"ownerTable,omitempty"`
+	SpecificName string      `json:"specificName,omitempty"`
+	Cursor       string      `json:"cursor"`
+	Search       string      `json:"search"`
+	Params       []*string   `json:"params"`
+	Batch        [][]*string `json:"batch"`
+	ParamTypes   []string    `json:"paramTypes"`
+	Limit        int         `json:"limit"`
+	Offset       int         `json:"offset"`
+	Timeout      int         `json:"timeout"`
 }
 
 type DBResponse struct {
@@ -79,11 +81,12 @@ type DBResponse struct {
 
 // DBMetadata is negotiated on open and updated when a fixed ancestor changes.
 // Kinds are supported object types, independent of UI groups. Globals
-// identifies server and storage kinds outside the selected namespace.
+// distinguishes database-wide, server and storage kinds from schema objects.
 type DBMetadata struct {
-	Namespaces []DBNamespace     `json:"namespaces"`
-	Kinds      []string          `json:"kinds"`
-	Globals    map[string]string `json:"globals,omitempty"`
+	Namespaces  []DBNamespace     `json:"namespaces"`
+	Kinds       []string          `json:"kinds"`
+	Definitions []string          `json:"definitions,omitempty"`
+	Globals     map[string]string `json:"globals,omitempty"`
 }
 
 // DBNamespace describes one step from the connection to an object. Field

@@ -20,12 +20,15 @@ import { codeOnly, expandStar, identifierJump, irisCompletion, metadataSource, p
 import { formatSQL } from './sqlFormat'
 import { cleanupSQL, type SQLCleanup } from './sqlCleanup'
 import { templatesFor } from './sqlTemplates'
+import { commandHint, nativeStatement } from './nativeCommands'
+import { nativeEngine } from './engineTemplate'
 import { selectSQL, type RunMode, type Statement } from './sqlScript'
 
 type Document = { sql: string }
 const props = defineProps<{
   doc: Document
   engine: string
+  version?: string
   split?: boolean
   connection?: { catalog: string, schema: string }
   readonly?: boolean
@@ -46,6 +49,7 @@ const host = ref<HTMLElement>()
 const peerHost = ref<HTMLElement>()
 const ratio = ref(50)
 const { language } = dialect(props.engine)
+const native = nativeEngine(props.engine)
 const parser = parserFor(props.engine)
 type Snapshot = { state: EditorState, scroll: ReturnType<EditorView['scrollSnapshot']> }
 const states = new WeakMap<Document, { left: Snapshot, right?: Snapshot, activeRight: boolean, ratio: number }>()
@@ -109,7 +113,7 @@ const sqlMouse = EditorView.domEventHandlers({
     const ticket = ++jumpRequest
     if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.cm-content')) return false
     view = target
-    if (props.readonly || !(event.ctrlKey || event.metaKey) || event.detail !== 1 || event.shiftKey || event.altKey) return false
+    if (native || props.readonly || !(event.ctrlKey || event.metaKey) || event.detail !== 1 || event.shiftKey || event.altKey) return false
     const hit = sqlCharacterAt({ view: target, x: event.clientX, y: event.clientY })
     if (!hit) return false
     const { doc, selection } = target.state
@@ -134,6 +138,13 @@ function run(mode: RunMode = 'statement') {
   if (mode !== 'script' && view.state.selection.ranges.length > 1)
     return emit('error', '请在编辑器中单击以结束多处选择，再运行当前语句')
   const { from, to } = view.state.selection.main
+  if (native) {
+    const text = selected()
+    if (!text.trim()) return emit('error', '请输入或选中一条命令')
+    try { emit('run', 'statement', [nativeStatement(props.engine, text)]) }
+    catch { emit('error', '请输入有效的 JSON 命令') }
+    return
+  }
   const statements = selectSQL(view.state.doc.toString(), language, from, to, mode)
   if (!statements.length) return emit('error', '请在编辑器内输入或选中 SQL')
   if (mode === 'explain' && statements.length !== 1) return emit('error', '执行计划只支持单条语句')
@@ -147,6 +158,7 @@ function selected() {
 }
 
 async function format() {
+  if (native) return
   const target = view
   if (!target || props.readonly) return
   const { state } = target
@@ -168,8 +180,8 @@ async function format() {
 
 function cleanup(action: SQLCleanup) {
   const target = view
-  if (!target || props.readonly) return false
-  const edit = cleanupSQL(target.state, language, action)
+  if (!target || native || props.readonly) return false
+  const edit = cleanupSQL(target.state, props.engine, action)
   if (edit) target.dispatch(edit)
   target.focus()
   return !!edit
@@ -203,9 +215,10 @@ const phrases = EditorState.phrases.of({
 })
 function createState(doc: string | EditorState['doc'], peer = false) {
   const extensions: Extension[] = [
-    phrases, sqlMouse, EditorView.mouseSelectionStyle.of((view, event) => sqlStatementSelection(view, event, language)), lineNumbers(), foldGutter(),
+    phrases, sqlMouse, native ? [] : EditorView.mouseSelectionStyle.of((view, event) => sqlStatementSelection(view, event, language)),
+    lineNumbers(), foldGutter(),
     drawSelection(), bracketMatching(), rectangularSelection(),
-    parser.extension, syntaxHighlighting(theme), search({ top: true }),
+    native ? [] : parser.extension, syntaxHighlighting(theme), search({ top: true }),
     EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': props.readonly ? '对象 DDL' : peer ? 'SQL 编辑器右侧' : 'SQL 编辑器' }),
     EditorView.updateListener.of(update => {
       if (update.docChanged) clearHover()
@@ -215,17 +228,17 @@ function createState(doc: string | EditorState['doc'], peer = false) {
   ]
   if (!props.readonly) extensions.push(
     EditorState.allowMultipleSelections.of(true), peer ? sharedHistory(() => primary) : primaryHistory,
-    props.describe ? hoverEvents : [], highlightActiveLine(), highlightActiveLineGutter(),
+    !native && props.describe ? hoverEvents : [], highlightActiveLine(), highlightActiveLineGutter(),
     highlightSelectionMatches(), indentOnInput(), closeBrackets(),
-    placeholder('输入 SQL，双击选词，三击选中整条语句'),
-    autocompletion({
+    placeholder(commandHint(props.engine, props.version) || '输入 SQL，双击选词，三击选中整条语句'),
+    native ? [] : autocompletion({
       override: [codeOnly(keywordCompletionSource(parser, true)), metadata, codeOnly(snippetSource),
         ...(language === 'iris' ? [codeOnly(irisCompletion)] : [])],
       maxRenderedOptions: 40, activateOnTypingDelay: 180, defaultKeymap: false,
     }),
     keymap.of([
       lineBelow,
-      { key: 'Alt-Enter', run: target => { void expand(target); return true } },
+      { key: 'Alt-Enter', run: target => { if (native) return false; void expand(target); return true } },
       { key: 'Mod-Enter', run: () => { run(); return true } },
       { key: 'Mod-Shift-Enter', run: () => { run('script'); return true } },
       { key: 'Mod-Shift-f', run: () => { void format(); return true } },

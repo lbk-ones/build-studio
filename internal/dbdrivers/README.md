@@ -11,6 +11,8 @@
 | MySQL | [MySQL Connector/J](https://central.sonatype.com/artifact/com.mysql/mysql-connector-j) | 9.7.0、8.4.0、26.10.0 | 3306 |
 | MariaDB | [MariaDB Connector/J](https://central.sonatype.com/artifact/org.mariadb.jdbc/mariadb-java-client) | 3.5.11、4.0.0 | 3306 |
 | PostgreSQL | [pgJDBC](https://central.sonatype.com/artifact/org.postgresql/postgresql) | 42.7.15、42.5.7 | 5432，原生 `org.postgresql.Driver` |
+| DuckDB | [DuckDB JDBC](https://central.sonatype.com/artifact/org.duckdb/duckdb_jdbc) | 1.5.6.0、1.4.5.0 | 本地文件或 `:memory:` |
+| Trino | [Trino JDBC](https://central.sonatype.com/artifact/io.trino/trino-jdbc) | 484、476 | 8080，填写 Coordinator 地址 |
 | H2 | [H2 JDBC](https://central.sonatype.com/artifact/com.h2database/h2) | 2.5.252、2.4.240、2.3.232 | 本地文件或 `:memory:` |
 | SQLite | [Xerial SQLite JDBC](https://central.sonatype.com/artifact/org.xerial/sqlite-jdbc) | 3.55.0.0、3.53.4.0 | 社区驱动，含平台原生库 |
 | Oracle | [Oracle JDBC Thin](https://central.sonatype.com/artifact/com.oracle.database.jdbc/ojdbc11) | 23.26.4.0.0、21.24.0.0 | 1521，填写服务名 |
@@ -41,7 +43,8 @@
 - [IRIS 连接地址](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=BJAVA_connecting) 为 `jdbc:IRIS://主机:端口/命名空间`，类名 `com.intersystems.jdbc.IRISDriver`。命名空间可填 `USER` 或有权限访问的 `%SYS`，在连接后按 schema 访问表。启用 TLS 时附加 `/:::true`。每个工作进程独立生成 [IRIS TLS 配置](https://docs.intersystems.com/irislatest/csp/docbook/DocBook.UI.Page.cls?KEY=ROARS_tls_javacli)，显式开启 `serverHostNameVerification`，使用该连接的信任证书。自定义 IRIS 驱动也按实际加载的类和版本检查，TLS 仅支持已验证的官方 3.11.x 驱动。
 - [GBase 8s 元数据](https://www.gbase.cn/community/post/143)中的 catalog 对应数据库，schema 对应表属主。SQLI 连接固定设置 [`DELIMIDENT=Y`](https://cdn.gbase.cn/products/27/KMJnSlrJXzIhjom3Dfc7l-GBase%208s%20V8.8%20JDBC%20Driver%20%E7%A8%8B%E5%BA%8F%E5%91%98%E6%8C%87%E5%8D%97.pdf#page=35)，使双引号表示标识符。SQL 字符串请使用单引号。依赖显式服务器别名或特定字符集参数的特殊部署尚未验证。
 - [达梦](https://eco.dameng.com/document/dm/zh-cn/faq/faq-java-new.html)的数据库字段通过 `schema` 选择当前模式，注意模式名大小写，省略时使用实例指定的默认模式。[神通](https://www.o2oa.net/cms/issue/349.html)的该字段填写数据库名，例如 `OSRDB`，模式由 JDBC 元数据提供。[GaussDB](https://support.huaweicloud.com/intl/zh-cn/centralized-devg-v8-gaussdb/gaussdb-40-0359.html)按当前连接的搜索路径解析模式。
-- H2 和 SQLite 支持本地文件和 `:memory:`。直连时可以选择本机文件或填写独立文件名。Agent 中转时须开启 `database.fileAccess`，文件名仅在控制端的专属目录中解析，不接受控制端指定的绝对路径。H2 自动去掉 `.mv.db` 后缀。
+- H2、SQLite 和 [DuckDB](https://duckdb.org/docs/stable/clients/java) 支持本地文件和 `:memory:`。直连时可以选择本机文件或填写独立文件名。Agent 中转时须开启 `database.fileAccess`，文件名仅在控制端的专属目录中解析，不接受控制端指定的绝对路径。H2 自动去掉 `.mv.db` 后缀。DuckDB 的内存库与 `ATTACH` 目录随会话关闭而释放。文件库可用只读模式打开。
+- [Trino](https://trino.io/docs/current/client/jdbc.html) 的数据库字段可填 `catalog`、`catalog/schema` 或留空。启用密码认证时需开启 TLS。建立会话会执行 `SELECT version()` 检查服务连通性。表和视图按目录及模式浏览，建表、修改数据和查看定义还取决于目标连接器。
 - `ssl=true` 用于 JDBC 到数据库之间的连接。MySQL 系使用主机身份校验，SQL Server 和 OceanBase 关闭无条件信任，[openGauss](https://docs.opengauss.org/en/docs/latest/developer_guide/connecting_to_a_database_using_ssl_jdbc.html) 等使用 `verify-full`，Oracle 使用 TCPS，Db2 启用 [BASIC 主机名校验](https://www.ibm.com/docs/en/db2/11.5.x?topic=validation-configuring-db2-clients)。应在运行 JDBC 的主机按驱动要求安装受信任的 CA 并选用证书中的主机名。达梦、GBase 8s、神通未在本目录实现可验证的 TLS 参数，勾选时明确报错。文件库没有网络 TLS 选项。
 
 ## 安装、校验与离线扩展
@@ -130,7 +133,7 @@
 
 ## 验证方法
 
-在项目根目录用 PowerShell 运行。常规单元测试不依赖外网、Java 或容器。联网探针使用临时目录，完整下载约 311 MiB，使用 JDK 21+ 启动独立 JVM 进行类加载、URL 解析、回环地址连接以及文件库查询。只检查 PostgreSQL 和 Doris 时可将 `-run` 的表达式替换为 `'^TestJDBCDownloads$/^(postgresql|doris)@'`。
+在项目根目录用 PowerShell 运行。常规单元测试不依赖外网、Java 或容器。联网探针使用临时目录，完整下载约 491 MiB，使用 JDK 21+ 启动独立 JVM 进行类加载、URL 解析、回环地址连接以及文件库查询。只检查 PostgreSQL 和 Doris 时可将 `-run` 的表达式替换为 `'^TestJDBCDownloads$/^(postgresql|doris)@'`。
 
 默认跳过 IRIS 下载。确认上述驱动许可后，可额外设置 `$env:BUILD_STUDIO_TEST_IRIS_JDBC = '1'` 再执行联网测试，结束后清除该环境变量。
 
@@ -176,7 +179,7 @@ try {
 - Windows 上完成离线测试和 `go vet`，Linux amd64 在 WSL Ubuntu 下通过同一套离线测试。
 - Java 21 完成 22 种引擎、47 个驱动选项的真实下载与校验。每个选项都在独立 JVM 中加载并解析生成的 URL。网络驱动还验证了能否向指定回环端口发起连接。此检查只覆盖连接发起阶段，不能代替服务端认证、TLS 握手和 SQL 兼容性验证。
 - 两版 pgJDBC 均通过[协议探针](integration_test.go)。明文连接发出的 [`StartupMessage`](https://www.postgresql.org/docs/current/protocol-message-formats.html) 包含预期用户名和数据库名，覆盖普通库名、中文库名和留空后默认使用用户名。启用 TLS 时先发送 `SSLRequest`，服务端拒绝后以 SQLSTATE `08004` 断开，没有降级为明文连接。
-- H2 三版和 SQLite 两版均在内存库与带中文和空格的临时文件路径上执行 `SELECT 42`。
+- H2 三版、SQLite 两版和 DuckDB 两版均在内存库与带中文和空格的临时文件路径上执行 `SELECT 42`。
 - 以下 6 组驱动和实例均通过 `TestDatabaseServer`，覆盖主键和索引、外键列及目标、`ON DELETE CASCADE` 元数据、5 条批量插入、3 页查询、回滚、CSV 和 JSON 流式导出及预览、倒序列映射后各分三批导入、15 行回读。另用每个引擎的首选驱动，经 Agent 验证建表向导生成的四字段 DDL，含自增主键、定点数、带单引号的字符串和当前时间默认值。
 
 | Kiri 测试实例 | 服务端版本 | 通过的驱动版本 | DDL 来源 |
@@ -188,6 +191,20 @@ try {
 在 Kiri 上复测上述镜像时，使用新的临时容器并把容器端口分别映射至 `127.0.0.1` 的随机端口。Oracle 选择 `FREEPDB1`、SQL Server 选择 `tempdb`，Db2 初始化数据库 `BSQA`，等待各镜像的初始化完成日志再测试。SQL Server 和 Db2 仅在该机器已有相同版本的已授权配置时沿用对应许可设置。用 `kiri stop` 和 `kiri rm --volumes` 清理测试容器及其匿名数据卷。
 
 Db2 默认权限下 `db2start` 报 `SQL1042C`，单独增加共享内存无法修复。本次使用 [Docker 的独立 IPC 命名空间](https://docs.docker.com/reference/cli/docker/container/run/)和[Db2 消息队列所需的 IPC_OWNER](https://bexhoma.readthedocs.io/en/stable/DBMS.html)，启动参数为 `--ipc=private --cap-add=IPC_OWNER --memory 4g --shm-size 1g --cpus 2`。未使用主机 IPC、主机目录挂载或特权模式。首次 `DB2START` 成功后仍需等待建库和重启结束，以 `Setup has completed` 为准。
+
+### DuckDB 与 Trino 实测
+
+Kiri 的 Linux 环境使用 JDK 21，实测 DuckDB 两版与 Trino 两版 JDBC 驱动（协调器 476）。四组均通过目录、元数据和通用读写测试，另验证了 DuckDB 中文路径文件的只读连接。
+
+[目录测试](../studio/database_catalog_jdbc_test.go)分别通过本机直连和 Agent 验证两级目录、跨目录读取、表和视图定义、分页及执行计划。DuckDB 还验证了同名表的列隔离、索引、序列和宏定义。宏根据参数及函数体重建，修改前应核对参数和重载。Trino 使用支持写入的 `memory/default` 和只读的 `system/jdbc`。复测示例使用 PowerShell，Trino 端口按实际映射调整。
+
+```powershell
+$env:BUILD_STUDIO_DATABASE_TEST = '{"engine":"duckdb","database":":memory:"}'
+go test -count=1 -run '^TestDatabase(CatalogJDBC|Server|Metadata)$' ./internal/studio
+$env:BUILD_STUDIO_DATABASE_TEST = '{"engine":"trino","host":"127.0.0.1","port":8080,"user":"trino","database":"memory/default"}'
+go test -count=1 -run '^TestDatabase(CatalogJDBC|Server|Metadata)$' ./internal/studio
+Remove-Item Env:BUILD_STUDIO_DATABASE_TEST
+```
 
 ### HiveServer2 实测
 

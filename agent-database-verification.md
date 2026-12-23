@@ -1,5 +1,38 @@
 # Agent 数据库验证记录
 
+## 2026-12-23 新增引擎、对象定义和 Oracle 19c
+
+六种引擎均通过工作台本机直连和临时 Agent 的 WSS 通道测试。Kiri 运行数据库服务，嵌入式 DuckDB 在 Kiri 的 Linux JDK 21 容器内打开真实文件。内置客户端由 Windows 上的工作台测试进程和 Agent 分别访问容器映射端口。
+
+| 实例 | 驱动或协议 | 已验证 |
+| --- | --- | --- |
+| DuckDB | JDBC 1.5.6.0、1.4.5.0 | 内存库、中文文件名、只读文件、跨目录同名表、分页、执行计划、视图、索引、序列、宏、提交及回滚 |
+| Trino 476 | JDBC 484、476 | `memory/default` 读写、跨目录访问 `system/jdbc`、分页、执行计划、表与视图定义 |
+| MongoDB 7.0.50 | MongoDB 驱动 | 库、集合和实例信息目录，插入、创建视图、按 `$db` 查询集合和视图、翻页和清理 |
+| Redis 7.4.12 | Redis 协议 | 逻辑库、SCAN、键类型、运行信息目录，哈希写入、按库查询、翻页和清理 |
+| Elasticsearch 8.17.3 | HTTP | 索引、别名和节点目录，写入文档、刷新后搜索和清理 |
+| InfluxDB 1.8.10、2.7.12 | HTTP | 1.x 库、保留策略和 InfluxQL，2.x 组织、Token、Bucket 和 Flux，两版均测试行协议写入和测量查询 |
+
+四种内置客户端均验证了可写连接上的预览拒绝写入、只读连接允许读取并拒绝写入。实测 Agent 的 `allowedHosts` 只允许当前容器的主机与端口，另用单元测试验证拒绝未授权目标并释放会话名额。目录验证表示列表请求成功，允许结果为空。DuckDB 和 Trino 还验证了 CSV / JSON 导入导出。Trino 的读写能力与目录连接器相关。
+
+本机 Oracle 19.3 按操作手册用独立对象名执行 25 条语句，两个函数、两个过程、两个触发器均成功读取创建语句并修改回放。年薪计算调整为 13 个月后结果为 130000，输出两行消息，触发器生成两条审计记录，检查编译错误为零。清理测试对象后，单独用错误函数验证编译位置提示。另测程序包和程序包体、更新计数、执行计划、MERGE 和只读限制。Oracle JDBC 23.26.4.0.0 测试本机与 Agent，21.24.0.0 测试 Agent。
+
+PostgreSQL 17、MySQL 8.4、MariaDB 11.4 和 SQL Server 2025 验证了创建语句读取和回放，包括 PostgreSQL 重载函数、MySQL 系列的触发器和 SQL Server 存储过程及索引。其他兼容引擎未逐一回放本次新增的定义类型。
+
+### 复测
+
+请使用可写的隔离测试实例。修改下列连接参数以匹配容器端口。InfluxDB 需先创建数据库或 Bucket，2.x 连接的 `user` 和 `password` 分别填组织与 Token。2.x 用例结束时测量会保留在临时 Bucket 中，本轮测试后已按生成的名称清理。其余测试使用唯一名称并清理测试对象。
+
+```powershell
+$env:BUILD_STUDIO_DATABASE_TEST = '{"engine":"redis","host":"127.0.0.1","port":26379,"database":"0"}'
+go test -count=1 -run '^TestNativeDatabase$' -v ./internal/studio
+Remove-Item Env:BUILD_STUDIO_DATABASE_TEST
+```
+
+用同一环境变量切换实例，按引擎执行 [DuckDB 与 Trino 测试](internal/dbdrivers/README.md#duckdb-与-trino-实测)、[Oracle 和 SQL Server 测试](internal/studio/database_enterprise_test.go)及[例程定义测试](internal/studio/database_routine_test.go)。无外部实例时，执行 `go vet ./...`、`go test -count=1 ./...`，再到 `frontend` 执行 `npm test` 和 `npm run build`。实库测试缺少连接配置时会跳过。
+
+Windows 上用隔离的 Wails 实例核对了主窗口置顶、数据库全屏取消置顶和退出全屏后的状态，图钉状态与 Win32 窗口标志一致。连接表单另用模拟 Agent 验证有 JDK、无 JDK 和旧节点未提供内置客户端三种情况。
+
 ## 2026-12-22 至 23 日对象树与多库回归
 
 Windows、JDK 21、Kiri。通过临时 Agent 和工作台实际连接 18 种数据库引擎，覆盖 40 个驱动选项。Oracle 的两台服务器分别计数，openGauss 和 GaussDB 分别测试 A、B、PG 模式，共 50 组。每组均通过通用读写、原生方言和对象树测试。最后一次对象树回归在同一版工作进程上完成 328 次已声明类型的列表检查。目录可以为空，计数表示查询成功，不表示创建了每一种对象。

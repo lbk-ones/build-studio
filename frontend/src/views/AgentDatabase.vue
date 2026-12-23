@@ -8,6 +8,7 @@ import {
 } from 'lucide-vue-next'
 import { api, errorText, useStudio, type AgentNode } from '../studio'
 import { maximised, toggleMaximise, windowState } from '../windowControls'
+import WindowPin from '../components/WindowPin.vue'
 import { db, localDatabaseID, type Profile } from '../database/api'
 import ScriptLibrary from '../database/ScriptLibrary.vue'
 import { connectionMatches, connectionEngineName } from '../database/connection'
@@ -242,6 +243,7 @@ onBeforeUnmount(() => {
         <Minimize2 v-if="expanded" :size="16" /><Maximize2 v-else :size="16" />
       </button>
       <div v-if="expanded" class="db-window-controls">
+        <WindowPin class="db-btn" />
         <button class="db-btn" title="最小化" aria-label="最小化" @click="Window.Minimise()"><Minus :size="16" /></button>
         <button class="db-btn" :title="maximised ? '还原' : '最大化'" :aria-label="maximised ? '还原' : '最大化'" @click="toggleMaximise">
           <Copy v-if="maximised" :size="14" /><Square v-else :size="13" />
@@ -256,7 +258,7 @@ onBeforeUnmount(() => {
     <section v-show="!current" class="database-home">
       <div class="home-inner">
         <header class="home-title">
-          <div><h1>{{ local ? '本地直连' : '数据库连接' }}</h1><p>{{ local ? '从这台电脑直接连接数据库服务器，或打开本机的 SQLite 和 H2 文件。' : '通过 Agent 访问远端数据库，支持同时打开多个独立会话。' }}</p></div>
+          <div><h1>{{ local ? '本地直连' : '数据库连接' }}</h1><p>{{ local ? '从这台电脑直接连接数据库服务器，或打开本机的 SQLite、H2 和 DuckDB 文件。' : '通过 Agent 访问远端数据库，支持同时打开多个独立会话。' }}</p></div>
           <button class="db-btn" title="刷新连接列表" aria-label="刷新连接列表" :disabled="loading" @click="refresh"><RefreshCw :class="{ 'db-spin': loading }" :size="15" />刷新</button>
         </header>
 
@@ -311,11 +313,11 @@ onBeforeUnmount(() => {
             <span><Database :size="26" /><small>数据库</small></span>
           </div>
           <h2>从第一个数据库连接开始</h2>
-          <p>{{ local ? '选择数据库类型，在本机安装驱动并测试连接。' : '选定 Agent 和数据库类型，安装驱动并测试连接。' }}<br />连接成功后即可浏览对象、编辑 SQL、查看和导出数据。</p>
+          <p>{{ local ? '选择数据库类型，按需安装驱动并测试连接。' : '选定 Agent 和数据库类型，按需安装驱动并测试连接。' }}<br />连接成功后即可浏览对象、编辑命令、查看和导出数据。</p>
           <button class="db-btn create-first" @click="edit()"><Plus :size="16" />新建数据库连接</button>
           <RouterLink v-if="!local" class="text-link" to="/agents"><Cable :size="14" />管理 Agent<ChevronRight :size="13" /></RouterLink>
         </div>
-        <p class="home-note"><ShieldCheck :size="14" />{{ local ? '本机直连需要 JDK 17 或更高版本。驱动保存在本机，脚本库离线可用。' : '由 Agent 加载数据库驱动并发起连接。主机地址和文件路径以 Agent 所在环境为准。' }}</p>
+        <p class="home-note"><ShieldCheck :size="14" />{{ local ? 'JDBC 驱动需要 JDK 17 或更高版本。内置客户端无需 Java，脚本库离线可用。' : '由 Agent 发起连接。主机地址和文件路径以 Agent 所在环境为准。' }}</p>
       </div>
     </section>
     <SessionPanel v-for="item in sessions" :key="item.profile.id" v-show="current === item.profile.id"

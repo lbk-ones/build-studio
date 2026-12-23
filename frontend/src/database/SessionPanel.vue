@@ -2,10 +2,10 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, provide, ref, shallowRef, watch, watchEffect } from 'vue'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu, type InputInstance } from 'element-plus'
 import {
-  AlignLeft, BadgeCheck, BookOpen, CheckCheck, CircleAlert, Columns2, Copy, CopyPlus, Download, Eraser, FileCode2, FilePlus2,
-  FolderOpen, GitBranch, History, List, ListTree, Pencil, LoaderCircle, LockKeyhole, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Play, Plus, Save,
+  AlignLeft, BadgeCheck, BookOpen, ChevronDown, CircleAlert, Columns2, Copy, CopyPlus, Download, Eraser, FileCode2, FilePlus2,
+  FolderOpen, GitBranch, History, ListTree, Pencil, LoaderCircle, LockKeyhole, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Play, Plus, Save,
   PanelRightClose, PanelRightOpen, RefreshCcw, RotateCcw, Rows3, Search, Settings2, Square, Star, Table2, TableProperties, Trash2,
-  Undo2, Unplug, View, X, Zap,
+  Unplug, View, X, Zap,
 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { api, errorText, useStudio } from '../studio'
@@ -19,6 +19,7 @@ import { refreshTasks } from './refreshTasks'
 import MockDialog from './MockDialog.vue'
 import { isView, type TableAction } from './tableActions'
 import ConnectionManager from './ConnectionManager.vue'
+import TransactionButtons from './TransactionButtons.vue'
 import ConnectionProperties from './ConnectionProperties.vue'
 import { type ConnectionMode, closeTargets, completeColumns, type CloseMode, hasDraft, objectRequest, sessionScope, useWorkspace, type Session, type Tab } from './workspace'
 import type { RunMode, Statement } from './sqlScript'
@@ -28,7 +29,8 @@ import { alt, shortcutTitle } from './sqlShortcuts'
 import ObjectBrowser from './ObjectBrowser.vue'
 import TabStrip from './TabStrip.vue'
 import DbEngineIcon from './DbEngineIcon.vue'
-import { profileEngine } from './engineTemplate'
+import { nativeEngine, profileEngine } from './engineTemplate'
+import { nativeStatement } from './nativeCommands'
 import ObjectDetails from './ObjectDetails.vue'
 import SqlEditor from './SqlEditor.vue'
 import SqlCleanupButtons from './SqlCleanupButtons.vue'
@@ -49,13 +51,21 @@ const {
   activateTab, navigationBlocked, waiting, engine, tabs, tab, current, editor, result, history, pageSize, timeout, busy, readOnly, gridBusy, metadataBusy,
   jobs, mainBusy, currentJob, metadataLocked, metadataBlocked, pooled, parallel, transactionLost, transactionBlocked,
   inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
-  scripts, closedScripts, sessionScripts, forgetScript, backTarget, goBack,
-  savedScripts, hiddenScripts, availableScripts, recentScripts, scriptTab,
+  scripts, closedScripts, forgetScript, backTarget, goBack,
+  savedScripts, hiddenScripts, availableScripts, scriptTab,
   issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns, runTableOperation,
   metadata, describe, loadDescription, descriptionFor, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata,
   refreshing, refreshResult, resizeResult, invalidateFolder,
 } = useWorkspace(props.session)
 const profile = computed(() => props.session.profile)
+const native = computed(() => nativeEngine(engine.value))
+function previewNative(command: string, name: string) {
+  if (busy.value || gridBusy.value || !command) return
+  const statement = nativeStatement(engine.value, command)
+  if (statement.write) return
+  createQuery(command, name)
+  run('statement', [statement])
+}
 const templates = computed(() => templatesFor(engine.value))
 const sqlEditor = ref<InstanceType<typeof SqlEditor>>()
 const resultPane = ref<InstanceType<typeof ResultPane>>()
@@ -129,7 +139,7 @@ const closeModes: Record<CloseMode, string> = {
   nonScripts: '关闭所有非脚本标签', all: '关闭所有标签',
 }
 const saveError = ref('')
-const searchSide = ref(false)
+const searchSide = ref(true)
 const sidebar = ref(245)
 const split = ref(47)
 const collapse = computed(() => !!tab.value?.resultsCollapsed)
@@ -153,7 +163,7 @@ const mainRows = computed(() => {
 function focus() { void nextTick(() => { if (props.active) sqlEditor.value?.focus() }) }
 async function openPreview(table?: DBObject) {
   contextMenu.value = undefined
-  if (gridBusy.value || !databaseActive.value) return
+  if (native.value || gridBusy.value || !databaseActive.value) return
   if (!first.value) {
     if (editor.value) select(editor.value)
     else createQuery()
@@ -279,7 +289,7 @@ function run(mode: RunMode, statements: Statement[]) {
   if (!writes.length || mode === 'explain') return go()
   if (readOnly.value) { issue.value = '当前连接为只读模式，无法提交可能写入数据的语句'; return }
   modal.value = {
-    title: '确认执行 SQL',
+    title: native.value ? '确认执行命令' : '确认执行 SQL',
     body: (differentScope.value ? `这段 SQL 来自 ${target.origin}。` : '') +
       `将在 ${contextLabel.value} 执行 ${statements.length} 条语句，其中 ${writes.length} 条可能修改数据或结构。` +
       (inTransaction.value ? '当前已开启事务，部分数据库可能自动提交 DDL。' : '当前为自动提交模式，已执行的修改可能无法撤销。'),
@@ -606,10 +616,10 @@ watch(databaseActive, active => {
       <button class="db-btn" @click="tab.origin = scope">使用当前范围</button>
     </div>
     <div class="session-body" :style="{ gridTemplateColumns: searchSide ? 'min(' + sidebar + 'px, 38%) 4px minmax(0, 1fr)' : 'minmax(0, 1fr)' }">
-      <ObjectBrowser ref="browser" :key="engine" v-show="searchSide" :session="session" :revision="objectsRevision" :request="metadata" :disabled="navigationBlocked" :busy="metadataBlocked"
+      <ObjectBrowser ref="browser" :key="engine" v-show="searchSide" initially-collapsed :session="session" :revision="objectsRevision" :request="metadata" :disabled="navigationBlocked" :busy="metadataBlocked"
         :visible="searchSide && databaseActive" :load-description="loadDescription" :description-for="descriptionFor"
         :can-locate="!!tab?.table || !!result?.references?.length" @locate="locateResult()" @preview="openPreview"
-        @refresh="resetMetadata" @update="items => objects = items" @open="openObject" @query="createQuery" @insert="insert" @error="issue = $event"
+        @refresh="resetMetadata" @update="items => objects = items" @open="openObject" @query="createQuery" @command="previewNative" @insert="insert" @error="issue = $event"
         @table-menu="showMenu" @connection-menu="showMenu($event, null)" @mock="startMock" @refresh-folder="invalidateFolder" />
       <ResizeHandle v-if="searchSide" v-model="sidebar" :min="210" :max="490" :reset="245" />
       <section class="workbench">
@@ -644,46 +654,11 @@ watch(databaseActive, active => {
               <GitBranch v-else-if="item.transaction" :size="13" class="rollback" aria-label="事务中" />
             </template>
           </TabStrip>
-          <el-dropdown v-if="active" trigger="click" placement="bottom-end" :max-height="360" :disabled="gridBusy" @visible-change="listScripts">
-            <button class="db-btn" title="脚本列表" aria-label="脚本列表" :disabled="gridBusy"><List :size="16" />脚本</button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item v-for="item in scripts" :key="item.id" @click="select(item)">
-                  <FileCode2 :size="14" /><span class="script-option truncate" :class="{ chosen: item === tab }">{{ item.title }}{{ hasDraft(item) ? ' ●' : '' }}</span>
-                  <button class="script-close" :disabled="!canClose(item)" :aria-label="'关闭脚本 ' + item.title"
-                    title="关闭脚本，可从已关闭列表恢复" @keydown.enter.stop @keydown.space.stop @click.stop="askClose(item)"><X :size="13" /></button>
-                </el-dropdown-item>
-                <el-dropdown-item v-for="(item, i) in closedScripts" :key="item.id" :divided="i === 0 && !!scripts.length" @click="select(item)">
-                  <History :size="14" /><span class="script-option truncate">{{ item.title }}{{ hasDraft(item) ? ' ●' : '' }}</span><small>已关闭</small>
-                  <button class="script-close" :disabled="saving" :aria-label="'移除编辑记录 ' + item.title"
-                    title="移除本次编辑记录，保留脚本库内容" @keydown.enter.stop @keydown.space.stop @click.stop="removeRecord(item)"><X :size="13" /></button>
-                </el-dropdown-item>
-                <el-dropdown-item v-for="(item, i) in recentScripts" :key="item.id" :divided="i === 0 && !!sessionScripts.length"
-                  :disabled="choosingScript" @click="loadScript(item.id)">
-                  <BookOpen :size="14" /><span class="script-option truncate">{{ item.name }}</span><small>已保存</small>
-                  <button class="script-close" :disabled="choosingScript" :aria-label="'隐藏已保存脚本 ' + item.name"
-                    title="从本次列表隐藏，可从脚本库打开" @keydown.enter.stop @keydown.space.stop @click.stop="hiddenScripts.add(item.id)"><X :size="13" /></button>
-                </el-dropdown-item>
-                <el-dropdown-item :divided="!!(sessionScripts.length || recentScripts.length)" :disabled="saving" @click="library = true"><BookOpen :size="14" />打开脚本库</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
           <button class="db-btn" :title="shortcutTitle('新建查询', alt, 'T')" aria-label="新建查询" :disabled="gridBusy" @click="createQuery()"><Plus :size="16" /></button>
-          <span class="db-divider" />
-          <ConnectionManager v-if="pooled && databaseActive" :session-id="session.connection.sessionId" @changed="checkConnections" @stopping="stopping" />
-          <button v-if="analytical.has(engine)" class="db-btn" disabled title="此引擎无法保证事务回滚，批量写入可能部分生效"><GitBranch :size="14" />不支持事务</button>
-          <button v-else-if="!inTransaction" class="db-btn" :disabled="transactionBlocked" :title="independent ? '仅为此脚本的独立连接开启事务' : '共享连接关闭自动提交，普通查询和表浏览加入该事务'" @click="transaction('begin')">
-            <GitBranch :size="14" />开启事务
-          </button>
-          <template v-else>
-            <button class="db-btn commit" :disabled="transactionBlocked" title="提交当前连接中的全部修改" @click="confirmTransaction('commit')"><CheckCheck :size="14" />提交</button>
-            <button class="db-btn rollback" :disabled="transactionBlocked" title="回滚当前连接中的全部修改" @click="confirmTransaction('rollback')"><Undo2 :size="14" />回滚</button>
-          </template>
-        </header>
-        <div v-if="tab && first" class="action-bar">
-          <el-dropdown v-if="databaseActive && parallel" trigger="click" placement="bottom-start" :disabled="busy || !!tab.transaction || transactionLost">
-            <button class="db-btn" :title="mode.detail" aria-label="脚本连接模式" :disabled="busy || !!tab.transaction || transactionLost">
-              <GitBranch :size="14" />{{ mode.label }}
+          <span v-if="pooled || !first" class="db-divider" />
+          <el-dropdown v-if="tab && first && databaseActive && parallel && !native" trigger="click" placement="bottom-end" :disabled="busy || !!tab.transaction || transactionLost">
+            <button class="db-btn script-mode" :class="{ picked: mode.key !== 'auto' }" :title="mode.detail" aria-label="脚本连接模式" :disabled="busy || !!tab.transaction || transactionLost">
+              <GitBranch :size="14" />{{ mode.label }}<ChevronDown :size="12" />
             </button>
             <template #dropdown>
               <el-dropdown-menu>
@@ -693,18 +668,25 @@ watch(databaseActive, active => {
               </el-dropdown-menu>
             </template>
           </el-dropdown>
+          <ConnectionManager v-if="pooled && databaseActive" :session-id="session.connection.sessionId" @changed="checkConnections" @stopping="stopping" />
+          <TransactionButtons v-if="!first && !analytical.has(engine)" :active="inTransaction" :disabled="transactionBlocked"
+            :independent="independent" @begin="transaction('begin')" @confirm="confirmTransaction" />
+        </header>
+        <div v-if="tab && first" class="action-bar">
           <button class="db-btn run" :disabled="busy || transactionLost || !tab.sql.trim()" :title="shortcutTitle('运行选中内容或当前语句', 'Enter')" @click="sqlEditor?.run()">
             <Play :size="13" fill="currentColor" />{{ position.selection ? '运行选区' : '运行' }}
           </button>
-          <button class="db-btn" :disabled="busy || transactionLost || !tab.sql.trim()" :title="shortcutTitle('按顺序执行整个脚本', 'Shift', 'Enter')" @click="sqlEditor?.run('script')">
+          <button v-if="!native" class="db-btn" :disabled="busy || transactionLost || !tab.sql.trim()" :title="shortcutTitle('按顺序执行整个脚本', 'Shift', 'Enter')" @click="sqlEditor?.run('script')">
             <Rows3 :size="14" />运行脚本
           </button>
           <button class="db-btn stop" title="停止当前执行" aria-label="停止" :disabled="!currentJob || cancelled || gridBusy" @click="stop"><Square :size="12" fill="currentColor" /></button>
+          <TransactionButtons v-if="!analytical.has(engine)" :active="inTransaction" :disabled="transactionBlocked"
+            :independent="independent" @begin="transaction('begin')" @confirm="confirmTransaction" />
           <span class="db-divider" />
-          <button class="db-btn" :disabled="busy || transactionLost || !tab.sql.trim()" title="查看执行计划" aria-label="执行计划" @click="sqlEditor?.run('explain')"><Zap :size="14" /><span class="label">计划</span></button>
-          <button class="db-btn" :title="shortcutTitle('格式化 SQL', 'Shift', 'F')" aria-label="格式化" @click="sqlEditor?.format()"><AlignLeft :size="15" /><span class="label">格式化</span></button>
-          <SqlCleanupButtons :disabled="!query || !tab.sql.trim()" :clean="sqlEditor?.cleanup" />
-          <el-dropdown v-if="databaseActive" trigger="click" placement="bottom-start" :max-height="336" :disabled="gridBusy">
+          <button v-if="!native" class="db-btn" :disabled="busy || transactionLost || !tab.sql.trim()" title="查看执行计划" aria-label="执行计划" @click="sqlEditor?.run('explain')"><Zap :size="14" /><span class="label">计划</span></button>
+          <button v-if="!native" class="db-btn" :title="shortcutTitle('格式化 SQL', 'Shift', 'F')" aria-label="格式化" @click="sqlEditor?.format()"><AlignLeft :size="15" /><span class="label">格式化</span></button>
+          <SqlCleanupButtons v-if="!native" :disabled="!query || !tab.sql.trim()" :clean="sqlEditor?.cleanup" />
+          <el-dropdown v-if="databaseActive && !native" trigger="click" placement="bottom-start" :max-height="336" :disabled="gridBusy">
             <button class="db-btn" :disabled="gridBusy" title="SQL 模板，插入后用 Tab 依次填写" aria-label="SQL 模板">
               <PanelsTopLeft :size="14" /><span class="label">模板</span>
             </button>
@@ -730,7 +712,7 @@ watch(databaseActive, active => {
           <button class="db-btn" title="收藏当前 SQL 或选区" aria-label="收藏当前 SQL" @click="favorite"><Star :size="14" /></button>
           <button class="db-btn" title="收藏夹" aria-label="收藏夹" @click="notebook = 'favorites'"><BookOpen :size="14" /><span class="label">收藏</span></button>
           <button class="db-btn" title="执行历史" aria-label="执行历史" @click="notebook = 'history'"><History :size="14" /><span class="label">历史</span></button>
-          <button class="db-btn" :class="{ picked: showPreview }" :title="shortcutTitle('结构预览', 'Shift', 'O')" aria-label="结构预览"
+          <button v-if="!native" class="db-btn" :class="{ picked: showPreview }" :title="shortcutTitle('结构预览', 'Shift', 'O')" aria-label="结构预览"
             :aria-expanded="showPreview" :disabled="gridBusy" @click="showPreview ? closePreview() : openPreview()">
             <TableProperties :size="15" /><span class="label">结构预览</span>
           </button>
@@ -755,7 +737,7 @@ watch(databaseActive, active => {
         <div class="query-area" :class="{ editing: query, previewing: showPreview }" :style="{ gridTemplateRows: mainRows,
           gridTemplateColumns: showPreview ? 'minmax(0,1fr) 4px min(' + previewWidth + 'px, 48%)' :
             showList ? 'minmax(0,1fr) 4px min(' + scriptsWidth + 'px, 35%)' : 'minmax(0,1fr)' }">
-          <SqlEditor v-if="editorDocument" v-show="query" ref="sqlEditor" :key="engine" :engine="engine" :doc="editorDocument" :split="!!editorDocument.split" :connection="contextFor(editorDocument)"
+          <SqlEditor v-if="editorDocument" v-show="query" ref="sqlEditor" :key="engine" :engine="engine" :version="session.connection.version" :doc="editorDocument" :split="!!editorDocument.split" :connection="contextFor(editorDocument)"
             :tables="objects" :describe="describe" :lookup="browser?.lookup" @focusin="strip?.reveal()" @pointerdown="strip?.reveal()"
             @change="changeSQL" @run="run" @save="saveScript" @structure="(table, column) => openObject(table, 'columns', undefined, column)" @error="issue = $event"
             @position="(line,column,selection) => position = { line, column, selection }" />
@@ -814,7 +796,8 @@ watch(databaseActive, active => {
       </button>
       <span v-if="query" class="cursor-status">行 {{ position.line }}，列 {{ position.column }}{{ position.selection ? ' · 选中 ' + position.selection : '' }}</span>
       <span v-if="readOnly" class="read-only"><LockKeyhole :size="12" />只读</span>
-      <span :class="{ manual: inTransaction }"><BadgeCheck :size="12" />{{ transactionLost ? '连接已失效' : inTransaction ? (independent ? '独立事务中' : '共享事务中') : '自动提交' }}</span>
+      <span v-if="analytical.has(engine)" title="此引擎无法保证事务回滚，批量写入可能部分生效">不支持事务</span>
+      <span v-else :class="{ manual: inTransaction }"><BadgeCheck :size="12" />{{ transactionLost ? '连接已失效' : inTransaction ? (independent ? '独立事务中' : '共享事务中') : '自动提交' }}</span>
       <button class="db-btn" :disabled="!!session.busy" @click="emit('disconnect')"><Unplug :size="12" />断开</button>
     </footer>
 

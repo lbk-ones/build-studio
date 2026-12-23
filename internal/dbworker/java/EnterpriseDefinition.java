@@ -21,12 +21,17 @@ final class EnterpriseDefinition {
             this.constraint = constraint;
             this.filter = filter;
         }
+        String definition() {
+            String def = prefix + " (" + fields + ")";
+            if (included.length()>0) def += " INCLUDE (" + included + ")";
+            return filter == null ? def : def + " WHERE " + filter;
+        }
     }
 
     EnterpriseDefinition(Metadata m) throws SQLException {
         this.m = m;
         db = m.db;
-        name = db.qualified(m.catalog,m.schema,m.req.table);
+        name = db.qualified(m.catalog,m.schema,m.req.objectType.equals("INDEX") ? m.req.ownerTable : m.req.table);
     }
 
     String build() throws SQLException {
@@ -34,9 +39,7 @@ final class EnterpriseDefinition {
         else db2();
         if (fields.isEmpty()) throw new SQLException("无法从系统目录读取字段，请检查元数据权限");
         for (Key key : keys.values()) {
-            String def = key.prefix + " (" + key.fields + ")";
-            if (key.included.length()>0) def += " INCLUDE (" + key.included + ")";
-            if (key.filter != null) def += " WHERE " + key.filter;
+            String def = key.definition();
             if (key.constraint) fields.add(def);
             else indexes.add(def);
         }
@@ -126,6 +129,20 @@ final class EnterpriseDefinition {
                 if (rs.getString(2)!=null) field("CONSTRAINT "+db.quote(rs.getString(1))+" CHECK "+rs.getString(2));
                 return true;
             },m.schema,m.req.table);
+        sqlServerIndexes(sys,m.req.table);
+    }
+
+    String sqlServerIndex() throws SQLException {
+        String sys = (m.catalog.isEmpty() ? "" : db.quote(m.catalog)+".")+"sys.";
+        sqlServerIndexes(sys,m.req.ownerTable);
+        Key key = keys.get(db.quote(m.req.table));
+        if (key == null) throw new SQLException("未找到该行存索引，请检查索引类型、所属表和权限");
+        return (key.constraint ? "ALTER TABLE "+name+" ADD " : "") + key.definition();
+    }
+
+    private void sqlServerIndexes(String sys, String table) throws SQLException {
+        String from = " FROM "+sys+"objects t JOIN "+sys+"schemas s ON s.schema_id=t.schema_id ";
+        String target = " WHERE s.name=? AND t.name=? ";
         m.select("SELECT i.name,i.type,i.is_unique,i.is_primary_key,i.is_unique_constraint,i.filter_definition,"
             + "c.name,k.is_included_column,k.is_descending_key"+from
             + "JOIN "+sys+"indexes i ON i.object_id=t.object_id "
@@ -142,7 +159,7 @@ final class EnterpriseDefinition {
                 addKey(key,prefix,constraint,rs.getString(6),db.quote(rs.getString(7))+
                     (rs.getBoolean(9) ? " DESC" : ""),rs.getBoolean(8));
                 return true;
-            },m.schema,m.req.table);
+            },m.schema,table);
     }
 
     private void db2() throws SQLException {

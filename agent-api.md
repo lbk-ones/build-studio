@@ -214,9 +214,9 @@ Agent 按别名精确匹配本机配置。标准输出与标准错误合并，�
 | `database.cancel` | 控制端 → Agent | 以正在执行的请求 ID 取消该次操作，迟到的取消不能影响后续语句 |
 | `database.expired` | Agent → 控制端 | 以会话 ID 通知空闲回收或工作进程退出 |
 
-`open` 和 `test` 传递结构化的登录字段和驱动 ID。Agent 校验本地目标策略、驱动清单和 JAR 摘要，再构造 JDBC 地址。`test` 完成后即关闭。`open` 成功后必须使用原 WebSocket 和对应的 `sessionId` 操作，断开后不可重用。桌面连接配置 ID 与该临时 ID 分离。数据库请求和结果均不进入持久化命令、日志、断线重试和事件补发流程。
+`open` 和 `test` 传递结构化的登录字段和驱动 ID。Agent 校验本地目标策略和驱动清单。JDBC 连接还会校验 JAR 摘要并构造 JDBC 地址。内置客户端使用 `引擎名@builtin`，无需 JDK、驱动下载或 JDBC 地址，禁止在通用 JDBC 模式下使用。`test` 完成后即关闭。`open` 成功后必须使用原 WebSocket 和对应的 `sessionId` 操作，断开后不可重用。桌面连接配置 ID 与该临时 ID 分离。数据库请求和结果均不进入持久化命令、日志、断线重试和事件补发流程。
 
-`drivers` 返回的 `requiredJava` 是该驱动所需的最低 JDK 主版本。可选字段 `agentJava` 来自 Agent 用于 JDBC 的 JDK 安装目录，未识别时省略。面板据此推荐可用版本，响应不含本机文件路径。
+`drivers` 为 JDBC 驱动返回的 `requiredJava` 是该驱动所需的最低 JDK 主版本。内置客户端返回 `installed=true`，引擎和能力以实际执行连接的节点为准。可选字段 `agentJava` 来自 Agent 用于 JDBC 的 JDK 安装目录，未识别时省略。面板据此推荐可用版本，响应不含本机文件路径。
 
 列元数据中的可选字段 `scale` 表示精确数值的小数位数或时间类型的秒小数位数。字段值为 0 时保留整数或整秒精度。驱动没有提供该信息时省略此字段，客户端应保留未知状态。
 
@@ -226,13 +226,15 @@ Agent 按别名精确匹配本机配置。标准输出与标准错误合并，�
 
 Doris 和 StarRocks 沿用 JDBC 的 `catalog` 传递数据库名，使用 `schema` 传递上层独立 Catalog 名。当 `namespaces` 声明可选的 `CATALOG` 层绑定 `schema` 时，用 `schemas` 列出可见 Catalog，用 `catalogs` 并传入 `schema` 列出该 Catalog 下的数据库。读取表、字段和 DDL 时同时传入两个字段，按 Catalog、数据库、对象的顺序分别引用标识符。浏览其他 Catalog 不切换 SQL 会话。旧 Agent 仅提供固定的 `context` 时，仍在当前 Catalog 内选择数据库。
 
-`metadata.kinds` 列出连接支持的对象类型。`metadata.globals` 标出独立于当前命名空间的管理对象（`server`）和存储对象（`storage`）。表和视图用 `tables`，其他对象用 `objects` 并指定 `objectType`。列表按 `search`、`offset`、`limit` 查询，`more=true` 时按本页实际返回的对象数推进偏移量。明确不支持的类型返回 SQLState `0A000`。
+`metadata.kinds` 列出连接支持的对象类型。`metadata.globals` 标出服务器级管理对象（`server`）、物理存储对象（`storage`）和数据库级对象（`database`）。数据库级对象按库读取一次，不继承下层模式。表和视图用 `tables`，其他对象用 `objects` 并指定 `objectType`。列表按 `search`、`offset`、`limit` 查询，`more=true` 时按本页实际返回的对象数推进偏移量。明确不支持的类型返回 SQLState `0A000`。
 
-对象可带 `ownerTable` 和 `specificName`，分别标识同一范围内的所属关系对象和驱动提供的重载标识。不能从备注推断归属。`describe.foreignKeys` 保存有序的本地列与目标列对应关系，`describe.dependencies` 可另列直接依赖的对象。目前 PostgreSQL 视图和物化视图支持后者。字段缺失不代表已验证不存在依赖。
+对象可带 `ownerTable` 和 `specificName`，分别标识同一范围内的所属关系对象和驱动提供的重载标识。不能从备注推断归属。`metadata.definitions` 列出可读取创建语句的非表对象类型。对这类对象请求 `ddl` 时用 `table` 传递原名，并原样带回 `objectType`、命名空间、`ownerTable` 和 `specificName`，避免同名触发器或重载函数串用定义。旧节点缺少能力声明时隐藏对应入口。`describe.foreignKeys` 保存有序的本地列与目标列对应关系，`describe.dependencies` 可另列直接依赖的对象。目前 PostgreSQL 视图和物化视图支持后者。字段缺失不代表已验证不存在依赖。
 
 openGauss 和 GaussDB 在连接时读取 `SHOW sql_compatibility`，可选响应字段 `compatibility` 记录服务端报告的模式。桌面端根据当前会话的值选择 SQL 分句、标识符和模板规则。字段缺失时不推断 B 模式。重新连接时以新会话为准，配置中的引擎和驱动 ID 保持不变。
 
 `run` 每次只执行一个动作。`catalogs`、`schemas`、`tables`、`objects`、`describe`、`ddl` 获取元数据，`query`、`batch`、`explain` 执行单条语句或指定的绑定批次，`fetch` 和 `release` 读取或释放前向游标，`begin`、`commit`、`rollback` 管理同一 JDBC 连接上的事务。参数和行数据使用字符串或 JSON 的 `null`。查询结果仅在 `more=true` 且持有有效游标时可继续取数。`truncated=true` 标明数据不完整，`nativeDdl=false` 表明 DDL 为重建结果。
+
+`mongodb`、`redis`、`elasticsearch` 和 `influxdb` 共用连接与结果协议。`query` 的 `sql` 字段携带一条原生命令，按会话只读策略和该协议的命令范围校验。对象预览使用 `nativeRead`，即使会话可写也只允许读操作。结果上限为 1,000 行，单会话最多保留四个分页快照。`fetch` 消耗旧游标并按需返回新游标，翻页不会重放命令。内置协议不提供 JDBC 事务、批处理、建表设计或表结构请求。
 
 表数据页的多行删除使用 `deleteRows` 动作。请求携带 `catalog`、`schema`、`table` 和单条参数化 `DELETE`，`paramTypes` 声明参数类型，`batch` 按选区顺序提供每条记录的主键和原始值匹配参数。每组参数须影响恰好一行，成功响应的 `affected` 为删除总行数。自动提交时在一次事务中执行，已有事务时使用保存点，出现冲突回滚本次操作。只读连接、无法提供所需事务能力的驱动和旧版 Agent 会拒绝批量删除。
 

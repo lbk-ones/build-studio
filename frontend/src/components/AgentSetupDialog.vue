@@ -224,10 +224,10 @@ async function retryTest() {
         <div class="deploy-options">
           <el-checkbox v-model="databaseEnabled" :disabled="!!busy || !!addedID">开启数据库中转</el-checkbox>
           <el-checkbox v-if="databaseEnabled" v-model="databaseReadOnly" :disabled="!!busy || !!addedID">强制只读</el-checkbox>
-          <el-checkbox v-if="databaseEnabled" v-model="databaseFileAccess" :disabled="!!busy || !!addedID">允许 H2 和 SQLite</el-checkbox>
+          <el-checkbox v-if="databaseEnabled" v-model="databaseFileAccess" :disabled="!!busy || !!addedID">允许 H2、SQLite 和 DuckDB</el-checkbox>
         </div>
         <div v-if="databaseEnabled" class="db-policy">
-          <p>Agent 需 JDK 17+。目标列表留空时，所有已授权控制端可连接 Agent 能访问的数据库。</p>
+          <p>使用 JDBC 时，Agent 需安装 JDK 17+。目标列表留空时，所有已授权控制端可连接 Agent 能访问的数据库。</p>
           <el-input v-model="databaseHosts" :disabled="!!busy || !!addedID" aria-label="允许的数据库目标"
             placeholder="限制目标，如 db:3306, pg:5432" clearable />
           <div class="form-grid">

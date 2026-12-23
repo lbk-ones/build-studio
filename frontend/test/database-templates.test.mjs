@@ -9,7 +9,7 @@ import { formatJdbc, parseJdbc } from '../src/database/jdbc.ts'
 import { templatesFor } from '../src/database/sqlTemplates.ts'
 
 const custom = { engine: 'generic', id: 'generic@demo.1', urlPrefix: 'jdbc:demo://', port: 1234, kind: 'custom', installed: true }
-const known = manifest.engines.flatMap(e => e.drivers.flatMap(f => f.versions.map(version => ({
+const known = manifest.engines.filter(e => e.protocol !== 'builtin').flatMap(e => e.drivers.flatMap(f => f.versions.map(version => ({
   id: e.id + '@' + version, engine: e.id, version, urlPrefix: f.prefix, kind: f.kind, port: f.port,
 }))))
 const catalog = [...known, custom]
@@ -26,7 +26,8 @@ test('every shared template has valid editor, driver, snippet and folder referen
       assert.deepEqual(groups.map(g => g.kind), kinds, key)
       assert.ok(groups.every(g => g.label && !(g.global && g.relation)), key)
       assert.ok(objectFolders(key).every(f => f.label), key)
-      assert.ok(templatesFor(key).length > 5, key)
+      if (preset.protocol === 'builtin') assert.deepEqual(templatesFor(key), [], key)
+      else assert.ok(templatesFor(key).length > 5, key)
     }
   }
   for (const d of known) {
@@ -39,6 +40,22 @@ test('every shared template has valid editor, driver, snippet and folder referen
     const profile = { host: d.port ? 'db' : '', port: d.port, ssl: !!template.tls, database: d.port ? 'test' : ':memory:', options: undefined }
     assert.deepEqual(parseJdbc(formatJdbc(profile, d), catalog, d), { ...profile, driver: d }, d.id)
   }
+})
+
+test('DuckDB and Trino retain qualified catalogs, schemas and JDBC connection modes', () => {
+  for (const [url, expected] of [
+    ['jdbc:duckdb:', ':memory:'],
+    ['jdbc:duckdb:orders.duckdb', 'orders.duckdb'],
+    ['jdbc:trino://localhost:8443/tpch/tiny?SSL=true', 'tpch/tiny'],
+    ['jdbc:trino://localhost:8080?SSL=false', ''],
+  ]) {
+    const address = parseJdbc(url, catalog)
+    assert.equal(address.database, expected)
+    assert.equal(formatJdbc(address, address.driver), url)
+    assert.equal(qualified(address.driver.engine, { catalog: 'tpch', schema: 'tiny', name: 'orders' }), '"tpch"."tiny"."orders"')
+  }
+  for (const url of ['jdbc:duckdb:http://host/file', 'jdbc:trino://host/a/b/c', 'jdbc:trino://host/../b',
+    'jdbc:trino://host/a?SSL=true&SSLVerification=NONE']) assert.throws(() => parseJdbc(url, catalog))
 })
 
 test('generic chooser recognizes registered protocols and keeps a fixed selection on refresh', () => {

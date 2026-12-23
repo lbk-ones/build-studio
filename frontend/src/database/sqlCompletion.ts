@@ -3,8 +3,8 @@ import { syntaxTree } from '@codemirror/language'
 import { MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLDialect, SQLite, StandardSQL, schemaCompletionSource, type SQLNamespace } from '@codemirror/lang-sql'
 import type { Column, DBObject } from './api'
 import { engineTemplate } from './engineTemplate.ts'
-import { dialect, hasCatalogParent, objectKey, quote } from './dialect'
-import { identifierAt, sqlContext } from './sqlScript'
+import { dialect, hasCatalogParent, objectKey, quote } from './dialect.ts'
+import { identifierAt, sqlContext } from './sqlScript.ts'
 
 // Use native language tokens for both highlighting and keyword completion.
 // In Doris -- begins a comment even when no whitespace follows the dashes.
@@ -115,11 +115,20 @@ export function parserFor(engine: string) {
   if (!parser) {
     const add = (current = '', extra = '') => (current + ' ' + extra).trim()
     parser = SQLDialect.define({ ...base.spec, backslashEscapes: backslashEscapes ?? base.spec.backslashEscapes,
-      keywords: add(base.spec.keywords, keywords),
-      types: add(base.spec.types, types), builtin: add(base.spec.builtin, builtin) })
+      keywords: add(base.spec.keywords ?? coreKeywords, keywords),
+      types: add(base.spec.types ?? coreTypes, types), builtin: add(base.spec.builtin, builtin) })
     extensions.set(engine, parser)
   }
   return parser
+}
+
+// StandardSQL uses the built-in word list and exposes an empty spec.
+// Always include the core grammar, even for a sparse vendor extension.
+export function sqlReservedWords(engine: string) {
+  const { keywords, types } = parserFor(engine).spec
+  const extra = 'true false returning interval recursive last qualify exclude filter lateral top merge matched materialized' +
+    ' current_user current_schema localtime localtimestamp session_user escape conflict do nothing'
+  return new Set([coreKeywords, coreTypes, extra, keywords, types].join(' ').toUpperCase().split(/\s+/))
 }
 
 // The stock schema provider accepts explicit requests inside strings and

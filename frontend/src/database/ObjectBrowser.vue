@@ -7,6 +7,8 @@ import {
 import { copyText, errorText } from '../studio'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { DBObject, Request, Response } from './api'
+import { previewCommand } from './nativeCommands'
+import { nativeEngine } from './engineTemplate'
 import { baseTable, objectKey, qualified, scopeNames, sqlEngine, tableSQL, viewKind } from './dialect'
 import type { Detail, Session } from './workspace'
 import { browserScope, lookupScope, relationFolder } from './objectFolders'
@@ -21,6 +23,7 @@ import TableDesigner from './TableDesigner.vue'
 
 const props = withDefaults(defineProps<{
   visible?: boolean
+  initiallyCollapsed?: boolean
   session: Session
   revision: number
   request: (req: Request) => Promise<Response>
@@ -36,6 +39,7 @@ const emit = defineEmits<{
   preview: [table: DBObject]
   open: [table: DBObject, detail: Detail | 'data']
   query: [sql: string]
+  command: [text: string, name: string]
   insert: [text: string]
   refresh: []
   refreshFolder: [kind: string, scope: Scope]
@@ -45,6 +49,9 @@ const emit = defineEmits<{
   error: [message: string]
 }>()
 const engine = sqlEngine(props.session.profile, props.session.connection.compatibility)
+const native = nativeEngine(engine)
+const hasDefinition = (item: DBObject) => props.session.connection.metadata?.definitions?.includes(item.type)
+const commandFor = (item: DBObject) => previewCommand(item, props.session.connection.version || '')
 const catalog = computed(() => capabilities(engine, props.session.connection.metadata, props.session.profile.database))
 const levels = computed(() => catalog.value.namespaces)
 const defaults = () => contextFor(engine, props.session.connection)
@@ -58,7 +65,7 @@ const parent = computed(() => layout.value.parent)
 const catalogField = computed(() => layout.value.catalogField)
 const primaryIndex = computed(() => layout.value.primaryIndex)
 const primary = computed(() => levels.value[primaryIndex.value])
-const scopeLabel = computed(() => primary.value?.kind === 'SCHEMA' ? '模式' : primary.value?.kind === 'CATALOG' ? '目录' : '数据库')
+const scopeLabel = computed(() => primary.value?.kind === 'BUCKET' ? 'Bucket' : primary.value?.kind === 'SCHEMA' ? '模式' : primary.value?.kind === 'CATALOG' ? '目录' : '数据库')
 const nameOf = (value: Scope) => primary.value?.field ? value[primary.value.field] : ''
 const sameParent = (a: Scope, b: Scope) => !catalogField.value || a[catalogField.value] === b[catalogField.value]
 const chosen = computed(() => scopes.value.map(nameOf).filter(Boolean))
@@ -133,7 +140,7 @@ let searchTimer: ReturnType<typeof setTimeout>
 let copyTimer: ReturnType<typeof setTimeout>
 const titles = { data: '表数据', columns: '表结构', ddl: 'DDL' } as const
 const title = computed(() => scopePath(levels.value, scope.value).map(level => level.name).filter(Boolean).join(' / ') || '默认命名空间')
-const sqlName = computed(() => selected.value ? qualified(engine, selected.value) : '')
+const sqlName = computed(() => selected.value ? (native ? selected.value.name : qualified(engine, selected.value)) : '')
 const defaultName = computed(() => scopeNames(engine, props.session.connection).join(' / '))
 const differentScope = computed(() => {
   const info = defaults()
@@ -187,7 +194,7 @@ async function load(folder: FolderState, start = 0) {
   try {
     const response = await props.request({
       action: folder.relation ? 'tables' : 'objects', objectType: folder.kind,
-      ...folder.owner, limit: pageSize, offset: start,
+      ...folder.owner, ...(folder.databaseScoped && { schema: '' }), limit: pageSize, offset: start,
       search: folder.exact ? '' : search.value.trim(),
       table: folder.exact || undefined,
     })
@@ -333,9 +340,9 @@ function setScopes(values: Scope[]) {
   for (const owner of scopes.value) {
     if (previous.has(owner)) continue
     const next = createFolders(engine, props.session.connection, owner)
-    if (search.value.trim()) for (const folder of next) if (folder.relation) folder.open = true
     folders.push(...next)
   }
+  if (search.value.trim()) openSearchFolders()
   const { nodes } = tree.value
   for (const id of collapsed) if (!nodes.has(id)) collapsed.delete(id)
   for (const id of openGroups) if (!nodes.has(id)) openGroups.delete(id)
@@ -431,6 +438,13 @@ function activate(table: DBObject, target: keyof typeof titles) {
   select(table)
   emit('open', table, target)
 }
+function openEntry(item: DBObject, relation: boolean) {
+  if (props.disabled) return
+  if (relation) return activate(item, 'data')
+  if (hasDefinition(item)) return activate(item, 'ddl')
+  if (native && commandFor(item)) return emit('command', commandFor(item), item.name)
+  emit('insert', item.name)
+}
 function selectItem(event: MouseEvent, folder: FolderState, table: DBObject) {
   select(table)
   if (event.altKey && event.detail <= 1 && folder.relation && !props.disabled && !props.busy)
@@ -460,12 +474,18 @@ function selectRelative(event: KeyboardEvent, folder: FolderState, index: number
   el.parentElement?.querySelectorAll<HTMLElement>('.object-row')[next]?.focus()
 }
 
+function openSearchFolders() {
+  if (native) for (const node of tree.value.nodes.values()) {
+    if (node.kind === 'GROUP' && node.folders.some(f => !f.global)) openGroups.add(node.id)
+  }
+  for (const folder of folders) if (folder.relation || (native && !folder.global)) folder.open = true
+}
 watch(search, () => {
   clearTimeout(searchTimer)
   resetFolders()
   if (search.value.trim()) {
     revealPath()
-    for (const folder of folders) if (folder.relation) folder.open = true
+    openSearchFolders()
   }
   searchTimer = setTimeout(loadOpen, 260)
 }, { flush: 'sync' })
@@ -482,6 +502,7 @@ watch([() => props.session.connection, () => props.revision], ([info], old) => {
     const base = defaults()
     scope.value = scopes.value.find(item => sameParent(item, base)) ?? scopes.value[0]
     folders.splice(0, folders.length, ...scopes.value.flatMap(owner => createFolders(engine, info, owner)), ...createFolders(engine, info))
+    if (props.initiallyCollapsed && info.sessionId !== old?.[0]?.sessionId) collapseAll()
   }
   resetScope()
   void loadOpen()
@@ -500,9 +521,9 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
         <ListTree :size="15" /><b class="truncate">对象浏览器</b>
         <button title="折叠所有文件夹" aria-label="折叠所有文件夹" class="db-btn"
           :disabled="!canCollapse" @click="collapseAll"><FoldVertical :size="14" /></button>
-        <button title="定位当前结果表" aria-label="定位当前结果表" class="db-btn"
+        <button v-if="!native" title="定位当前结果表" aria-label="定位当前结果表" class="db-btn"
           :disabled="!canLocate || disabled || busy" @click="emit('locate')"><LocateFixed :size="14" /></button>
-        <button v-if="!session.connection.readOnly && !session.profile.readOnly" title="新建表，生成 SQL 预览" aria-label="新建表" class="db-btn" :disabled="disabled || (!!parent && !nameOf(scope))" @click="designing = true">
+        <button v-if="!native && !session.connection.readOnly && !session.profile.readOnly" title="新建表，生成 SQL 预览" aria-label="新建表" class="db-btn" :disabled="disabled || (!!parent && !nameOf(scope))" @click="designing = true">
           <TableProperties :size="14" />
         </button>
         <button title="刷新对象和结构缓存" aria-label="刷新对象" class="db-btn" :disabled="busy || loading" @click="emit('refresh')">
@@ -513,7 +534,7 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
         <input v-model="search" aria-label="搜索对象" placeholder="搜索对象，展开分类查看" :disabled="disabled" @keydown.enter="loadOpen" />
         <button v-if="search" class="db-btn" aria-label="清空搜索" @click="search = ''"><X :size="12" /></button>
       </label>
-      <small v-if="differentScope" class="scope-note" title="切换浏览范围不会改变未限定表名使用的默认库或模式">
+      <small v-if="differentScope && !native" class="scope-note" title="切换浏览范围不会改变未限定表名使用的默认库或模式">
         <Info :size="12" />{{ defaultName ? 'SQL 默认范围仍为 ' + defaultName : '仅切换浏览范围，SQL 仍使用连接默认值' }}
       </small>
     </div>
@@ -581,8 +602,8 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
                       :aria-selected="selected === item" @click="selectItem($event, folder, item)"
                       :aria-haspopup="folder.relation ? 'menu' : undefined"
                       @contextmenu="tableMenu($event, folder, item)" @keydown.shift.f10="tableMenu($event, folder, item)"
-                      @dblclick="folder.relation ? !$event.altKey && activate(item, 'data') : emit('insert', item.name)"
-                      @keydown.enter.self="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
+                      @dblclick="!$event.altKey && openEntry(item, folder.relation)"
+                      @keydown.enter.self="openEntry(item, folder.relation)"
                       @keydown.right.self.prevent="folder.relation && expanded.add(id)" @keydown.left.self.prevent="expanded.delete(id)"
                       @keydown.up.self.prevent="selectRelative($event, folder, i)" @keydown.down.self.prevent="selectRelative($event, folder, i)">
                       <button v-if="folder.relation" class="db-btn member-toggle" :aria-expanded="expanded.has(id)"
@@ -600,6 +621,10 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
                         <button class="db-btn quick" :disabled="disabled" title="查看结构" :aria-label="item.name + ' 表结构'" @dblclick.stop @click.stop="activate(item, 'columns')"><ListTree :size="13" /></button>
                         <button class="db-btn quick" :disabled="disabled" title="浏览数据" :aria-label="item.name + ' 数据'" @dblclick.stop @click.stop="activate(item, 'data')"><ChevronRight :size="14" /></button>
                       </template>
+                      <button v-else-if="hasDefinition(item)" class="db-btn quick" :disabled="disabled" title="查看创建语句"
+                        :aria-label="item.name + ' 创建语句'" @dblclick.stop @click.stop="activate(item, 'ddl')"><FileCode2 :size="14" /></button>
+                      <button v-else-if="native" class="db-btn quick" :disabled="disabled" title="生成查询命令"
+                        :aria-label="item.name + ' 生成查询'" @dblclick.stop @click.stop="emit('query', commandFor(item))"><FileCode2 :size="14" /></button>
                     </div>
                     <ObjectMembers v-if="expanded.has(id)" :entry="folder.entries[i]" :levels="levels"
                       :engine="engine" :busy="busy || disabled" :load-description="loadDescription" :description-for="descriptionFor"
@@ -620,24 +645,27 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
     </div>
     <div v-if="hover" role="tooltip" class="object-preview" :style="{ left: hover.left + 'px', top: hover.top + 'px' }">
       <strong>{{ hover.item.comment?.trim() || hover.item.name }}</strong>
-      <small>{{ hover.item.type }} · {{ qualified(engine, hover.item) }}</small>
+      <small>{{ hover.item.type }} · {{ native ? hover.item.name : qualified(engine, hover.item) }}</small>
     </div>
     <div v-if="selected" class="selected-object">
       <div class="object-identity">
         <b class="truncate" :title="sqlName">{{ selected.name }}</b>
         <button v-if="baseTable(selected) && !session.connection.readOnly && !session.profile.readOnly" class="db-btn"
           :disabled="busy" title="插入 Mock 数据" aria-label="为选中表生成模拟数据" @click="emit('mock', selected)"><DatabaseZap :size="14" /></button>
-        <button class="db-btn" title="复制限定名称" aria-label="复制限定名称" @click="copyName"><Check v-if="copied" :size="13" /><Copy v-else :size="13" /></button>
-        <button class="db-btn" title="插入到 SQL 编辑器" aria-label="插入对象名" @click="emit('insert', selected.name)"><MousePointer2 :size="13" /></button>
+        <button class="db-btn" :title="native ? '复制名称' : '复制限定名称'" :aria-label="native ? '复制名称' : '复制限定名称'" @click="copyName"><Check v-if="copied" :size="13" /><Copy v-else :size="13" /></button>
+        <button class="db-btn" title="插入到编辑器" aria-label="插入对象名" @click="emit('insert', selected.name)"><MousePointer2 :size="13" /></button>
         <button v-if="isRelation" class="db-btn" title="生成 SELECT" aria-label="生成查询" @click="emit('query', tableSQL(engine, selected))"><FileCode2 :size="13" /></button>
         <button v-if="isRelation" class="db-btn" title="生成 COUNT" aria-label="统计行数" @click="emit('query', 'SELECT COUNT(*) FROM ' + sqlName)"><SquareSigma :size="13" /></button>
       </div>
       <small class="truncate" :title="selected.comment">{{ [viewKind(selected) || selected.type, selected.comment].filter(Boolean).join(' · ') }}</small>
+      <div v-if="!isRelation && hasDefinition(selected)" class="object-actions">
+        <button class="db-btn" :disabled="disabled" @click="activate(selected, 'ddl')"><FileCode2 :size="14" />查看创建语句</button>
+      </div>
       <div v-if="isRelation" class="object-actions">
         <button v-for="(label, key) in titles" :key="key" class="db-btn" :disabled="disabled" @click="activate(selected, key)">{{ label }}</button>
       </div>
     </div>
-    <small v-else class="object-tip">双击浏览数据，Alt + 单击快速预览</small>
+    <small v-else class="object-tip">{{ native ? '双击查询对象，点击代码图标生成命令' : '双击浏览数据或查看创建语句' }}</small>
     <TableDesigner v-if="designing" :engine="engine" :catalog="scope.catalog" :schema="scope.schema" @close="designing = false"
       @sql="text => { designing = false; emit('query', text) }" />
   </aside>

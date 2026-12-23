@@ -42,7 +42,7 @@ func NewLocalDatabase(ctx context.Context, root string, java func() (string, err
 }
 
 func localDatabaseTarget(root string, e agentwire.DatabaseEndpoint) (string, error) {
-	if e.Engine != "sqlite" && e.Engine != "h2" || e.Database == ":memory:" {
+	if !dbdrivers.FileEngine(e.Engine) || e.Database == ":memory:" {
 		return e.Database, nil
 	}
 	if !filepath.IsAbs(e.Database) {

@@ -16,7 +16,7 @@ type Syntax = {
 type Engine = Syntax & {
   id: string; name: string; aliases?: string
   protocol: string; scope: string; folders: string; analytical?: boolean; omitUpdate?: boolean
-  globals?: Record<string, 'server' | 'storage'>
+  globals?: Record<string, 'server' | 'storage' | 'database'>
   database?: string; user?: string; label?: string; placeholder?: string
   compatibility?: Record<string, Syntax>
   drivers: { prefix: string; port: number; protocol?: string; requiredJava?: Record<string, number> }[]
@@ -63,8 +63,11 @@ export function dialect(engine: string) {
 
 export function metadataTemplate(engine: string) {
   const preset = engineTemplate(engine)
+  if (preset.protocol === 'builtin') return { namespaces: [], kinds: [], globals: undefined }
   return { namespaces: scopes[preset.scope], kinds: ['TABLE', 'VIEW', ...folders[preset.folders]], globals: preset.globals }
 }
+
+export const nativeEngine = (id: string) => engineTemplate(id).protocol === 'builtin'
 
 export function connectionTemplate(engine: string, driver?: Pick<Driver, 'urlPrefix'>) {
   const preset = engineTemplate(engine)

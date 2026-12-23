@@ -197,10 +197,10 @@ watch(() => result.value?.id, () => {
 .timing { flex-shrink: 0; color: var(--muted); font-size: 11px; padding-right: 5px; }
 .timing span { padding-right: 8px; margin-right: 4px; border-right: 1px solid #d8dbe8; }
 .grid-host { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden; }
-.result-warning { padding: 5px 11px; color: #9c6715; background: #fff7e5; font-size: 11px; }
+.result-warning { white-space: pre-wrap; overflow: auto; max-height: 30%; padding: 5px 11px; color: #9c6715; background: #fff7e5; font-size: 11px; }
 .result-info { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 10px 18px; text-align: center; color: #8a93ae; overflow: auto; }
 .result-info b { font-size: 13px; color: #606984; }
-.result-info small { line-height: 2; color: #768098; font-size: 11px; }
+.result-info small { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; text-align: left; line-height: 1.65; overflow: auto; color: #768098; font-size: 11px; }
 .result-info .succeeded { color: var(--ep-color-success); }
 kbd { background: #f8f9fc; border: 1px solid #e3e5ef; border-radius: 4px; font: 11px "Segoe UI", sans-serif; padding: 1px 4px; }
 .result-error { padding: 14px 19px; color: var(--ep-color-danger); overflow: auto; }

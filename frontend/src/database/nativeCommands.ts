@@ -1,0 +1,68 @@
+import type { DBObject } from './api'
+import type { Statement } from './sqlScript'
+
+export function commandHint(engine: string, version = '') {
+  switch (engine) {
+    case 'redis': return 'Redis 命令，例如 GET "user:1" 或 @2 SCAN 0'
+    case 'mongodb': return 'MongoDB 命令，例如 {"find":"books","filter":{},"limit":50}'
+    case 'elasticsearch': return 'REST 请求，例如 GET /_cluster/health'
+    case 'influxdb': return version.startsWith('2.') ? 'Flux，例如 from(bucket: "dev") |> range(start: -1h)' : 'InfluxQL，例如 SHOW MEASUREMENTS'
+    default: return ''
+  }
+}
+
+// Keep JSON bodies, Redis arguments and Flux pipelines intact. The native
+// worker independently enforces read-only calls, even on writable profiles.
+export function nativeStatement(engine: string, sql: string): Statement {
+  const text = sql.trim()
+  let verb = text.split(/\s+/, 1)[0].toUpperCase()
+  let read = false
+  switch (engine) {
+    case 'redis': {
+      const command = text.replace(/^@\d+\s+/, '')
+      if (command.startsWith('[')) verb = String(JSON.parse(command)?.[0] ?? '').toUpperCase()
+      else verb = command.split(/\s+/, 1)[0].toUpperCase()
+      read = /^(PING|INFO|DBSIZE|GET|MGET|GETRANGE|STRLEN|EXISTS|TYPE|TTL|PTTL|SCAN|HGET|HGETALL|HSCAN|HMGET|HLEN|HKEYS|HVALS|LRANGE|LINDEX|LLEN|SMEMBERS|SISMEMBER|SSCAN|SCARD|ZRANGE|ZSCORE|ZCARD|ZSCAN|XRANGE|XLEN|TIME)$/.test(verb)
+      break
+    }
+    case 'mongodb': {
+      const obj = JSON.parse(text)
+      verb = Object.keys(obj)[0]
+      read = /^(find|listIndexes|count|distinct|collStats|dbStats|hello|ping|buildInfo|serverStatus)$/.test(verb) ||
+        (verb === 'aggregate' && Array.isArray(obj.pipeline) && obj.pipeline.every((stage: object) => !('$out' in stage || '$merge' in stage)))
+      break
+    }
+    case 'elasticsearch':
+      read = verb === 'GET' || /^POST\s+\/(?:[^/\s]+\/)?_(?:search|count)(?:[?\s]|$)/i.test(text)
+      break
+    case 'influxdb':
+      read = /^from\(/.test(text) || (/^(SELECT|SHOW|EXPLAIN)$/.test(verb) && !/\bINTO\b/i.test(text))
+      break
+  }
+  return { sql: text, verb, write: !read, unsafeReplay: true, references: [], from: 0, to: sql.length, end: sql.length }
+}
+
+export function previewCommand(item: DBObject, version: string) {
+  const { name, type, catalog, comment } = item
+  switch (type) {
+    case 'MONGO INFO': return JSON.stringify({ [name]: 1, $db: 'admin' })
+    case 'COLLECTION': case 'MONGO VIEW':
+      return JSON.stringify({ find: name, filter: {}, limit: 100, $db: catalog }, null, 2)
+    case 'ES INDEX': case 'ALIAS': return 'GET /' + encodeURIComponent(name) + '/_search?size=50'
+    case 'NODE': return 'GET /_cat/nodes?format=json'
+    case 'REDIS INFO': return 'INFO ' + name
+    case 'KEY': {
+      const key = JSON.stringify(name)
+      const commands: Record<string, string> = {
+        string: 'GET ' + key, hash: 'HSCAN ' + key + ' 0 COUNT 100', list: 'LRANGE ' + key + ' 0 99',
+        set: 'SSCAN ' + key + ' 0 COUNT 100', zset: 'ZRANGE ' + key + ' 0 99 WITHSCORES', stream: 'XRANGE ' + key + ' - + COUNT 100',
+      }
+      return '@' + catalog + ' ' + (Object.hasOwn(commands, comment) ? commands[comment] : 'TYPE ' + key)
+    }
+    case 'MEASUREMENT':
+      if (version.startsWith('2.')) return 'from(bucket: ' + JSON.stringify(catalog) + ')\n  |> range(start: -24h)\n  |> filter(fn: (r) => r._measurement == ' + JSON.stringify(name) + ')\n  |> limit(n: 100)'
+      return 'SELECT * FROM ' + JSON.stringify(catalog) + '..' + JSON.stringify(name) + ' ORDER BY time DESC LIMIT 100'
+    case 'RETENTION POLICY': return 'SHOW RETENTION POLICIES ON ' + JSON.stringify(catalog)
+    default: return ''
+  }
+}

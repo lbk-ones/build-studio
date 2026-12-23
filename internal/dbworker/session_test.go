@@ -45,6 +45,9 @@ func TestJDBC(t *testing.T) {
 	t.Run("dialect-parser", func(t *testing.T) {
 		var engines []string
 		for _, d := range dbdrivers.Builtins() {
+			if dbdrivers.NativeEngine(d.Engine) {
+				continue
+			}
 			engines = append(engines, d.Engine)
 		}
 		checkJava(t, "SqlTextChecks", engines...)

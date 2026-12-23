@@ -93,17 +93,25 @@ export function objectTree(levels: Namespace[], scopes: Scope[], catalogs: strin
   } else for (const owner of scopes) append(owner)
 
   for (const [parent, owners] of databases) {
+    const databaseFolders = (byOwner.get(owners[0]) ?? []).filter(f => f.databaseScoped)
+    const locals = owners.map(owner => ({
+      owner, items: (byOwner.get(owner) ?? []).filter(f => !f.relation && !f.databaseScoped),
+    })).filter(row => row.items.length)
+    if (!databaseFolders.length && !locals.length) continue
     const group = child(parent, virtualGroup(parent.id, 'database').id, 'GROUP', 'Database Objects')
-    for (const owner of owners) {
+    // Database-level objects (extensions, database roles) have no schema.
+    // Multiple selected schemas share one directory and one page request.
+    group.folders = databaseFolders
+    for (const { owner, items } of locals) {
       // For multiple schemas retain the real owner of every routine/index.
       const local = owners.length === 1 ? group :
         child(group, virtualGroup(group.id, owner.schema).id, 'SCHEMA', owner.schema)
       local.owner = owner
-      local.folders = (byOwner.get(owner) ?? []).filter(folder => !folder.relation)
+      local.folders.push(...items)
     }
   }
-  const server = child(root, virtualGroup(root.id, 'server').id, 'GROUP', 'Server Objects')
-  server.folders = byOwner.get(undefined) ?? []
+  const serverFolders = byOwner.get(undefined)
+  if (serverFolders?.length) child(root, virtualGroup(root.id, 'server').id, 'GROUP', 'Server Objects').folders = serverFolders
   return { root, nodes }
 }
 

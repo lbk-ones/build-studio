@@ -100,7 +100,7 @@ func encodeCall(id uint32, r p.DBRequest) ([]byte, error) {
 		return nil, errFrame
 	}
 	w := startFrame(id, 2)
-	for _, s := range []string{r.Action, r.SQL, r.Catalog, r.Schema, r.Table, r.ObjectType, r.Cursor, r.Search} {
+	for _, s := range []string{r.Action, r.SQL, r.Catalog, r.Schema, r.Table, r.ObjectType, r.Cursor, r.Search, r.OwnerTable, r.SpecificName} {
 		w.str(s)
 	}
 	w.number(r.Limit)
@@ -290,6 +290,13 @@ func readReply(src io.Reader, id uint32, engine string, out *p.DBResponse) error
 				return errFrame
 			}
 			out.Metadata.Kinds[i] = kind
+		}
+		for range r.count(len(out.Metadata.Kinds)) {
+			kind := r.text()
+			if !slices.Contains(out.Metadata.Kinds, kind) || slices.Contains(out.Metadata.Definitions, kind) {
+				return errFrame
+			}
+			out.Metadata.Definitions = append(out.Metadata.Definitions, kind)
 		}
 		for kind := range out.Metadata.Globals {
 			if !slices.Contains(out.Metadata.Kinds, kind) {

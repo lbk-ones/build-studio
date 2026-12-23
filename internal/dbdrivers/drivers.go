@@ -92,7 +92,7 @@ func (m *Manager) List() []Driver {
 	for i, e := range m.entries {
 		d := e.Driver
 		d.OptionNames = optionNames(d)
-		d.Installed = err == nil
+		d.Installed = d.Installed || err == nil
 		for _, file := range e.files {
 			if !d.Installed {
 				break
@@ -138,6 +138,9 @@ func (m *Manager) prepare(ctx context.Context, id string, install bool, progress
 	e, ok := m.entry(id)
 	if !ok {
 		return Resolved{}, errors.New("未知 JDBC 驱动，请刷新驱动目录")
+	}
+	if NativeEngine(e.Engine) {
+		return Resolved{Driver: e.Driver}, nil
 	}
 	dir, err := os.OpenRoot(m.root)
 	if err != nil {

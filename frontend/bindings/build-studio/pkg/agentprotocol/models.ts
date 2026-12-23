@@ -74,11 +74,12 @@ export interface DBIndex {
 /**
  * DBMetadata is negotiated on open and updated when a fixed ancestor changes.
  * Kinds are supported object types, independent of UI groups. Globals
- * identifies server and storage kinds outside the selected namespace.
+ * distinguishes database-wide, server and storage kinds from schema objects.
  */
 export interface DBMetadata {
     "namespaces": DBNamespace[] | null;
     "kinds": string[] | null;
+    "definitions"?: string[] | null;
     "globals"?: { [_ in string]?: string } | null;
 }
 
@@ -134,6 +135,8 @@ export interface DBRequest {
     "schema": string;
     "table": string;
     "objectType": string;
+    "ownerTable"?: string;
+    "specificName"?: string;
     "cursor": string;
     "search": string;
     "params": (string | null)[] | null;

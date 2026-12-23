@@ -21,11 +21,11 @@
     <dt><code>pendingControllerIds</code></dt>
     <dd>旧节点升级时自动生成。待登记的控制端不能仅凭口令连接，可通过一键更新在线登记本机证书，无需重启。</dd>
     <dt><code>database.enabled</code></dt>
-    <dd>通过 Agent 中转数据库操作。默认关闭，开启后需要 HTTPS 和 JDK 17+。可用 <code>database.java</code> 指定 Java 可执行文件的绝对路径。</dd>
+    <dd>通过 Agent 中转数据库操作。默认关闭，开启后需要 HTTPS。使用 JDBC 时需要 JDK 17+，可用 <code>database.java</code> 指定 Java 可执行文件的绝对路径。</dd>
     <dt><code>database.allowedHosts</code></dt>
     <dd>限定目标，例如 <code>["db.lan:3306","127.0.0.1:5432"]</code>，空列表允许所有可达目标。<code>readOnly</code> 用于防误操作，还应使用数据库只读账号。</dd>
     <dt><code>database.fileAccess</code></dt>
-    <dd>允许 H2 和 SQLite，包括内存库。仅限可信控制端。默认最多 6 个数据库连接，空闲 30 分钟回收，可通过 <code>maxSessions</code> 和 <code>idleMinutes</code> 调整。</dd>
+    <dd>允许 H2、SQLite 和 DuckDB，包括内存库。仅限可信控制端。默认最多 6 个数据库连接，空闲 30 分钟回收，可通过 <code>maxSessions</code> 和 <code>idleMinutes</code> 调整。</dd>
     <dt><code>shell.enabled</code></dt>
     <dd>一键部署默认开启，手动部署默认关闭。配置 HTTPS 并启用后，可通过加密 WebSocket 打开原生终端和文件管理。终端使用 Agent 运行账户的权限。</dd>
     <dt><code>shell.directory</code></dt>

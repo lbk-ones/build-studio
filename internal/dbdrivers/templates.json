@@ -1,5 +1,8 @@
 {
   "protocols": {
+    "builtin": { "tls": true },
+    "duckdb": { "file": true },
+    "trino": { "tls": true },
     "mysql": {
       "tls": true,
       "options": ["serverTimezone", "characterEncoding", "useUnicode", "connectTimeout", "socketTimeout", "tcpKeepAlive", "tinyInt1isBit", "useServerPrepStmts", "rewriteBatchedStatements"]
@@ -64,6 +67,8 @@
     "generic": {}
   },
   "dialects": {
+    "duckdb": { "namespace": "both", "quote": "\"" },
+    "trino": { "namespace": "both", "quote": "\"" },
     "sql": {
       "namespace": "schema",
       "quote": "\""
@@ -140,6 +145,10 @@
     }
   },
   "scopes": {
+    "catalogs": [
+      { "kind": "CATALOG", "field": "catalog", "selectable": true },
+      { "kind": "SCHEMA", "field": "schema", "selectable": true }
+    ],
     "catalogDatabase": [
       { "kind": "CATALOG", "field": "schema", "selectable": true },
       { "kind": "DATABASE", "field": "catalog", "selectable": true }
@@ -172,17 +181,20 @@
     ]
   },
   "folders": {
+    "relations": [],
+    "duckdb": ["INDEX", "SEQUENCE", "FUNCTION"],
     "generic": ["FUNCTION", "PROCEDURE"],
     "routines": ["FUNCTION", "PROCEDURE", "TRIGGER"],
     "pg": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
-    "postgresql": ["FOREIGN TABLE", "MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "ROLE", "TABLESPACE"],
-    "mysql": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "CHARACTER SET", "COLLATION"],
-    "mariadb": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "SEQUENCE", "CHARACTER SET", "COLLATION"],
+    "postgresql": ["FOREIGN TABLE", "MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "TYPE", "EXTENSION", "ROLE", "TABLESPACE"],
+    "mysql": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "INDEX", "CHARACTER SET", "COLLATION"],
+    "mariadb": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "SEQUENCE", "INDEX", "CHARACTER SET", "COLLATION"],
     "tidb": ["SEQUENCE", "CHARACTER SET", "COLLATION"],
     "sqlite": ["INDEX", "TRIGGER", "COLLATION"],
     "h2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "ROLE"],
-    "oracle": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "SEQUENCE", "SYNONYM", "TYPE", "INDEX"],
-    "sqlserver": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "SYNONYM", "SERVER ROLE"],
+    "dm": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "SEQUENCE", "SYNONYM", "TYPE", "INDEX"],
+    "oracle": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "PACKAGE BODY", "SEQUENCE", "SYNONYM", "TYPE", "INDEX", "DATABASE LINK", "USER", "ROLE", "TABLESPACE"],
+    "sqlserver": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "SYNONYM", "INDEX", "DATABASE ROLE", "SERVER ROLE"],
     "db2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
     "analytical": ["MATERIALIZED VIEW", "FUNCTION"],
     "catalogDatabase": ["MATERIALIZED VIEW", "FUNCTION", "ROLE"]
@@ -246,7 +258,7 @@
     {
       "id": "postgresql",
       "scope": "databaseSchema",
-      "globals": { "ROLE": "server", "TABLESPACE": "storage" },
+      "globals": { "EXTENSION": "database", "ROLE": "server", "TABLESPACE": "storage" },
       "name": "PostgreSQL",
       "aliases": "pg pgsql postgres pgjdbc",
       "protocol": "postgresql",
@@ -267,6 +279,102 @@
           "versions": ["42.7.15", "42.5.7"]
         }
       ]
+    },
+    {
+      "id": "duckdb",
+      "scope": "catalogs",
+      "name": "DuckDB",
+      "protocol": "duckdb",
+      "dialect": "duckdb",
+      "parser": "postgresql",
+      "keywords": "ASOF ATTACH DETACH EXCLUDE MACRO PIVOT QUALIFY REPLACE SUMMARIZE UNPIVOT",
+      "types": "HUGEINT UHUGEINT UBIGINT UINTEGER USMALLINT UTINYINT STRUCT LIST MAP UNION",
+      "folders": "duckdb",
+      "snippets": "duckdb",
+      "database": ":memory:",
+      "drivers": [{
+        "name": "DuckDB JDBC",
+        "class": "org.duckdb.DuckDBDriver",
+        "prefix": "jdbc:duckdb:",
+        "port": 0,
+        "kind": "native",
+        "detail": "DuckDB 官方 JDBC 驱动，支持本地文件或 :memory:",
+        "coordinate": "org.duckdb:duckdb_jdbc",
+        "versions": ["1.5.6.0", "1.4.5.0"]
+      }]
+    },
+    {
+      "id": "trino",
+      "scope": "catalogs",
+      "name": "Trino",
+      "protocol": "trino",
+      "dialect": "trino",
+      "keywords": "CATALOGS SCHEMAS UNNEST ORDINALITY TRY_CAST APPROX_DISTINCT",
+      "types": "ARRAY MAP ROW IPADDRESS JSON UUID VARBINARY",
+      "folders": "relations",
+      "snippets": "trino",
+      "analytical": true,
+      "label": "目录 / 模式",
+      "placeholder": "catalog 或 catalog/schema",
+      "user": "trino",
+      "drivers": [{
+        "name": "Trino JDBC",
+        "class": "io.trino.jdbc.TrinoDriver",
+        "prefix": "jdbc:trino://",
+        "port": 8080,
+        "kind": "native",
+        "detail": "Trino Coordinator 的 HTTP 或 HTTPS 地址，密码认证需要开启 TLS",
+        "coordinate": "io.trino:trino-jdbc",
+        "versions": ["484", "476"]
+      }]
+    },
+    {
+      "id": "mongodb",
+      "name": "MongoDB",
+      "protocol": "builtin",
+      "scope": "database",
+      "dialect": "sql",
+      "folders": "relations",
+      "snippets": "generic",
+      "analytical": true,
+      "database": "test",
+      "drivers": [{ "name": "MongoDB", "kind": "builtin", "versions": ["builtin"], "port": 27017, "prefix": "" }]
+    },
+    {
+      "id": "redis",
+      "name": "Redis",
+      "protocol": "builtin",
+      "scope": "database",
+      "dialect": "sql",
+      "folders": "relations",
+      "snippets": "generic",
+      "analytical": true,
+      "database": "0",
+      "drivers": [{ "name": "Redis", "kind": "builtin", "versions": ["builtin"], "port": 6379, "prefix": "" }]
+    },
+    {
+      "id": "influxdb",
+      "name": "InfluxDB",
+      "protocol": "builtin",
+      "scope": "database",
+      "dialect": "sql",
+      "folders": "relations",
+      "snippets": "generic",
+      "analytical": true,
+      "database": "",
+      "drivers": [{ "name": "InfluxDB", "kind": "builtin", "versions": ["builtin"], "port": 8086, "prefix": "" }]
+    },
+    {
+      "id": "elasticsearch",
+      "name": "Elasticsearch",
+      "protocol": "builtin",
+      "scope": "database",
+      "dialect": "sql",
+      "folders": "relations",
+      "snippets": "generic",
+      "analytical": true,
+      "database": "",
+      "drivers": [{ "name": "Elasticsearch", "kind": "builtin", "versions": ["builtin"], "port": 9200, "prefix": "" }]
     },
     {
       "id": "h2",
@@ -317,6 +425,7 @@
     },
     {
       "id": "oracle",
+      "globals": { "USER": "server", "ROLE": "server", "TABLESPACE": "storage" },
       "scope": "containerSchema",
       "name": "Oracle",
       "protocol": "oracle",
@@ -361,7 +470,7 @@
     {
       "id": "sqlserver",
       "scope": "multiple",
-      "globals": { "SERVER ROLE": "server" },
+      "globals": { "DATABASE ROLE": "database", "SERVER ROLE": "server" },
       "name": "SQL Server",
       "aliases": "sql server mssql",
       "protocol": "sqlserver",
@@ -552,7 +661,7 @@
       "name": "达梦 DM",
       "protocol": "dm",
       "dialect": "dm",
-      "folders": "oracle",
+      "folders": "dm",
       "snippets": "dm",
       "drivers": [
         {

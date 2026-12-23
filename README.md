@@ -75,7 +75,7 @@ Windows 版由独立的 PowerShell 脚本等待应用退出，再替换当前正
   节点列表显示 Agent 上报的版本和桌面端内置版本。勾选多台节点后点击「批量更新」，或在节点详情中点击「一键更新 Agent」，可[原地更新程序或仅登记证书](agent-usage.md#更新已有-linux-agent)，保留其他配置并测试连接。
   修改远端 `agent.json` 后，可在一键部署的 Linux 节点详情中点击[「重启 Agent」](agent-usage.md#修改配置与重启-agent)，按原启动方式重新加载配置并测试连接。仅修改桌面端节点设置时无需重启。
 - **主机监控** 展示 Windows 和 Linux Agent 的资源占用、网络和磁盘读写趋势、各卷容量、网卡流量及异常提示。支持切换主机和查看最近 30 分钟内的心跳趋势，详见[主机监控](agent-usage.md#主机监控)。
-- **[数据库工作台](agent-database.md)** 从「工作空间 → 本地数据库」直接连接本机可访问的数据库，或从「远程运维 → Agent 数据库」经已认证的 Agent 中转。两种方式均支持按连接保存和离线查看 SQL 脚本、对象与 DDL 浏览、结构设计、方言模板、SQL 补全、事务、数据网格和 CSV / JSON 导入导出。在发起数据库连接的电脑或 Agent 上准备 JDK 17+，Hive JDBC 4.2.1 需要 JDK 21+。使用 Agent 时需开启 `database.enabled`。详见[驱动清单](internal/dbdrivers/README.md)和[实测范围](agent-database-verification.md)。
+- **[数据库工作台](agent-database.md)** 从「工作空间 → 本地数据库」直接连接本机可访问的数据库，或从「远程运维 → Agent 数据库」经已认证的 Agent 中转。两种方式均支持按连接保存和离线查看 SQL 脚本、对象与 DDL 浏览、结构设计、方言模板、SQL 补全、事务、数据网格和 CSV / JSON 导入导出。DuckDB、Trino 等 JDBC 连接需在本机或 Agent 上准备 JDK 17+，Hive JDBC 4.2.1 需要 JDK 21+。MongoDB、Redis、Elasticsearch 和 InfluxDB 使用内置客户端，无需 JDK。使用 Agent 时需开启 `database.enabled`。详见[驱动清单](internal/dbdrivers/README.md)和[实测范围](agent-database-verification.md)。
 - **Agent Shell** 一键部署时默认开启，可取消勾选。手动部署模板默认关闭。设置 `shell.enabled=true` 后，通过现有 WSS 连接使用原生终端、远程文件管理和上传下载，无需 SSH。设置 `shell.allowlistEnabled=true` 后只允许运行预设别名，空名单拒绝全部命令。**升级前请核对权限**。升级两端后，在原生模式下，已授权控制端可按 Agent 账户权限访问初始目录外的文件。详见 [Agent Shell 配置](agent-usage.md#agent-shell)。
 - **SSH 终端** 读取「凭证管理」中的 SSH / SFTP 凭证，支持密码或私钥登录。优先校验凭证中的主机指纹，未指定时读取本机 `known_hosts`。首次连接未知主机时，先通过独立可信渠道核对指纹。确认仅对当前连接有效，已知指纹不匹配时拒绝连接。
 

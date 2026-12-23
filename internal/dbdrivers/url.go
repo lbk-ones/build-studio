@@ -69,13 +69,16 @@ func fileURL(engine, database string) (string, error) {
 		if engine == "h2" {
 			return "jdbc:h2:mem:buildstudio", nil
 		}
+		if engine == "duckdb" {
+			return "jdbc:duckdb:", nil
+		}
 		return "jdbc:sqlite::memory:", nil
 	}
 	if err := ValidateFilePath(database); err != nil {
 		return "", err
 	}
-	if engine == "sqlite" {
-		return "jdbc:sqlite:" + database, nil
+	if engine == "sqlite" || engine == "duckdb" {
+		return "jdbc:" + engine + ":" + database, nil
 	}
 	database = H2BaseName(database)
 	if database == "" || strings.TrimSpace(database) != database || filepath.Clean(database) != filepath.FromSlash(database) || filepath.Dir(database) == filepath.Clean(database) {
@@ -110,6 +113,18 @@ func JDBCURL(driver Driver, host string, port int, database string, ssl bool) (s
 	addr, err := endpoint(host, port)
 	if err != nil {
 		return "", err
+	}
+	if protocolID == "trino" {
+		if database != "" {
+			parts := strings.Split(database, "/")
+			for _, part := range parts {
+				if len(parts) > 2 || len(part) > 512 || !databaseName.MatchString(part) || part == "." || part == ".." {
+					return "", errors.New("Trino 需要填写 catalog 或 catalog/schema")
+				}
+			}
+			addr += "/" + database
+		}
+		return prefix + addr + "?SSL=" + strconv.FormatBool(ssl), nil
 	}
 	irisSystem := protocolID == "iris" && strings.EqualFold(database, "%SYS")
 	if len(database) > 512 || (database != "" && !irisSystem && (!databaseName.MatchString(database) || database == "." || database == "..")) {

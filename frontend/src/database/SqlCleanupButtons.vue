@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MessageSquareOff, RemoveFormatting } from 'lucide-vue-next'
+import { MessageSquareOff, Quote, RemoveFormatting } from 'lucide-vue-next'
 import { useStudio } from '../studio'
 import type { SQLCleanup } from './sqlCleanup'
 
@@ -9,13 +9,19 @@ const studio = useStudio()
 function apply(action: SQLCleanup) {
   if (!props.clean || props.disabled) return
   if (!props.clean(action)) {
-    studio.tell(action === 'identifiers' ? '未找到可移除的表名或列名引号' : '未找到完整的 -- 行注释')
+    studio.tell(action === 'escape' ? '未找到可转义的名称，请选中要加引号的单词' :
+      action === 'identifiers' ? '未找到可移除的表名或列名引号' : '未找到完整的 -- 行注释')
   }
 }
 </script>
 
 <template>
   <div class="sql-cleanup" role="group" aria-label="SQL 清理">
+    <button type="button" :disabled="disabled" aria-label="转义"
+      title="按当前方言为选中的名称加引号。无选区时自动处理查询和增删改语句中的标识符。"
+      @mousedown.prevent @click="apply('escape')">
+      <Quote :size="14" />转义
+    </button>
     <button type="button" :disabled="disabled" aria-label="去除转义"
       title="移除表名和列名外的反引号、双引号或方括号。优先处理选区，执行前请核对大小写和保留字。"
       @mousedown.prevent @click="apply('identifiers')">

@@ -4,6 +4,7 @@ import { db, DatabaseError, type DBObject, type Profile, type Request, type Resp
 import { operationID, useDatabaseJobs, type Job } from './databaseJobs'
 import { completeColumns, createDescriptionCache } from './descriptionCache'
 import { dialect, objectKey, quote, scopeNames, sqlEngine, tableSQL } from './dialect'
+import { nativeEngine } from './engineTemplate'
 import { capabilities, relationKind, type Scope } from './metadata'
 import { appendPage, defaultPageSize, dropCursor, makeResult, resizeCachedPages, touch, trimResults, type Result } from './paging'
 import { parseOrder } from './gridSql'
@@ -91,7 +92,8 @@ export function closeTargets(tabs: Tab[], item: Tab, mode: CloseMode) {
 }
 
 export function objectRequest(table: DBObject) {
-  return { table: table.name, catalog: table.catalog, schema: table.schema, objectType: table.type }
+  return { table: table.name, catalog: table.catalog, schema: table.schema, objectType: table.type,
+    ...(table.ownerTable && { ownerTable: table.ownerTable }), ...(table.specificName && { specificName: table.specificName }) }
 }
 
 export function sessionScope(session: Session) {
@@ -419,7 +421,7 @@ export function useWorkspace(session: Session) {
     const matches = (table: DBObject) => {
       // An index may also be present in a relation's describe response. A
       // paged directory cannot identify the owner of a deleted index.
-      if (kind !== 'INDEX' && relationKind(table, kinds) !== kind) return false
+      if (kind !== 'INDEX' && (relationKind(table, kinds) ?? table.type) !== kind) return false
       return !scope || ((!catalog || (table.catalog || defaults.catalog) === catalog) &&
         (!schema || (table.schema || defaults.schema) === schema))
     }
@@ -607,7 +609,7 @@ export function useWorkspace(session: Session) {
         try {
           // Keep the editable/exportable statement separate from server paging.
           // pgJDBC streams a single snapshot inside an explicit transaction.
-          const operation: Request = { action, sql, limit, timeout: timeout.value }
+          const operation: Request = { action: nativeEngine(engine.value) && !write ? 'nativeRead' : action, sql, limit, timeout: timeout.value }
           if (mode === 'statement' && item.kind === 'table' && item.table &&
               !(engine.value === 'postgresql' && inTransaction)) {
             Object.assign(operation, objectRequest(item.table), { action: 'browse' })

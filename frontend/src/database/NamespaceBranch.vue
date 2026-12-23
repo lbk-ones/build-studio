@@ -22,7 +22,7 @@ const emit = defineEmits<{
   databases: [names: string[], parent: Scope]
   choose: [owner: Scope, index: number, name: string]
 }>()
-const labels: Record<string, string> = { DATABASE: '数据库', CATALOG: '目录', SCHEMA: '模式', CONTAINER: '容器' }
+const labels: Record<string, string> = { DATABASE: '数据库', CATALOG: '目录', SCHEMA: '模式', CONTAINER: '容器', CLUSTER: '集群', BUCKET: 'Bucket' }
 const icons: Record<string, typeof Database> = { DATABASE: Database, CATALOG: Layers3, SCHEMA: BookOpenText, CONTAINER: Boxes }
 const label = computed(() => labels[props.node.kind] || props.node.kind)
 const name = computed(() => props.node.name || '默认' + label.value)

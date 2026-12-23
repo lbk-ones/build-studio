@@ -34,7 +34,7 @@ export type Cell = string | null
 export type Request = {
   sticky?: boolean
   lane?: string; label?: string; operationId?: string; workerId?: string; lastActive?: number
-  action: string; sql?: string; catalog?: string; schema?: string; table?: string; objectType?: string
+  action: string; sql?: string; catalog?: string; schema?: string; table?: string; objectType?: string; ownerTable?: string; specificName?: string
   cursor?: string; search?: string; params?: Cell[]; batch?: Cell[][]; paramTypes?: string[]
   limit?: number; offset?: number; timeout?: number
 }

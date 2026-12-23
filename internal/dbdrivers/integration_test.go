@@ -56,7 +56,7 @@ public class Probe {
             String local = url.replaceFirst("127[.]0[.]0[.]1:[0-9]+", "127.0.0.1:" + server.getLocalPort());
             Properties props = new Properties();
             props.setProperty("user", "probe");
-            props.setProperty("password", "probe");
+            if (!url.startsWith("jdbc:trino:")) props.setProperty("password", "probe");
             CompletableFuture<String> connect = CompletableFuture.supplyAsync(() -> {
                 try (Connection c = driver.connect(local, props)) {
                     if (c != null) try (Statement s = c.createStatement()) {
@@ -90,7 +90,7 @@ public class Probe {
         if (args[0].equals("org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver")) checkFlightBuffer();
         for (int i = 1; i < args.length; i++) {
             if (!d.acceptsURL(args[i])) throw new SQLException("Driver rejected " + args[i]);
-            if (args[i].startsWith("jdbc:sqlite:") || args[i].startsWith("jdbc:h2:")) {
+            if (args[i].startsWith("jdbc:sqlite:") || args[i].startsWith("jdbc:h2:") || args[i].startsWith("jdbc:duckdb:")) {
                 try (Connection c = DriverManager.getConnection(args[i]);
                      Statement s = c.createStatement();
                      ResultSet rs = s.executeQuery("SELECT 42")) {
@@ -116,6 +116,9 @@ public class Probe {
 		t.Fatal(err)
 	}
 	for _, d := range dbdrivers.Builtins() {
+		if dbdrivers.NativeEngine(d.Engine) {
+			continue
+		}
 		t.Run(d.ID, func(t *testing.T) {
 			if d.Engine == "iris" && os.Getenv("BUILD_STUDIO_TEST_IRIS_JDBC") != "1" {
 				t.Skip("requires separate authorization under https://www.intersystems.com/IERTU/")

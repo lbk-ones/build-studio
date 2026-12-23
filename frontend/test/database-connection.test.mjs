@@ -58,3 +58,21 @@ test('custom-only and insufficient runtimes keep the download selection without 
   const custom = driverOptions([{ ...current, agentJava: 17 }, local], 'hive', current.id)
   assert.equal(custom.alternative.id, local.id)
 })
+
+test('native clients work without Java and never appear in the generic JDBC picker', () => {
+  const clients = ['redis', 'mongodb', 'influxdb', 'elasticsearch'].map(engine => ({
+    engine, id: engine + '@builtin', kind: 'builtin', installed: true,
+  }))
+  for (const java of [undefined, 11, 21]) {
+    const drivers = [...catalog(java), ...clients]
+    const jdbc = driverOptions(drivers, 'generic')
+    assert.deepEqual(jdbc.drivers, catalog(java))
+    for (const client of clients) {
+      const { driver, incompatible } = driverOptions(drivers, client.engine)
+      assert.equal(driver, client)
+      assert.equal(incompatible, false)
+      assert.equal(driverOptions(drivers, 'generic', client.id).driver, undefined)
+      assert.equal(driverOptions(catalog(java), client.engine, client.id).driver, undefined)
+    }
+  }
+})

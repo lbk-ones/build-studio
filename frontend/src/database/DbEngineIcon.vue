@@ -1,5 +1,8 @@
 <script lang="ts">
-const vectors = new Set(['db2', 'doris', 'mariadb', 'opengauss', 'shenzhou', 'starrocks', 'vastbase'])
+const vectors = new Set([
+  'db2', 'doris', 'duckdb', 'elasticsearch', 'influxdb', 'mariadb', 'mongodb', 'opengauss',
+  'redis', 'shenzhou', 'starrocks', 'trino', 'vastbase',
+])
 </script>
 
 <script setup lang="ts">

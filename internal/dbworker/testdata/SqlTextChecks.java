@@ -40,6 +40,8 @@ final class SqlTextChecks {
             Map.entry("mariadb","SELECT * FROM orders FOR SYSTEM_TIME ALL"),
             Map.entry("postgresql","SELECT row$tag$, payload ->> 'id' FROM orders WHERE payload ? 'id'"),
             Map.entry("h2","SELECT * FROM SYSTEM_RANGE(1,10) WHERE X = 2"),
+            Map.entry("duckdb","SELECT * FROM range(10) WHERE range >= 1"),
+            Map.entry("trino","SELECT * FROM memory.default.orders LIMIT 10"),
             Map.entry("sqlite","SELECT json_extract(data,'$.a') FROM [order;items]"),
             Map.entry("oracle","SELECT q'[it's; ok]' AS msg FROM dual"),
             Map.entry("db2","SELECT CURRENT SERVER FROM SYSIBM.SYSDUMMY1"),
@@ -159,7 +161,26 @@ final class SqlTextChecks {
                 "SELECT 1 SHOW DELETE FROM x", "ALTER TABLE t ADD COLUMN v INT",
                 "CREATE MATERIALIZED VIEW m AS SELECT 1", "REFRESH MATERIALIZED VIEW m COMPLETE"})
             reject("doris",sql,true);
+        parse("duckdb","SELECT /* a /* b */ c */ E'foo\\';bar', $$a;b$$, Some$Tag$ FROM Cases",true);
+        reject("duckdb","SELECT row$q$ FROM t; DELETE FROM t WHERE row$q$=1",true);
         parse("postgresql","DO $fn$ BEGIN PERFORM 1; RAISE NOTICE 'ok'; END $fn$;",false);
+        for (String engine : List.of("mysql","mariadb")) {
+            String sql = "CREATE DEFINER=\"app\"@\"%\" PROCEDURE p() BEGIN DECLARE i INT DEFAULT 1; IF i=1 THEN SELECT 'a;b'; END IF; END";
+            parse(engine,sql,false);
+            reject(engine,sql+"; DELETE FROM t",false);
+        }
+        String pkg = "CREATE OR REPLACE PACKAGE BODY p AS PROCEDURE a IS BEGIN NULL; END; FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; END p;";
+        parse("oracle",pkg,false);
+        reject("oracle",pkg+" DROP TABLE t",false);
+        reject("oracle","SET SERVEROUTPUT ON",true);
+        reject("oracle","SET SERVEROUTPUT ON; DROP TABLE t",false);
+        for (String command : List.of("SET SERVEROUTPUT ON SIZE 2000","SET SERVEROUTPUT OFF;","COMMIT","BEGIN COMMIT; END;")) {
+            SqlText.single(command,"oracle","",false,false,false,true);
+            try {
+                SqlText.single(command+"; DELETE FROM t","oracle","",false,false,false,true);
+                throw new AssertionError("multiple Oracle statements accepted");
+            } catch (SQLException expected) {}
+        }
         reject("postgresql","DO $fn$ BEGIN PERFORM 1; END $fn$; SELECT 2",false);
         reject("postgresql","WITH x AS (UPDATE t SET n=1 RETURNING n) SELECT n FROM x",true);
         reject("postgresql","SELECT name$q$ FROM t; DELETE FROM t WHERE name$q$=1",true);

@@ -60,6 +60,8 @@ final class MetadataChecks {
     public static void main(String[] args) {
         check("postgresql",9,0,"FOREIGN TABLE",false);
         check("postgresql",9,1,"FOREIGN TABLE",true);
+        check("postgresql",9,0,"EXTENSION",false);
+        check("postgresql",9,1,"EXTENSION",true);
         check("postgresql",9,2,"MATERIALIZED VIEW",false);
         check("postgresql",9,3,"MATERIALIZED VIEW",true);
         check("postgresql",10,9,"PROCEDURE",false);

@@ -10,6 +10,7 @@ import { Activity, Box, Braces, CheckCircle2, ChevronRight, CircleAlert, Cpu, Da
 import { api, errorText, useStudio } from './studio'
 import { useUpdate } from './update'
 import { maximised, toggleMaximise, windowState } from './windowControls'
+import WindowPin from './components/WindowPin.vue'
 import ImportDialog from './components/ImportDialog.vue'
 import RunDialog from './components/RunDialog.vue'
 import Modal from './components/Modal.vue'
@@ -140,6 +141,7 @@ async function quit(action: 'tray' | 'exit' | 'quit') {
           <div v-else class="breadcrumb"><span>本地工作区</span><ChevronRight :size="12" /><strong>{{ route.meta.title }}</strong></div>
         </div>
         <ClientSignature v-if="terminals.expanded" />
+        <WindowPin />
         <div v-if="!mac" class="window-controls">
           <el-button text title="最小化" aria-label="最小化" @click="Window.Minimise()"><Minus :size="15" /></el-button>
           <el-button text :title="maximised ? '还原' : '最大化'" :aria-label="maximised ? '还原' : '最大化'" @click="toggleMaximise">

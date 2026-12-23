@@ -24,4 +24,5 @@ oceanbase.png  plugins/org.jkiss.dbeaver.ext.oceanbase/icons/ob_icon_big.png
 gaussdb.png  plugins/org.jkiss.dbeaver.ext.gaussdb/icons/gaussdb_icon_big.png
 tidb.png  plugins/org.jkiss.dbeaver.ext.tidb/icons/tidb_icon_big.png
 
-The openGauss, Oscar and Vastbase artwork uses original application symbols.
+The openGauss, Oscar, Vastbase, DuckDB, Trino, InfluxDB, MongoDB, Elasticsearch
+and Redis artwork uses original application symbols.

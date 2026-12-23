@@ -10,6 +10,9 @@ import { keywordCompletionSource } from '@codemirror/lang-sql'
 import { EditorState } from '@codemirror/state'
 import { dialect, objectKey, sqlEngine } from '../src/database/dialect.ts'
 import { engineNames } from '../src/database/connection.ts'
+import { nativeEngine } from '../src/database/engineTemplate.ts'
+import { nativeStatement, previewCommand } from '../src/database/nativeCommands.ts'
+import { definitionDraft } from '../src/database/objectDefinition.ts'
 import { appendPage, makeResult, trimResults } from '../src/database/paging.ts'
 import { splitSQL, sqlContext } from '../src/database/sqlScript.ts'
 import { objectFolders } from '../src/database/objectFolders.ts'
@@ -42,6 +45,32 @@ const { formatSQL, compatibleFormat } = await server.ssrLoadModule('/src/databas
 const { exportRequest, importPolicy, inspectMapping, replaySQL } = await server.ssrLoadModule('/src/database/transfer.ts')
 const { editBlock, editRequest, fieldHint, fieldsFor, locked, paramType, validateField } = await server.ssrLoadModule('/src/database/gridEdit.ts')
 const { db, DatabaseError } = await server.ssrLoadModule('mock:api')
+
+test('the two title bars share one pin state and only reflect successful native changes', async () => {
+  const { Window } = await server.ssrLoadModule('@wailsio/runtime')
+  const { togglePin, pinned, pinPending } = await server.ssrLoadModule('/src/windowControls.ts')
+  const { default: WindowPin } = await server.ssrLoadModule('/src/components/WindowPin.vue')
+  const calls = []
+  const first = Promise.withResolvers()
+  Window.SetAlwaysOnTop = next => { calls.push(next); return first.promise }
+  const request = togglePin()
+  assert.equal(pinPending.value, true)
+  await togglePin()
+  assert.deepEqual(calls, [true])
+  assert.equal(pinned.value, false)
+  first.resolve()
+  await request
+  assert.equal(pinPending.value, false)
+  assert.match(await renderToString(h(WindowPin)), /aria-label="取消置顶" aria-pressed="true"/)
+  Window.SetAlwaysOnTop = async () => { throw Error('unavailable') }
+  await assert.rejects(togglePin(), /unavailable/)
+  assert.equal(pinned.value, true)
+  assert.equal(pinPending.value, false)
+  Window.SetAlwaysOnTop = async next => { calls.push(next) }
+  await togglePin()
+  assert.deepEqual(calls, [true, false])
+  assert.match(await renderToString(h(WindowPin)), /aria-label="窗口置顶" aria-pressed="false"/)
+})
 
 test('database window follows drag-to-restore and can maximise again even with a late resize response', async () => {
   const { Window } = await server.ssrLoadModule('@wailsio/runtime')
@@ -1313,6 +1342,11 @@ test('object folders vary by engine and keep non-tabular objects out of SELECT t
   assert.deepEqual(kinds('gaussdb-b'), kinds('gaussdb'))
   for (const engine of Object.keys(engineNames)) {
     const groups = objectFolders(engine)
+    if (nativeEngine(engine)) {
+      // Protocol-specific folders are known only after opening the service.
+      assert.deepEqual(groups, [])
+      continue
+    }
     assert.deepEqual(groups.slice(0, 2).map(g => g.kind), ['TABLE', 'VIEW'])
     assert.ok(groups.filter(g => g.relation).every(g => /TABLE|VIEW/.test(g.kind)))
   }
@@ -1748,7 +1782,47 @@ test('DM and GaussDB templates preserve exact case and stay within native engine
   assert.match(native('opengauss-b').showddl, /^SHOW CREATE TABLE/)
 })
 
-test('native keyword sources and real CodeMirror snippets across every engine survive formatting and reach the Agent unchanged', async t => {
+test('native commands use protected reads and preserve selected names without SQL parsing', async t => {
+  const calls = []
+  const ws = pooled(t, async (_, req) => { calls.push(req); return response() }, 1)
+  for (const [engine, type, catalog, name, version, write] of [
+    ['redis', 'KEY', '3', 'space and ; "quote"', '7', 'SET a 2'],
+    ['mongodb', 'COLLECTION', 'app', 'sales.logs', '7', '{"insert":"t","documents":[{}]}'],
+    ['elasticsearch', 'ES INDEX', '', 'logs-001', '8', 'PUT /logs-001/_doc/2\n{}'],
+    ['influxdb', 'MEASUREMENT', 'dev', 'cpu', '1.8', 'DROP MEASUREMENT cpu'],
+    ['influxdb', 'MEASUREMENT', 'dev', 'cpu', '2.7', 'WRITE cpu value=1'],
+  ]) {
+    ws.session.profile.engine = engine
+    const text = previewCommand({ type, catalog, name, comment: 'string' }, version)
+    const stmt = nativeStatement(engine, text)
+    assert.equal(stmt.write, false)
+    await ws.execute(ws.tab.value, [stmt], 'statement')
+    assert.equal(calls.at(-1).action, 'nativeRead')
+    assert.equal(calls.at(-1).sql, text)
+    assert.equal(nativeStatement(engine, write).write, true)
+  }
+  assert.match(calls[0].sql, /^@3 GET /)
+  assert.equal(JSON.parse(calls[1].sql).$db, 'app')
+  assert.equal(nativeStatement('mongodb', '{"aggregate":"c","pipeline":[{"$out":"d"}]}').write, true)
+})
+
+test('DDL tabs select their exact owner or overload and editing never auto-drops an object', async t => {
+  const calls = []
+  const ws = open(t, async (_, req) => { calls.push(req); return response({ ddl: 'CREATE PROCEDURE p AS SELECT 1' }) })
+  const fn = { ...table, type: 'FUNCTION', specificName: 'f_12' }
+  await ws.openObject(fn, 'ddl')
+  assert.equal(calls[0].action, 'ddl')
+  assert.equal(calls[0].specificName, fn.specificName)
+  await ws.openObject({ ...table, type: 'TRIGGER', ownerTable: 'events' }, 'ddl')
+  assert.equal(calls[1].ownerTable, 'events')
+  assert.equal(definitionDraft('sqlserver', fn, 'CREATE PROCEDURE p AS SELECT 1'), 'ALTER PROCEDURE p AS SELECT 1')
+  const draft = definitionDraft('mysql', fn, 'CREATE FUNCTION f() RETURNS INT RETURN 1')
+  assert.match(draft, /-- DROP FUNCTION/)
+  assert.equal(splitSQL(draft, 'mysql').length, 1)
+  assert.equal(splitSQL(draft, 'mysql')[0].verb, 'CREATE')
+})
+
+test('native keyword sources and real CodeMirror snippets across JDBC engines survive formatting and reach the Agent unchanged', async t => {
   const keywords = {
     doris: ['MATERIALIZED', 'BUCKETS', 'DISTRIBUTED', 'DUPLICATE', 'PROPERTIES', 'PARTITIONS', 'MV_INFOS'],
     postgresql: ['JSONB', 'UUID', 'TIMESTAMPTZ', 'RETURNING', 'CONFLICT'],
@@ -1772,6 +1846,7 @@ test('native keyword sources and real CodeMirror snippets across every engine su
     return response()
   })
   for (const engine of [...Object.keys(engineNames), 'opengauss-b', 'gaussdb-b']) {
+    if (nativeEngine(engine)) continue
     ws.session.profile.engine = engine.replace(/-b$/, '')
     ws.session.connection.compatibility = engine.endsWith('-b') ? 'B' : ''
     const language = dialect(engine).language

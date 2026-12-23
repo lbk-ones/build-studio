@@ -13,6 +13,13 @@ test('a single terminal NUL is accepted in MySQL ca.pem without relaxing single-
     assert.throws(() => certificatePem(content), /单张 PEM/)
 })
 
+test('DuckDB preserves mixed-case names across nested comments and dollar-quoted literals', () => {
+  const statements = splitSQL("SELECT /* a /* b */ c */ E'foo\\';bar', $$a;b$$, Some$Tag$ FROM Cases; SELECT 2", 'duckdb')
+  assert.equal(statements.length, 2)
+  assert.deepEqual(statements[0].references, [['Cases']])
+  assert.equal(statements[0].write, false)
+})
+
 test('generated SQL uses the correct namespace and escapes each identifier', () => {
   const table = { catalog: 'store.db', schema: 's]ys', name: 't`"1' }
   for (const engine of ['doris', 'starrocks']) {
@@ -232,6 +239,19 @@ test('SQLite triggers, Oracle slash blocks and SQL Server GO', () => {
   assert.equal(splitSQL(oracle, 'plsql')[0].sql, oracle.split('\n')[0])
   assert.deepEqual(splitSQL('SELECT [a;]]z] FROM [db].[dbo].[foo]\r\n GO -- test\r\nselect 2;', 'transactsql')
     .map(x => x.references), [[['db', 'dbo', 'foo']], []])
+})
+
+test('Oracle output directives, PL/SQL and MySQL native DEFINER headers round-trip as separate statements', () => {
+  const directive = 'SET SERVEROUTPUT ON SIZE UNLIMITED'
+  const block = "DECLARE v NUMBER; BEGIN p(v); DBMS_OUTPUT.PUT_LINE('ID: ' || v); COMMIT; END;"
+  const trigger = 'CREATE OR REPLACE EDITIONABLE TRIGGER "MY"."T" BEFORE UPDATE ON a FOR EACH ROW BEGIN :NEW.x := :OLD.x+1; END;'
+  const script = [directive, block, '/', trigger, '/', 'SET SERVEROUTPUT OFF;', 'SELECT 1 FROM dual;'].join('\r\n')
+  const statements = splitSQL(script, 'plsql')
+  assert.deepEqual(statements.map(s => s.sql), [directive, block, trigger, 'SET SERVEROUTPUT OFF', 'SELECT 1 FROM dual'])
+  for (const item of statements) assert.equal(script.slice(item.from, item.to), item.sql)
+  const source = "CREATE DEFINER=`app`@`%` PROCEDURE p() BEGIN DECLARE n INT DEFAULT 1; IF n=1 THEN SELECT 'a;b'; END IF; END"
+  for (const engine of ['mysql', 'mariadb'])
+    assert.deepEqual(splitSQL(source + '; SELECT 1;', engine).map(s => s.sql), [source, 'SELECT 1'])
 })
 
 test('T-SQL and Db2 keep nested BEGIN/CASE statements intact and remove client separators', () => {

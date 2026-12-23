@@ -26,7 +26,7 @@ const catalog = shallowRef<Driver[]>([])
 const loading = ref(false)
 const busy = ref<'install' | 'save' | 'test' | 'connect' | ''>('')
 const problem = ref('')
-const warning = ref('')
+const catalogWarning = ref('')
 const success = ref('')
 const certificateName = ref(model.trustedCertificate ? '已绑定证书' : '')
 const certPicker = ref<HTMLInputElement>()
@@ -37,9 +37,10 @@ const location = computed(() => local.value ? '本机' : 'Agent')
 const policy = computed(() => selected.value?.capabilities.database)
 const generic = computed(() => model.engine === 'generic')
 const template = computed(() => connectionTemplate(driver.value?.engine ?? profileEngine(model), driver.value))
+const native = computed(() => template.value.protocol === 'builtin')
 const isFile = computed(() => !!template.value.file)
 const pool = reactive(poolValues(model.pool))
-const optionsPool = computed(() => poolOverrides(pool, isFile.value))
+const optionsPool = computed(() => poolOverrides(pool, isFile.value || native.value))
 const sharedLimit = computed(() => local.value ? 6 : policy.value?.maxSessions)
 const connectionLimit = computed(() => Math.min(pool.maxConnections || 5, sharedLimit.value || 12))
 const databasePlaceholder = computed(() => isFile.value ? (local.value ? '绝对路径、文件名或 :memory:' : '文件名或 :memory:')
@@ -56,6 +57,20 @@ const choices = new Map<string, string>()
 if (model.driverId) choices.set(model.engine, model.driverId)
 const versions = computed(() => driverOptions(catalog.value, model.engine, model.driverId))
 const driver = computed(() => versions.value.driver)
+const warning = computed(() => {
+  if (catalogWarning.value || loading.value) return catalogWarning.value
+  if (!local.value) {
+    if (!selected.value) return '请先在远程 Agent 页面添加或选择一个节点'
+    if (selected.value.connection !== 'ONLINE') return 'Agent 当前离线。可先保存配置，上线后再连接。'
+    if (!selected.value.address.startsWith('https://')) return '数据库中转要求 Agent 使用 HTTPS'
+    if (!policy.value) return '请先升级 Agent 至具备数据库中转能力的版本'
+    if (!policy.value.enabled) return '请在 Agent 的 agent.json 中开启 database.enabled 并重启节点'
+  }
+  if (native.value || versions.value.java) return ''
+  if (local.value) return '未检测到可用的 JDK。请在本机「工具链」配置 JDK 17 或更高版本后刷新。'
+  return selected.value?.capabilities.toolchains?.some(tool => tool.name === 'java')
+    ? '' : '尚未确认 Agent 的 JDBC 运行环境。请检查 JDK 或 database.java 配置。'
+})
 const addressDraft = ref<string>()
 const invalidAddress = ref('')
 const address = computed(() => formatJdbc(model, driver.value))
@@ -166,7 +181,7 @@ let revision = 0
 async function refresh() {
   const rev = ++revision
   loading.value = true
-  warning.value = ''
+  catalogWarning.value = ''
   try {
     const items = local.value ? [] : (await api.Agents()) ?? []
     if (rev !== revision) return
@@ -177,7 +192,7 @@ async function refresh() {
     try { list = await db.drivers(online.value ? id : '') }
     catch (error) {
       if (rev !== revision) return
-      warning.value = errorText(error)
+      catalogWarning.value = errorText(error)
       list = await db.drivers('')
     }
     if (rev !== revision || id !== model.agentId) return
@@ -187,16 +202,7 @@ async function refresh() {
       if (generic.value) Object.assign(model, connectionDefaults(driver.value.engine, driver.value.port))
       else if (!model.port) model.port = driver.value.port
     }
-    if (local.value) {
-      if (!warning.value && !versions.value.java) warning.value = '未检测到可用的 JDK。请在本机「工具链」配置 JDK 17 或更高版本后刷新。'
-    } else if (!selected.value) warning.value = '请先在远程 Agent 页面添加或选择一个节点'
-    else if (selected.value.connection !== 'ONLINE') warning.value = 'Agent 当前离线。可先保存配置，上线后下载驱动并连接。'
-    else if (!selected.value.address.startsWith('https://')) warning.value = '数据库中转要求 Agent 使用 HTTPS'
-    else if (!policy.value) warning.value = '请先升级 Agent 至具备数据库中转能力的版本'
-    else if (!policy.value.enabled) warning.value = '请在 Agent 的 agent.json 中开启 database.enabled 并重启节点'
-    else if (!warning.value && !versions.value.java && !selected.value.capabilities.toolchains?.some(tool => tool.name === 'java'))
-      warning.value = '尚未确认 Agent 的 JDBC 运行环境。请检查 JDK 或 database.java 配置。'
-  } catch (e) { if (rev === revision) warning.value = errorText(e) }
+  } catch (e) { if (rev === revision) catalogWarning.value = errorText(e) }
   finally { if (rev === revision) loading.value = false }
 }
 let abort: (() => void) | undefined
@@ -297,7 +303,7 @@ async function pickFile() {
           </el-form-item>
         </div>
         <div v-if="local" class="agent-line">
-          <p class="plain"><Server :size="14" />本机直连 · 无需 Agent <template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template> · 会话空闲 30 分钟断开</p>
+          <p class="plain"><Server :size="14" />本机直连 · 无需 Agent <template v-if="!native && !loading && versions.java"> · JDK {{ versions.java }}</template> · 会话空闲 30 分钟断开</p>
           <el-button :loading="loading && !busy" aria-label="刷新本机驱动" title="刷新本机驱动" @click="refresh"><RefreshCw :size="15" /></el-button>
         </div>
         <el-form-item v-else label="中转 Agent">
@@ -310,8 +316,16 @@ async function pickFile() {
           </div>
         </el-form-item>
         <p v-if="warning" class="warning"><CircleAlert :size="14" />{{ warning }}</p>
-        <p v-else-if="online && !local" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · 最多 {{ policy?.maxSessions }} 个会话 · 会话空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!loading && versions.java"> · JDK {{ versions.java }}</template></p>
-        <section class="driver">
+        <p v-else-if="online && !local" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · 最多 {{ policy?.maxSessions }} 个会话 · 会话空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!native && !loading && versions.java"> · JDK {{ versions.java }}</template></p>
+        <section v-if="native" class="driver">
+          <strong class="installed"><CircleCheck :size="14" />{{ template.name }} · 内置客户端</strong>
+          <p v-if="!driver && !loading && !warning && !local" class="warning">当前 Agent 尚不支持此数据库，请升级 Agent。</p>
+          <p v-else-if="template.id === 'influxdb'">1.x 使用数据库名、用户名和密码。2.x 使用 Bucket、组织和 Token。</p>
+          <p v-else-if="template.id === 'mongodb'">使用 MongoDB JSON 命令。默认通过 admin 认证，数据库名指定查询范围。</p>
+          <p v-else-if="template.id === 'redis'">独立 Redis 实例，数据库编号默认 0。支持带引号的命令和 JSON 字符串数组。</p>
+          <p v-else>使用 Elasticsearch REST API，在编辑器输入请求方法、路径和 JSON。</p>
+        </section>
+        <section v-else class="driver">
           <div v-if="generic" class="generic-info">
             <strong>标准通用 JDBC</strong>
             <span>SQL 方言 · {{ template.id === 'generic' ? '标准 SQL' : template.name }}</span>
@@ -353,7 +367,7 @@ async function pickFile() {
           </details>
           <el-progress v-if="busy === 'install'" :percentage="progress?.total ? Math.min(100, Math.floor(progress.done * 100 / progress.total)) : 0" :stroke-width="5" />
         </section>
-        <div class="jdbc-field">
+        <div v-if="!native" class="jdbc-field">
           <el-form-item label="JDBC 地址">
             <el-input :model-value="addressDraft ?? address" aria-label="JDBC 地址" class="jdbc-input"
               autocomplete="off" :spellcheck="false" :disabled="loading" maxlength="8192"
@@ -373,7 +387,7 @@ async function pickFile() {
             <el-input-number v-model="model.port" :min="1" :max="65535" :precision="0" :controls="false" />
           </el-form-item>
         </div>
-        <el-form-item :label="isFile ? (local ? '本机数据库文件' : 'Agent 文件名') : template.label || '数据库'">
+        <el-form-item v-if="template.id !== 'elasticsearch'" :label="isFile ? (local ? '本机数据库文件' : 'Agent 文件名') : template.id === 'influxdb' ? '数据库 / Bucket' : template.id === 'redis' ? '数据库编号' : template.label || '数据库'">
           <el-input v-model="model.database" :placeholder="databasePlaceholder" clearable>
             <template v-if="local && isFile" #append><el-button @click="pickFile">选择文件</el-button></template>
           </el-input>
@@ -381,11 +395,11 @@ async function pickFile() {
         <p v-if="isFile && !local && !policy?.fileAccess" class="warning">需在 Agent 配置中开启 database.fileAccess，仅限可信环境。</p>
         <p v-else-if="isFile && model.database.trim() === ':memory:'" class="plain">每次连接使用独立的内存库，断开后自动清空。</p>
         <p v-else-if="isFile" class="plain">{{ local ? '只填文件名时，使用本机应用数据目录下的 database/files/local。' : '文件位于 Agent 的专属目录。' }}{{ model.readOnly || policy?.readOnly ? '只读模式仅能打开已有文件。' : '测试连接或打开连接时会自动创建缺失的文件。' }}</p>
-        <div v-if="template.protocol !== 'sqlite'" class="pair">
-          <el-form-item label="用户名">
+        <div v-if="template.protocol !== 'sqlite' && template.protocol !== 'duckdb'" class="pair">
+          <el-form-item :label="template.id === 'influxdb' ? '用户名 / 组织' : '用户名'">
             <el-input v-model="model.user" autocomplete="off" placeholder="数据库账号" />
           </el-form-item>
-          <el-form-item label="密码">
+          <el-form-item :label="template.id === 'influxdb' ? '密码 / Token' : '密码'">
             <el-input v-model="password" :disabled="clearPassword" :placeholder="model.hasPassword && !changed ? '已加密保存，留空保留' : '数据库密码'" type="password" autocomplete="new-password" show-password />
           </el-form-item>
         </div>
@@ -399,7 +413,7 @@ async function pickFile() {
         <div v-if="model.ssl" class="cert-line">
           <input ref="certPicker" type="file" hidden accept=".pem,.cer,.crt" @change="certificate">
           <el-button size="small" @click="certPicker?.click()"><FileKey2 :size="14" />信任证书</el-button>
-          <span>{{ certificateName || '默认使用' + location + ' JDK 信任库，可选择一张 PEM 证书' }}</span>
+          <span>{{ certificateName || '默认使用' + location + (native ? '系统信任库' : ' JDK 信任库') + '，可选择一张 PEM 证书' }}</span>
           <button v-if="model.trustedCertificate" :disabled="!!busy" aria-label="移除证书" @click="model.trustedCertificate = ''; certificateName = ''"><X :size="14" /></button>
         </div>
         <section v-if="optionNames.length || selectedOptions.length" class="jdbc-options" aria-label="额外参数">
@@ -418,19 +432,20 @@ async function pickFile() {
           </div>
           <p v-if="optionIssue" class="jdbc-error">{{ optionIssue }}</p>
         </section>
-        <p v-else-if="!local && online && !loading && !policy?.jdbcOptions" class="plain">使用额外 JDBC 参数需要升级 Agent。</p>
+        <p v-else-if="!native && !local && online && !loading && !policy?.jdbcOptions" class="plain">使用额外 JDBC 参数需要升级 Agent。</p>
         <details class="pool-settings">
           <summary>
             连接池与恢复
             <span v-if="legacyAgent">升级 Agent 后生效</span>
-            <span v-else>{{ isFile ? '文件库单连接' : '最多 ' + connectionLimit + ' 个连接' }} · {{ pool.disableReconnect ? '手动重连' : '自动重连' }}</span>
+            <span v-else>{{ native ? '单连接' : isFile ? '文件库单连接' : '最多 ' + connectionLimit + ' 个连接' }} · {{ pool.disableReconnect ? '手动重连' : '自动重连' }}</span>
           </summary>
           <p v-if="legacyAgent">当前 Agent 仅支持单连接，设置保存在本机，升级 Agent 后生效。</p>
+          <p v-else-if="native">命令按顺序执行，按需获取对象和结果。</p>
           <p v-else-if="isFile">文件库仅使用一个连接。内存库断开后无法恢复原数据。</p>
           <p v-else>每个工作区按需建立连接，空闲回收会跳过事务和分页游标。<template v-if="sharedLimit">{{ location }}所有工作区共用 {{ sharedLimit }} 个连接名额。</template></p>
           <div class="pool-grid">
             <template v-for="field in poolFields" :key="field.key">
-              <label v-if="!isFile || (field.key !== 'maxConnections' && field.key !== 'idleMinutes')">
+              <label v-if="!(isFile || native) || (field.key !== 'maxConnections' && field.key !== 'idleMinutes')">
                 {{ field.label }}
                 <el-input-number v-model="pool[field.key]" :min="1" :max="field.max" :precision="0" size="small"
                   :value-on-clear="field.initial" :aria-label="field.label + '（' + field.unit + '）'" controls-position="right" />

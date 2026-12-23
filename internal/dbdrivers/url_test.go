@@ -10,7 +10,7 @@ func TestURLProtocolAndTLS(t *testing.T) {
 	unavailable := map[string]bool{"dm": true, "shenzhou": true, "gbase": true}
 	for _, d := range Builtins() {
 		t.Run(d.ID, func(t *testing.T) {
-			if d.Port == 0 {
+			if d.Port == 0 || NativeEngine(d.Engine) {
 				return
 			}
 			url, err := JDBCURL(d, "db.example", d.Port, "app", false)
@@ -56,6 +56,8 @@ func TestURLSpecialCases(t *testing.T) {
 	}{
 		{"starrocks", "app", "/default_catalog.app?", false},
 		{"starrocks", "other.app", "/other.app?", false},
+		{"trino", "tpch/tiny", "jdbc:trino://[::1]:25000/tpch/tiny?SSL=true", true},
+		{"trino", "", "jdbc:trino://[::1]:25000?SSL=false", false},
 		{"mysql", "app", "sslMode=VERIFY_IDENTITY", true},
 		{"opengauss", "app", "jdbc:opengauss://[::1]:25000/app?sslmode=verify-full", true},
 		{"gaussdb", "app", "jdbc:gaussdb://[::1]", true},
@@ -166,7 +168,7 @@ func TestHiveAndIRIS(t *testing.T) {
 
 func TestLocalFileURL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "数据 1")
-	for _, engine := range []string{"sqlite", "h2"} {
+	for _, engine := range []string{"sqlite", "h2", "duckdb"} {
 		d := Driver{Engine: engine}
 		got, err := JDBCURL(d, "", 0, path, false)
 		if err != nil {
@@ -177,8 +179,8 @@ func TestLocalFileURL(t *testing.T) {
 			if err != nil || got != "jdbc:h2:file:"+filepath.ToSlash(path) || withExt != got {
 				t.Errorf("H2: %s vs %s", got, withExt)
 			}
-		} else if got != "jdbc:sqlite:"+path {
-			t.Errorf("SQLite: %s", got)
+		} else if got != "jdbc:"+engine+":"+path {
+			t.Errorf("%s: %s", engine, got)
 		}
 		if _, err := JDBCURL(d, "", 0, ":memory:", false); err != nil {
 			t.Fatal(err)

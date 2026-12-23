@@ -5,16 +5,19 @@ import { previewType } from './structurePreview.ts'
 export { relationKind as relationFolder } from './metadata.ts'
 
 const labels = {
+  COLLECTION: '集合', 'MONGO VIEW': '视图', 'MONGO INFO': '实例信息', KEY: '键', 'REDIS INFO': '运行信息',
+  'ES INDEX': '索引', ALIAS: '别名', NODE: '节点', MEASUREMENT: '测量', 'RETENTION POLICY': '保留策略',
   TABLE: '表', VIEW: '视图', 'MATERIALIZED VIEW': '物化视图', 'FOREIGN TABLE': '外部表',
   FUNCTION: '函数', PROCEDURE: '存储过程', TRIGGER: '触发器', SEQUENCE: '序列',
   INDEX: '索引', EVENT: '事件', PACKAGE: '程序包', SYNONYM: '同义词', TYPE: '类型',
+  'PACKAGE BODY': '程序包体', 'DATABASE LINK': '数据库链接', USER: '用户', EXTENSION: '扩展', 'DATABASE ROLE': '数据库角色',
   ROLE: '角色', TABLESPACE: '表空间', 'SERVER ROLE': '服务器角色', 'CHARACTER SET': '字符集', COLLATION: '排序规则',
 }
 export function objectFolders(engine: string, metadata?: DBMetadata | null) {
-  const { kinds, globalCategory } = capabilities(engine, metadata)
+  const { kinds, globalCategory, databaseScoped } = capabilities(engine, metadata)
   return kinds.filter(kind => Object.hasOwn(labels, kind)).map(kind => ({
     ...virtualGroup('catalog', kind), kind, label: labels[kind as keyof typeof labels],
-    relation: !!relationKind({ type: kind }), global: globalCategory(kind),
+    relation: !!relationKind({ type: kind }), global: globalCategory(kind), databaseScoped: databaseScoped(kind),
   }))
 }
 

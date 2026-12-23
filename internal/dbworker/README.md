@@ -35,6 +35,8 @@ JDBC 驱动、Agent 传输和前端显示分别控制缓冲。编辑器查询在
 
 工作台按连接隔离对象。命名空间路径、所属关系对象、类型、名称和可选的重载标识共同确定身份。虚拟目录只负责展示。例如通过模式的索引目录和表成员看到的同一个索引共享身份。外键的目标对象保留自己的命名空间，直接依赖只列一层，以免循环展开。PostgreSQL 在读取视图或物化视图结构时按重写规则查询关系依赖，合并同一关系上的多列引用。
 
+`metadata.definitions` 列出可请求创建语句的非表对象类型。请求 `ddl` 时传入原始类型、名称、命名空间及对象列表返回的 `ownerTable` 和 `specificName`。[ObjectDefinition](java/ObjectDefinition.java) 精确匹配触发器所属表和例程重载，遇到缺少权限、对象歧义或无可读源码时直接报错。MySQL 和 SQL Server 索引、PostgreSQL 枚举、复合类型、域和扩展、DuckDB 宏的重建结果均标明 `nativeDdl=false`。
+
 Doris 和 StarRocks 的数据库名继续使用 JDBC 的 `catalog` 字段，独立 Catalog 名使用 `schema` 字段。工作进程通过 `SHOW CATALOGS` 列出目录，按 Catalog、数据库、表分别引用标识符，不执行隐式目录切换。当前内部 Catalog 才会补查函数、外键、备注和物化视图信息，避免将内部库的同名对象关联到外部表。服务器级对象不带数据库或模式，按需读取，不在连接时预取。
 
 ## 表结构与外键
@@ -95,7 +97,8 @@ Doris 和 StarRocks 的数据库名继续使用 JDBC 的 `catalog` 字段，独�
 - SQL Server 与 Db2 表脚本均标明 `nativeDdl=false`，包含主键、唯一约束、检查约束及可访问的外键。回放前确认被引用表已存在，核对文件组、表空间、分区、特殊索引、触发器及权限。脚本保留自增定义，不复制当前计数。
 - Oracle 和 Db2 需要写入计划表，只读会话会拒绝该操作。工作进程在私有事务或当前事务的保存点内生成计划，读取后回滚本次写入，保留原事务。结果超过一页时标记截断。Db2 没有计划表时提示管理员配置，工作进程不会自行安装。
 - SQL Server JDBC 使用远程过程调用发送预编译语句，开启 `SHOWPLAN_XML` 后可能只返回更新计数。带参数的计划改用局部变量声明，仅使用支持的固定类型，未传类型时使用 `NVARCHAR(4000)`。变量不赋值，估算不考虑参数内容，实际执行计划可能不同。常规查询、导入和编辑仍使用 JDBC 参数绑定。
-- 可写连接支持 Oracle PL/SQL 块、T-SQL `BEGIN … END` 和 Db2 SQL PL `BEGIN ATOMIC … END`。客户端分隔符由编辑器处理，事务使用面板按钮控制。过程执行返回 JDBC 报告的首个结果或影响行数，不主动开启 `DBMS_OUTPUT`。
+- 可写连接支持 Oracle PL/SQL 块、T-SQL `BEGIN … END` 和 Db2 SQL PL `BEGIN ATOMIC … END`。客户端分隔符由编辑器处理。Oracle 自动提交模式兼容匿名块内的事务语句，单独的 `COMMIT` 会提示已自动提交。面板已开启事务时仍需通过面板提交或回滚。
+- Oracle 在当前物理连接执行 `SET SERVEROUTPUT ON` 后，PL/SQL 输出随本条语句的消息返回。执行 `SET SERVEROUTPUT OFF` 关闭。服务端缓冲区最多 1,000,000 字节，每次最多显示 256 行、262,144 个 UTF-16 代码单元。Oracle 返回编译警告时，通过 `ALL_ERRORS` 定位当前对象的编译错误。
 
 ## 金仓 KingbaseES、南大通用 GBase 8s 与神通 Oscar
 
