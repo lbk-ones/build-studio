@@ -13,4 +13,4 @@
 - 使用发布包结构的测试夹具验证 Windows、Linux 和 macOS 的选包规则，并验证归档校验失败时停止安装。现有手动工具分发通过端到端回归。
 - Windows 桌面端构建和 Windows Agent 编译通过，Agent 也已交叉编译为 Linux/amd64 与 macOS/arm64。
 
-操作步骤见 [远程 Agent 部署与使用](agent-usage.md)。
+操作步骤见 [远程 Agent 部署与使用](usage.md)。

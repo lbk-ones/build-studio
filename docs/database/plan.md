@@ -1,8 +1,8 @@
 # Agent 数据库实施计划
 
-需求和范围见 [PRD](agent-database-prd.md)。各阶段连续执行，接口稳定后并行联调。
+需求和范围见 [PRD](prd.md)。各阶段连续执行，接口稳定后并行联调。
 
-使用方式见[工作台手册](agent-database.md)，各引擎的驱动验证、真库测试与尚未覆盖的场景见[验证记录](agent-database-verification.md)。
+使用方式见[工作台手册](workbench.md)，各引擎的驱动验证、真库测试与尚未覆盖的场景见[验证记录](verification.md)。
 
 | 阶段 | 交付 | 出口检查 |
 | --- | --- | --- |
@@ -16,7 +16,7 @@
 | 8. 兼容性复测 | 以引擎为单位验证原生语句、注释保真、分句和 DDL，重点覆盖 Doris 两种协议、StarRocks、TiDB 和 openGauss | 在对应实例检查执行结果和元数据，修复后复测，单独列明受介质限制的产品 |
 | 9. 厂商版本复核 | 达梦 DM8 默认和 Oracle 兼容模式、华为 GaussDB 与 openGauss 的 A、B、PG 模式 | 对照 JDBC 和系统目录，校验生成列、执行计划、位串、时间精度、批量导入越界回滚和并发编辑 |
 
-各阶段交付均以[实测矩阵](agent-database-verification.md)记录的引擎、驱动和部署范围为准。
+各阶段交付均以[实测矩阵](verification.md)记录的引擎、驱动和部署范围为准。
 
 ## 数据流
 

@@ -13,6 +13,8 @@
 
 ## **一、通信架构**
 
+[查看通信架构图](通信架构.png)
+
 ```text
 BuildStudio 桌面端 ── HTTPS / WSS（TLS 1.3 双向认证）──▶ 远程 Agent
 ```
@@ -190,7 +192,7 @@ Agent Shell 复用已认证的 WSS 连接。未上报 `shell` 或 `enabled` 为 
 
 交互终端另支持 `input`（Base64 字节）与 `resize`。批量发送向所选会话分别提交 `input`，按会话处理应答。每个终端有 16 帧的独立输出窗口，每帧最多 32 KiB。控制端读取后通过 `ack` 返还 `credits`。`close` 和 `ack` 单向发送。会话及请求限于当前连接，不写入 Journal。
 
-`file` 操作使用同一 WebSocket，在 `file` 字段中传递目录分页、创建、移动、删除、传输开始与传输分块请求。上传与下载使用独立的传输 ID 和顺序偏移，分块最大 256 KiB，结束时确认或取消。字段见 [文件协议](pkg/agentprotocol/files.go) 和 [终端协议](pkg/agentprotocol/terminal.go)。
+`file` 操作使用同一 WebSocket，在 `file` 字段中传递目录分页、创建、移动、删除、传输开始与传输分块请求。上传与下载使用独立的传输 ID 和顺序偏移，分块最大 256 KiB，结束时确认或取消。字段见 [文件协议](../../pkg/agentprotocol/files.go) 和 [终端协议](../../pkg/agentprotocol/terminal.go)。
 
 #### 白名单命令
 
@@ -200,11 +202,11 @@ Agent Shell 复用已认证的 WSS 连接。未上报 `shell` 或 `enabled` 为 
 | `shell.cancel` | Local → Agent | `{}`，沿用原命令的 `correlationId` |
 | `shell.update` | Agent → Local | `state`、可选的 `data`、`exitCode` 和 `error` |
 
-Agent 按别名精确匹配本机配置。标准输出与标准错误合并，按序发送若干条 `RUNNING` 消息，再发送一条终态消息。控制端也读取终态中的 `data`。命令只属于当前会话，不进入任务 Journal 或命令重发队列，不参与断线对账。限制和部署示例见 [Agent Shell](agent-usage.md#agent-shell)。
+Agent 按别名精确匹配本机配置。标准输出与标准错误合并，按序发送若干条 `RUNNING` 消息，再发送一条终态消息。控制端也读取终态中的 `data`。命令只属于当前会话，不进入任务 Journal 或命令重发队列，不参与断线对账。限制和部署示例见 [Agent Shell](usage.md#agent-shell)。
 
 ### **3.10 Agent 数据库**
 
-数据库能力通过 `capabilities.database` 协商，字段为 `enabled`、`readOnly`、`fileAccess`、`maxSessions`、`idleMinutes`。未上报该字段时提示升级。只有开启该能力且经 TLS 认证的在线连接可以使用。使用[数据库消息定义](pkg/agentprotocol/database.go)和[传输结构](internal/agentwire/database.go)，与构建队列、文件传输令牌、Shell 通道相互独立。
+数据库能力通过 `capabilities.database` 协商，字段为 `enabled`、`readOnly`、`fileAccess`、`maxSessions`、`idleMinutes`。未上报该字段时提示升级。只有开启该能力且经 TLS 认证的在线连接可以使用。使用[数据库消息定义](../../pkg/agentprotocol/database.go)和[传输结构](../../internal/agentwire/database.go)，与构建队列、文件传输令牌、Shell 通道相互独立。
 
 | 消息 | 方向 | 关联及用途 |
 | --- | --- | --- |
@@ -240,7 +242,7 @@ openGauss 和 GaussDB 在连接时读取 `SHOW sql_compatibility`，可选响应
 
 `export` 在 Agent 端按只读规则检查单条 `SELECT`。控制端只保留当前数据页，并通过 `fetch` 取完所有行或通过 `release` 提前结束。正在自动提交的 PostgreSQL 连接会为这次全量导出开启临时只读事务，读取结束时回滚并恢复自动提交。用户已开启的事务保持原状。`inTransaction` 描述用户控制的事务。
 
-每次调用的请求负载不得超过 2,800 KiB。分页、超时与 JDBC 缓冲差异见[工作进程说明](internal/dbworker/README.md)。桌面端直接读写用户选定的文件，通过已有通道传输数据页或绑定参数。出现断线、取消或未确认的提交结果时，先核对数据库状态，禁止自动补发写操作。
+每次调用的请求负载不得超过 2,800 KiB。分页、超时与 JDBC 缓冲差异见[工作进程说明](../database/jdbc-worker.md)。桌面端直接读写用户选定的文件，通过已有通道传输数据页或绑定参数。出现断线、取消或未确认的提交结果时，先核对数据库状态，禁止自动补发写操作。
 
 ## **四、核心消息 Payload 设计**
 
@@ -322,7 +324,7 @@ BuildStudio 格式的自签名服务端证书和客户端证书分别续期一�
 }
 ```
 
-心跳间隔为 15 秒，连续 45 秒未收到心跳判定离线。`resources.diskTotal` 和 `diskAvailable` 对应工作区所在卷，单位为字节。可选的 [host 字段](pkg/agentprotocol/monitor.go) 上报运行时间、进程数、各卷和网卡计数，以及 Linux 的 1、5、15 分钟平均负载。`network` 的 `in/out` 表示接收与发送，`diskIO` 表示读取与写入，均为每秒字节数。计数不可用时省略相应字段。
+心跳间隔为 15 秒，连续 45 秒未收到心跳判定离线。`resources.diskTotal` 和 `diskAvailable` 对应工作区所在卷，单位为字节。可选的 [host 字段](../../pkg/agentprotocol/monitor.go) 上报运行时间、进程数、各卷和网卡计数，以及 Linux 的 1、5、15 分钟平均负载。`network` 的 `in/out` 表示接收与发送，`diskIO` 表示读取与写入，均为每秒字节数。计数不可用时省略相应字段。
 
 WebSocket 原生 Ping/Pong 也要启用，应用层心跳则用于上报资源和任务状态。
 

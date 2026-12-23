@@ -29,13 +29,13 @@ JDBC 驱动、Agent 传输和前端显示分别控制缓冲。编辑器查询在
 
 ## 元数据适配和对象身份
 
-驱动清单 [templates.json](../dbdrivers/templates.json) 中的 `scope` 引用有序命名空间路径，`folders` 引用候选对象类型，`globals` 标明管理和存储对象。路径中的固定层参与对象身份，可切换的层映射到已有 JDBC 参数。SQL 方言的 `namespace` 和 `quote` 只控制标识符写法。例如 PostgreSQL 的路径包含数据库和模式，但 SQL 限定名只写模式和对象名。
+驱动清单 [templates.json](../../internal/dbdrivers/templates.json) 中的 `scope` 引用有序命名空间路径，`folders` 引用候选对象类型，`globals` 标明管理和存储对象。路径中的固定层参与对象身份，可切换的层映射到已有 JDBC 参数。SQL 方言的 `namespace` 和 `quote` 只控制标识符写法。例如 PostgreSQL 的路径包含数据库和模式，但 SQL 限定名只写模式和对象名。
 
-连接建立时，Go 将本机清单中的候选类型和标识符规则发给工作进程。[MetadataAdapter](java/MetadataAdapter.java) 选择目录、模式、关系、成员和依赖查询，按服务端版本、驱动支持和可用权限收窄类型。列出对象时先校验类型和动作，再调用对应查询。新增数据库可先复用 JDBC 和标准信息模式查询，差异集中在适配器注册与对应提供者中。名称搜索、分页、取消、传输预算仍由 [Metadata](java/Metadata.java) 统一处理。
+连接建立时，Go 将本机清单中的候选类型和标识符规则发给工作进程。[MetadataAdapter](../../internal/dbworker/java/MetadataAdapter.java) 选择目录、模式、关系、成员和依赖查询，按服务端版本、驱动支持和可用权限收窄类型。列出对象时先校验类型和动作，再调用对应查询。新增数据库可先复用 JDBC 和标准信息模式查询，差异集中在适配器注册与对应提供者中。名称搜索、分页、取消、传输预算仍由 [Metadata](../../internal/dbworker/java/Metadata.java) 统一处理。
 
 工作台按连接隔离对象。命名空间路径、所属关系对象、类型、名称和可选的重载标识共同确定身份。虚拟目录只负责展示。例如通过模式的索引目录和表成员看到的同一个索引共享身份。外键的目标对象保留自己的命名空间，直接依赖只列一层，以免循环展开。PostgreSQL 在读取视图或物化视图结构时按重写规则查询关系依赖，合并同一关系上的多列引用。
 
-`metadata.definitions` 列出可请求创建语句的非表对象类型。请求 `ddl` 时传入原始类型、名称、命名空间及对象列表返回的 `ownerTable` 和 `specificName`。[ObjectDefinition](java/ObjectDefinition.java) 精确匹配触发器所属表和例程重载，遇到缺少权限、对象歧义或无可读源码时直接报错。MySQL 和 SQL Server 索引、PostgreSQL 枚举、复合类型、域和扩展、DuckDB 宏的重建结果均标明 `nativeDdl=false`。
+`metadata.definitions` 列出可请求创建语句的非表对象类型。请求 `ddl` 时传入原始类型、名称、命名空间及对象列表返回的 `ownerTable` 和 `specificName`。[ObjectDefinition](../../internal/dbworker/java/ObjectDefinition.java) 精确匹配触发器所属表和例程重载，遇到缺少权限、对象歧义或无可读源码时直接报错。MySQL 和 SQL Server 索引、PostgreSQL 枚举、复合类型、域和扩展、DuckDB 宏的重建结果均标明 `nativeDdl=false`。
 
 Doris 和 StarRocks 的数据库名继续使用 JDBC 的 `catalog` 字段，独立 Catalog 名使用 `schema` 字段。工作进程通过 `SHOW CATALOGS` 列出目录，按 Catalog、数据库、表分别引用标识符，不执行隐式目录切换。当前内部 Catalog 才会补查函数、外键、备注和物化视图信息，避免将内部库的同名对象关联到外部表。服务器级对象不带数据库或模式，按需读取，不在连接时预取。
 
@@ -69,9 +69,9 @@ Doris 和 StarRocks 的数据库名继续使用 JDBC 的 `catalog` 字段，独�
 
 ## 达梦与华为 GaussDB
 
-- 达梦连接读取 `ID_CODE()` 补充 JDBC 的通用版本号，按当前模式精确查找对象。只读连接要求驱动确认 `isReadOnly()`。`EXPLAIN` 文本由 [DamengPlan](java/DamengPlan.java) 通过驱动公开的 `getExplain()` 提取和分页。`EXPLAIN [AS 名称] FOR` 写入计划表，限可写连接使用。DDL 前会先提交已有改动，详见[达梦的事务说明](https://eco.dameng.com/community/post/20260715203532HHMRKBZQG95W8JZ7ME)。
+- 达梦连接读取 `ID_CODE()` 补充 JDBC 的通用版本号，按当前模式精确查找对象。只读连接要求驱动确认 `isReadOnly()`。`EXPLAIN` 文本由 [DamengPlan](../../internal/dbworker/java/DamengPlan.java) 通过驱动公开的 `getExplain()` 提取和分页。`EXPLAIN [AS 名称] FOR` 写入计划表，限可写连接使用。DDL 前会先提交已有改动，详见[达梦的事务说明](https://eco.dameng.com/community/post/20260715203532HHMRKBZQG95W8JZ7ME)。
 - DM8 默认模式和 Oracle 兼容模式的 DATE 分别按驱动报告的 DATE 或 TIMESTAMP 处理。对带时区的时间字段，统一列目录和结果集使用的 JDBC 类型。`scale` 保留数据库声明的小数精度，0 与缺失值分开传递。BLOB 和 CLOB 的乐观锁检查使用 `DBMS_LOB.COMPARE`。
-- GaussDB 使用 `version()` 获取真实内核版本，按 `SHOW sql_compatibility` 选择模式。原生 `pg_get_tabledef` 和 `pg_get_viewdef` 提供服务端定义。GaussDB 与 openGauss 共用[时间和位串参数绑定](java/GaussDB.java)，分别处理 DATEA、时间偏移、位串的前导零和 Dolphin 对输入类型的要求。
+- GaussDB 使用 `version()` 获取真实内核版本，按 `SHOW sql_compatibility` 选择模式。原生 `pg_get_tabledef` 和 `pg_get_viewdef` 提供服务端定义。GaussDB 与 openGauss 共用[时间和位串参数绑定](../../internal/dbworker/java/GaussDB.java)，分别处理 DATEA、时间偏移、位串的前导零和 Dolphin 对输入类型的要求。
 
 ## PostgreSQL
 
@@ -80,10 +80,10 @@ Doris 和 StarRocks 的数据库名继续使用 JDBC 的 `catalog` 字段，独�
 - 脚本面向单个对象，引用对象需要预先存在。跨环境执行时核对 `search_path`、继承关系、分区和表空间。序列当前值、权限、触发器、行级安全策略及表中数据需单独迁移。外部表需要远端服务器映射，面板不会将其重建成本地表。
 - 数组、枚举、网络地址、区间和复合类型采用 PostgreSQL 文本表示，驱动将参数值单独发送，由服务端根据目标列推断类型。只读连接设置 [pgJDBC 的 readOnlyMode=always](https://jdbc.postgresql.org/documentation/use/)，自动提交和显式事务都由服务端执行只读限制。
 - 默认 `maxResultBuffer=32M`。为降低窄行后突然出现宽行时的峰值，pgJDBC 正向游标的首次取数和自适应批次均限制为最多 16 行。极大的单行或批次仍可能超过驱动限制。**在编辑器执行大查询前请先开始事务，读完及时结束事务。** 自动提交时 pgJDBC 可能一次缓存整个结果，超过上限会断开连接并返回 `08S01`。Agent 收到错误明细后会回收工作进程。重连后先核对原操作执行结果，切勿自动重试写入。
-- 双击表时，自动提交会话使用 [browse](java/PostgresBrowse.java)。每页运行一次带 `LIMIT` 的只读查询，检查有无下一行后立即回滚内部只读事务。Agent 在两次请求之间只保存续读所需的信息，和其他结果集共用 8 个游标名额。开启用户事务后恢复为普通 JDBC 游标。
+- 双击表时，自动提交会话使用 [browse](../../internal/dbworker/java/PostgresBrowse.java)。每页运行一次带 `LIMIT` 的只读查询，检查有无下一行后立即回滚内部只读事务。Agent 在两次请求之间只保存续读所需的信息，和其他结果集共用 8 个游标名额。开启用户事务后恢复为普通 JDBC 游标。
 - 浏览默认按主键索引的列序排列。对整数、十进制、文本、UUID 等可准确回传的主键，使用[行值比较](https://www.postgresql.org/docs/current/functions-comparisons.html#ROW-WISE-COMPARISON)和绑定参数，从最后一条已交付的记录继续。自定义筛选、排序或主键值不适合回传时，按主键补齐排序，以已交付行数为 [OFFSET](https://www.postgresql.org/docs/current/queries-limit.html)。翻页间的并发写入可能改变结果，偏移量大时也会增加扫描开销。工作进程检查表和主键标识，若主键发生变更则要求刷新。
 - 无主键的表、视图、物化视图和具有传统继承子表的父表按实际返回行数计算偏移量。没有唯一排序时翻页可能重复或遗漏行。需要跨页一致的结果时使用显式事务中的单次查询。全量导出使用浏览前的原始查询和用户指定的筛选、排序。
-- 其他引擎的对象浏览使用 [TableBrowse](java/TableBrowse.java) 按方言在数据库端分页，面板默认每页 50 行。每次多请求一行判断能否继续，按实际显示条数推进偏移量，保留手写 SQL 原有执行方式。
+- 其他引擎的对象浏览使用 [TableBrowse](../../internal/dbworker/java/TableBrowse.java) 按方言在数据库端分页，面板默认每页 50 行。每次多请求一行判断能否继续，按实际显示条数推进偏移量，保留手写 SQL 原有执行方式。
 - 全量导出通过 `export` 重新执行单条只读 `SELECT`。如果没有用户事务，工作进程在该连接中开启临时只读事务，按游标流式读取，在最后一页、提前释放或失败时回滚并恢复自动提交。导出期间请勿在同一会话执行其他命令，以免释放导出游标。已有用户事务时复用原事务，不会代替用户提交或回滚。导出当前页使用页面已有数据。
 
 ## Oracle、SQL Server 与 Db2

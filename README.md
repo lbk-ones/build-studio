@@ -2,6 +2,16 @@
 
 Build Studio 是基于 Wails 3 的本地桌面构建工作台。当前版本提供从项目导入到流水线执行、日志查询和本地制品归档的流程。
 
+## 项目文档
+
+项目文档统一归档在 [`docs/`](docs/) 目录。完整清单见[文档索引](docs/README.md)。
+
+| 目录 | 常用文档 |
+| --- | --- |
+| [`docs/agent/`](docs/agent/) | [部署与使用](docs/agent/usage.md) · [接口与通信协议](docs/agent/api.md) · [通信架构图](docs/agent/通信架构.png) |
+| [`docs/database/`](docs/database/) | [数据库工作台](docs/database/workbench.md) · [驱动与离线安装](docs/database/drivers.md) · [实测记录](docs/database/verification.md) |
+| [`docs/product/`](docs/product/) | [Build Studio 产品需求 v1.0（Word）](docs/product/BuildStudio_PRD_v1.0.docx) |
+
 ## 开发与构建
 
 安装 Go 1.26、Node.js 22.12+ 和 Wails CLI v3.1.0。Windows 需要 WebView2，Linux 需要 GTK 和 WebKitGTK。各系统依赖可通过 `wails3 doctor` 检查。
@@ -18,9 +28,9 @@ Windows 构建产物位于 `bin/buildstudio.exe`。在各自的系统上构建�
 
 ### Agent 与控制端
 
-Agent 的默认端口 18765 和自定义端口均要求 HTTPS/WSS、TLS 1.3 双向证书认证以及节点 ID 和口令。SSH 一键部署和一键更新会自动登记本机客户端证书。多个控制端共用旧节点时，由一台更新程序并重启，其他待登记控制端可[在线登记证书](agent-usage.md#旧节点迁移到双向-tls)，无需再次上传程序或重启。
+Agent 的默认端口 18765 和自定义端口均要求 HTTPS/WSS、TLS 1.3 双向证书认证以及节点 ID 和口令。SSH 一键部署和一键更新会自动登记本机客户端证书。多个控制端共用旧节点时，由一台更新程序并重启，其他待登记控制端可[在线登记证书](docs/agent/usage.md#旧节点迁移到双向-tls)，无需再次上传程序或重启。
 
-BuildStudio 自签名服务端和客户端证书默认在到期前 30 天内[自动续期](agent-usage.md#证书自动续期)。各控制端自动同步自身绑定，续期无需重启 Agent。
+BuildStudio 自签名服务端和客户端证书默认在到期前 30 天内[自动续期](docs/agent/usage.md#证书自动续期)。各控制端自动同步自身绑定，续期无需重启 Agent。
 
 - 控制端入口是根目录的 `main.go`。`internal/desktop` 负责桌面服务，`internal/studio` 负责数据、调度和 Agent 控制连接，`frontend` 是桌面界面。
 - Agent 入口是 `cmd/buildstudio-agent`。`internal/agentruntime` 负责节点监听、执行和恢复。Agent 使用 Go 独立构建，无需 Wails 和前端产物。
@@ -58,7 +68,7 @@ Windows 版由独立的 PowerShell 脚本等待应用退出，再替换当前正
 
 项目、流水线版本、执行快照和制品索引通过 GoFrame ORM 写入 SQLite。升级时沿用原有数据文件。设置页显示当前路径，也可以用 `BUILD_STUDIO_HOME` 指定独立数据目录。制品管理支持单项或全部删除归档文件，项目源码和历史执行记录会保留。
 
-项目构建和独立流水线也可以选择远程 Agent。参阅 [远程 Agent 部署与使用](agent-usage.md) 和 [改造进度](agent-progress.md)。
+项目构建和独立流水线也可以选择远程 Agent。参阅 [远程 Agent 部署与使用](docs/agent/usage.md) 和 [改造进度](docs/agent/progress.md)。
 
 ### 查找执行和制品
 
@@ -71,12 +81,12 @@ Windows 版由独立的 PowerShell 脚本等待应用退出，再替换当前正
 
 点击侧栏顶部按钮可以切换图标模式，点击分组名称可以折叠菜单。应用会记住这两项设置。「远程运维」提供节点、监控、数据库和终端入口。可从节点详情直接打开对应主机的工作区。
 
-- **远程 Agent** 用于登记节点、测试连接、管理工具链及查看运行记录。点击「新建并接入节点」并选择已有 SSH 凭证，即可[一键部署 Linux Agent](agent-usage.md#通过-ssh-一键部署-linux-agent)，配置开机自启并测试连接。勾选「覆盖已有服务」并确认后会移除旧 systemd 服务，清空原 Agent 安装目录并以新身份部署。也可手动部署或单独[为节点生成证书](agent-usage.md#为节点生成证书)。
-  节点列表显示 Agent 上报的版本和桌面端内置版本。勾选多台节点后点击「批量更新」，或在节点详情中点击「一键更新 Agent」，可[原地更新程序或仅登记证书](agent-usage.md#更新已有-linux-agent)，保留其他配置并测试连接。
-  修改远端 `agent.json` 后，可在一键部署的 Linux 节点详情中点击[「重启 Agent」](agent-usage.md#修改配置与重启-agent)，按原启动方式重新加载配置并测试连接。仅修改桌面端节点设置时无需重启。
-- **主机监控** 展示 Windows 和 Linux Agent 的资源占用、网络和磁盘读写趋势、各卷容量、网卡流量及异常提示。支持切换主机和查看最近 30 分钟内的心跳趋势，详见[主机监控](agent-usage.md#主机监控)。
-- **[数据库工作台](agent-database.md)** 从「工作空间 → 本地数据库」直接连接本机可访问的数据库，或从「远程运维 → Agent 数据库」经已认证的 Agent 中转。两种方式均支持按连接保存和离线查看 SQL 脚本、对象与 DDL 浏览、结构设计、方言模板、SQL 补全、事务、数据网格和 CSV / JSON 导入导出。DuckDB、Trino 等 JDBC 连接需在本机或 Agent 上准备 JDK 17+，Hive JDBC 4.2.1 需要 JDK 21+。MongoDB、Redis、Elasticsearch 和 InfluxDB 使用内置客户端，无需 JDK。使用 Agent 时需开启 `database.enabled`。详见[驱动清单](internal/dbdrivers/README.md)和[实测范围](agent-database-verification.md)。
-- **Agent Shell** 一键部署时默认开启，可取消勾选。手动部署模板默认关闭。设置 `shell.enabled=true` 后，通过现有 WSS 连接使用原生终端、远程文件管理和上传下载，无需 SSH。设置 `shell.allowlistEnabled=true` 后只允许运行预设别名，空名单拒绝全部命令。**升级前请核对权限**。升级两端后，在原生模式下，已授权控制端可按 Agent 账户权限访问初始目录外的文件。详见 [Agent Shell 配置](agent-usage.md#agent-shell)。
+- **远程 Agent** 用于登记节点、测试连接、管理工具链及查看运行记录。点击「新建并接入节点」并选择已有 SSH 凭证，即可[一键部署 Linux Agent](docs/agent/usage.md#通过-ssh-一键部署-linux-agent)，配置开机自启并测试连接。勾选「覆盖已有服务」并确认后会移除旧 systemd 服务，清空原 Agent 安装目录并以新身份部署。也可手动部署或单独[为节点生成证书](docs/agent/usage.md#为节点生成证书)。
+  节点列表显示 Agent 上报的版本和桌面端内置版本。勾选多台节点后点击「批量更新」，或在节点详情中点击「一键更新 Agent」，可[原地更新程序或仅登记证书](docs/agent/usage.md#更新已有-linux-agent)，保留其他配置并测试连接。
+  修改远端 `agent.json` 后，可在一键部署的 Linux 节点详情中点击[「重启 Agent」](docs/agent/usage.md#修改配置与重启-agent)，按原启动方式重新加载配置并测试连接。仅修改桌面端节点设置时无需重启。
+- **主机监控** 展示 Windows 和 Linux Agent 的资源占用、网络和磁盘读写趋势、各卷容量、网卡流量及异常提示。支持切换主机和查看最近 30 分钟内的心跳趋势，详见[主机监控](docs/agent/usage.md#主机监控)。
+- **[数据库工作台](docs/database/workbench.md)** 从「工作空间 → 本地数据库」直接连接本机可访问的数据库，或从「远程运维 → Agent 数据库」经已认证的 Agent 中转。两种方式均支持按连接保存和离线查看 SQL 脚本、对象与 DDL 浏览、结构设计、方言模板、SQL 补全、事务、数据网格和 CSV / JSON 导入导出。DuckDB、Trino 等 JDBC 连接需在本机或 Agent 上准备 JDK 17+，Hive JDBC 4.2.1 需要 JDK 21+。MongoDB、Redis、Elasticsearch 和 InfluxDB 使用内置客户端，无需 JDK。使用 Agent 时需开启 `database.enabled`。详见[驱动清单](docs/database/drivers.md)和[实测范围](docs/database/verification.md)。
+- **Agent Shell** 一键部署时默认开启，可取消勾选。手动部署模板默认关闭。设置 `shell.enabled=true` 后，通过现有 WSS 连接使用原生终端、远程文件管理和上传下载，无需 SSH。设置 `shell.allowlistEnabled=true` 后只允许运行预设别名，空名单拒绝全部命令。**升级前请核对权限**。升级两端后，在原生模式下，已授权控制端可按 Agent 账户权限访问初始目录外的文件。详见 [Agent Shell 配置](docs/agent/usage.md#agent-shell)。
 - **SSH 终端** 读取「凭证管理」中的 SSH / SFTP 凭证，支持密码或私钥登录。优先校验凭证中的主机指纹，未指定时读取本机 `known_hosts`。首次连接未知主机时，先通过独立可信渠道核对指纹。确认仅对当前连接有效，已知指纹不匹配时拒绝连接。
 
 在「凭证管理」中新增或编辑 SSH / SFTP 凭证时，填写主机或 `主机:端口`（默认 22），点击「获取主机指纹」。获取时不发送登录凭据。通过服务器控制台或管理员核对显示的密钥类型和 SHA256 指纹，确认一致后点击「确认并填入」，再保存凭证。不同主机密钥的指纹不同，切勿仅凭网络返回的结果替换已信任的指纹。
@@ -103,7 +113,7 @@ SSH 终端支持多标签、断线重连、窗口自适应和字号调整。使�
 
 ## 工具链版本
 
-在「远程 Agent → 节点详情 → 安装工具链 → 常用版本」可分发 Git。系统未安装 Git 时，新版 Agent 可用托管 Git 拉取源码和构建。详见[分发工具与开始构建](agent-usage.md#分发工具与开始构建)。
+在「远程 Agent → 节点详情 → 安装工具链 → 常用版本」可分发 Git。系统未安装 Git 时，新版 Agent 可用托管 Git 拉取源码和构建。详见[分发工具与开始构建](docs/agent/usage.md#分发工具与开始构建)。
 
 在「工具链 → 管理版本」中，可以为 Go、Node.js、Python、JDK、Groovy、Maven、Gradle、Task、Wails 3 和 Wails v2 批量安装当前平台的常用版本，也可以登记本机已有的工具版本。每个自动安装的版本都有独立目录。首次配置时会选用一个可用版本作为默认值，之后可以随时切换或恢复自动检测。
 

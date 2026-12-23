@@ -1,6 +1,6 @@
 # BuildStudio 远程 Agent 改造进度
 
-需求见 [agent-prd.md](agent-prd.md)，通信语义及首版边界见 [agent-api.md](agent-api.md)。直连改造见 [Agent 直连改造](agent-direct-plan.md)。
+需求见 [远程 Agent 需求](prd.md)，通信语义及首版边界见 [接口与通信协议](api.md)。直连改造见 [Agent 直连改造](direct-plan.md)。
 
 ## 首版 P0
 
@@ -15,7 +15,7 @@
 - [x] 实现 HTTP 分块传输、重试与续传，复用现有制品和日志展示。
 - [x] 实现 SQLite 命令重投、事件确认、断线补传和双方重启对账。
 - [x] 增加 Agent 管理、资源与工具链界面，关联执行和制品，前端生产构建通过。
-- [x] 编写 [部署与使用文档](agent-usage.md)，覆盖 Windows Service、systemd 和 launchd。
+- [x] 编写 [部署与使用文档](usage.md)，覆盖 Windows Service、systemd 和 launchd。
 
 ## 验证
 

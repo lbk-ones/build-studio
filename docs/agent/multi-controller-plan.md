@@ -11,4 +11,4 @@
 - 用另一控制端的凭据和正确的传输令牌访问文件返回 HTTP 404。旧任务重启后仍在原控制端的日志中恢复。
 - Go 全量测试通过。Windows Agent 构建完成，Linux/amd64 与 macOS/arm64 交叉编译通过。
 
-配置示例见 [一个 Agent 配置多个控制端](agent-usage.md#一个-agent-配置多个控制端)。
+配置示例见 [一个 Agent 配置多个控制端](usage.md#一个-agent-配置多个控制端)。

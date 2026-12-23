@@ -37,6 +37,8 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 
 如需设置版本或交叉构建，使用 `task build:agent GOOS=linux ARCH=arm64 VERSION=0.1.0`。Windows 可执行文件使用 `.exe` 扩展名。
 
+桌面端构建时会在 `internal/desktop/agentbin/` 生成同版本的 Linux amd64 和 arm64 Agent，以及用于节点版本比较的 `buildstudio-agent-linux-version.txt`。直接运行 Go 桌面程序前，可在仓库根目录执行 `wails3 task common:bundle:linux-agents`。独立 Agent 构建不依赖该目录。
+
 ### 新建并接入 HTTPS 节点
 
 在「远程运维 → 远程 Agent」点击「新建并接入节点」，可选择 SSH 一键部署或手动部署。
@@ -155,7 +157,7 @@ Agent 以启动它的账户权限执行构建。长期运行时为该账户单�
 
 默认关闭此能力。可限制目标主机、空闲时间、会话数及只读模式，文件库另需开启 `database.fileAccess`。权限覆盖此 Agent 的所有已授权控制端。更新或重启前应结束所有控制端的事务并关闭数据库会话。桌面会阻止当前控制端对仍有会话的节点执行维护。
 
-见[配置、操作与故障排查](agent-database.md)、[驱动安装及离线扩展](internal/dbdrivers/README.md)和[测试矩阵](agent-database-verification.md)。
+见[配置、操作与故障排查](../database/workbench.md)、[驱动安装及离线扩展](../database/drivers.md)和[测试矩阵](../database/verification.md)。
 
 ### Agent Shell
 
@@ -290,6 +292,6 @@ Agent 启用 Shell 时必须配置 TLS 证书对。连接使用 TLS 1.3 会话�
 ## 恢复与首版协议约定
 
 - 节点重新连接后用 `agent.resume` 对账。Agent 根据控制端确认的事件序号补传 Journal。控制端重启后会继续接收远程任务状态。Agent 进程异常退出后，重启将原执行标为 `INTERRUPTED`，保留历史日志和幂等记录。
-- 控制信令沿用 `agent-api.md` 的 Envelope。桌面端上传源码和工具包，Agent 发送制品清单，桌面端拉取并归档。传输双方使用分块和文件 SHA-256 校验，支持断点续传。
+- 控制信令沿用[接口与通信协议](api.md)中的 Envelope。桌面端上传源码和工具包，Agent 发送制品清单，桌面端拉取并归档。传输双方使用分块和文件 SHA-256 校验，支持断点续传。
 - 已接收任务的取消命令持久化，Agent 重连后继续接收。执行中心显示远程终态，以控制端校验、归档和持久化的结果为准。
-- 首版范围和待办见 [改造进度](agent-progress.md)。
+- 首版范围和待办见 [改造进度](progress.md)。

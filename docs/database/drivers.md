@@ -49,7 +49,7 @@
 
 ## 安装、校验与离线扩展
 
-- [templates.json](templates.json) 中的 `engines[].drivers` 列出驱动类、协议前缀和版本。[catalog.go](catalog.go) 解析构件和依赖，包括 MySQL 与 StarRocks 的 Protobuf、ClickHouse 的 `all` 构建及 SLF4J。每个 JAR 的实际字节数与 SHA-256 在 [artifacts.json](artifacts.json) 中固定，随桌面端和 Agent 编译。构建清单时从 Maven Central 经 HTTPS 获取构件、比对仓库提供的校验文件并计算 SHA-256。Agent 不解析远程 POM，不执行安装脚本。
+- [templates.json](../../internal/dbdrivers/templates.json) 中的 `engines[].drivers` 列出驱动类、协议前缀和版本。[catalog.go](../../internal/dbdrivers/catalog.go) 解析构件和依赖，包括 MySQL 与 StarRocks 的 Protobuf、ClickHouse 的 `all` 构建及 SLF4J。每个 JAR 的实际字节数与 SHA-256 在 [artifacts.json](../../internal/dbdrivers/artifacts.json) 中固定，随桌面端和 Agent 编译。构建清单时从 Maven Central 经 HTTPS 获取构件、比对仓库提供的校验文件并计算 SHA-256。Agent 不解析远程 POM，不执行安装脚本。
 - PostgreSQL 首选 [42.7.15](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.7.15)，备用 [42.5.7](https://github.com/pgjdbc/pgjdbc/releases/tag/REL42.5.7) 同步了相同安全修复。两版 Maven Central JAR 均与 [pgJDBC 官网分发包](https://jdbc.postgresql.org/download/) 的 SHA-256 一致。按 [42.7.15 POM](https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.7.15/postgresql-42.7.15.pom) 和 [42.5.7 POM](https://repo.maven.apache.org/maven2/org/postgresql/postgresql/42.5.7/postgresql-42.5.7.pom)，分别锁定 `checker-qual` 3.55.1 和 3.5.0。内置方案使用数据库账号认证，未包含 Windows 集成认证可选依赖 `waffle-jna`。
 - Hive 遵循 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。IRIS 的[官方下载说明](https://github.com/intersystems-community/iris-driver-distribution/blob/main/java.md)指向 Maven Central。两版 IRIS 驱动的 [3.11.1 POM](https://repo.maven.apache.org/maven2/com/intersystems/intersystems-jdbc/3.11.1/intersystems-jdbc-3.11.1.pom) 与 [3.11.0 POM](https://repo.maven.apache.org/maven2/com/intersystems/intersystems-jdbc/3.11.0/intersystems-jdbc-3.11.0.pom) 均无额外运行依赖。下载或使用前请确认有权接受 [InterSystems 外部仓库条款](https://www.intersystems.com/IERTU/)，运行社区版服务器另受[社区版许可](https://www.intersystems.com/IRIS_Community_EULSA)约束。安装包只含驱动目录和校验信息，JAR 由运行 JDBC 的主机按需下载。
 - 运行 JDBC 的主机先请求 [Maven Central](https://repo.maven.apache.org/maven2/)，失败时尝试[阿里云 Central 镜像](https://maven.aliyun.com/repository/central/)。两者采用相同的大小和 SHA-256 校验，不跟随重定向。支持 Agent 进程的 `HTTPS_PROXY` 和 `NO_PROXY`。单个 JAR 上限 128 MiB，每个来源单次请求最长 3 分钟，调用方取消可提前中止。
@@ -112,7 +112,7 @@
 
 ## 增加内置驱动
 
-[templates.json](templates.json) 是 Go 和前端共同使用的构建期配置。新增兼容产品可以参考其中的 TiDB 配置。它复用 MySQL 连接协议和补全解析器，单独配置端口、模板、关键字、字段类型和内置函数。配置更新后需要重新构建桌面端和 Agent。只更换 JDBC 驱动包时，可直接使用前面的本机清单。
+[templates.json](../../internal/dbdrivers/templates.json) 是 Go 和前端共同使用的构建期配置。新增兼容产品可以参考其中的 TiDB 配置。它复用 MySQL 连接协议和补全解析器，单独配置端口、模板、关键字、字段类型和内置函数。配置更新后需要重新构建桌面端和 Agent。只更换 JDBC 驱动包时，可直接使用前面的本机清单。
 
 | 模板字段 | 用途 |
 | --- | --- |
@@ -128,7 +128,7 @@
 标准 SQL 引擎可使用 `"dialect": "sql"`、`"snippets": "generic"`、`"folders": "generic"` 和 `"worker": "generic"`。若复用其他引擎的执行逻辑，请验证模板的命名空间、引号、分页、只读和事务能力与执行端一致。
 
 1. 在 Maven Central 核实发布组织、版本、协议、Java 版本和依赖，获取主 JAR 及运行时需要的依赖。把 `group:artifact:version[:classifier]`、字节数和 SHA-256 加入 `artifacts.json`。
-2. 在 [templates.json](templates.json) 的 `engines[].drivers` 中添加版本或驱动。按需更新 [catalog.go](catalog.go) 的依赖列表。兼容现有引擎时可复用其 `protocol` 和 `dialect`，也可用 `worker` 指定现有引擎的 JDBC 工作进程语法适配。全新协议或方言还需补全 `url.go` 的 URL 构造、TLS 行为和字段校验、工作进程的元数据和 DDL 支持，以及界面的对应能力。
+2. 在 [templates.json](../../internal/dbdrivers/templates.json) 的 `engines[].drivers` 中添加版本或驱动。按需更新 [catalog.go](../../internal/dbdrivers/catalog.go) 的依赖列表。兼容现有引擎时可复用其 `protocol` 和 `dialect`，也可用 `worker` 指定现有引擎的 JDBC 工作进程语法适配。全新协议或方言还需补全 `url.go` 的 URL 构造、TLS 行为和字段校验、工作进程的元数据和 DDL 支持，以及界面的对应能力。
 3. 运行下方离线校验和联网探针。使用专属临时实例通过 Agent 测试后再标记为真库验证通过。
 
 ## 验证方法
@@ -150,7 +150,7 @@ try {
 
 ### 经 Agent 的真库测试
 
-[测试夹具](../studio/database_server_test.go) 会启动专用 Agent 和控制端，通过实际的认证转发链路下载并加载驱动。**请只指向可写的专用测试实例。** 默认测试会创建随机表，进行模式、索引、DDL、批处理、分页、事务及导入导出操作，并在结束时删除临时表。仅测试连接时可加 `probe` 字段，例如 Oracle 用 `SELECT 1 FROM DUAL`。账号权限、表名大小写和目标数据库的特性会影响结果。
+[测试夹具](../../internal/studio/database_server_test.go) 会启动专用 Agent 和控制端，通过实际的认证转发链路下载并加载驱动。**请只指向可写的专用测试实例。** 默认测试会创建随机表，进行模式、索引、DDL、批处理、分页、事务及导入导出操作，并在结束时删除临时表。仅测试连接时可加 `probe` 字段，例如 Oracle 用 `SELECT 1 FROM DUAL`。账号权限、表名大小写和目标数据库的特性会影响结果。
 
 以下示例假设 Oracle Free 容器已经从 Kiri 的现有镜像启动，1521 端口映射至 `127.0.0.1` 的动态端口。测试时不需要挂载主机目录。口令通过当前进程传递，不要把包含口令的 JSON 写入仓库或日志。
 
@@ -178,7 +178,7 @@ try {
 
 - Windows 上完成离线测试和 `go vet`，Linux amd64 在 WSL Ubuntu 下通过同一套离线测试。
 - Java 21 完成 22 种引擎、47 个驱动选项的真实下载与校验。每个选项都在独立 JVM 中加载并解析生成的 URL。网络驱动还验证了能否向指定回环端口发起连接。此检查只覆盖连接发起阶段，不能代替服务端认证、TLS 握手和 SQL 兼容性验证。
-- 两版 pgJDBC 均通过[协议探针](integration_test.go)。明文连接发出的 [`StartupMessage`](https://www.postgresql.org/docs/current/protocol-message-formats.html) 包含预期用户名和数据库名，覆盖普通库名、中文库名和留空后默认使用用户名。启用 TLS 时先发送 `SSLRequest`，服务端拒绝后以 SQLSTATE `08004` 断开，没有降级为明文连接。
+- 两版 pgJDBC 均通过[协议探针](../../internal/dbdrivers/integration_test.go)。明文连接发出的 [`StartupMessage`](https://www.postgresql.org/docs/current/protocol-message-formats.html) 包含预期用户名和数据库名，覆盖普通库名、中文库名和留空后默认使用用户名。启用 TLS 时先发送 `SSLRequest`，服务端拒绝后以 SQLSTATE `08004` 断开，没有降级为明文连接。
 - H2 三版、SQLite 两版和 DuckDB 两版均在内存库与带中文和空格的临时文件路径上执行 `SELECT 42`。
 - 以下 6 组驱动和实例均通过 `TestDatabaseServer`，覆盖主键和索引、外键列及目标、`ON DELETE CASCADE` 元数据、5 条批量插入、3 页查询、回滚、CSV 和 JSON 流式导出及预览、倒序列映射后各分三批导入、15 行回读。另用每个引擎的首选驱动，经 Agent 验证建表向导生成的四字段 DDL，含自增主键、定点数、带单引号的字符串和当前时间默认值。
 
@@ -196,7 +196,7 @@ Db2 默认权限下 `db2start` 报 `SQL1042C`，单独增加共享内存无法�
 
 Kiri 的 Linux 环境使用 JDK 21，实测 DuckDB 两版与 Trino 两版 JDBC 驱动（协调器 476）。四组均通过目录、元数据和通用读写测试，另验证了 DuckDB 中文路径文件的只读连接。
 
-[目录测试](../studio/database_catalog_jdbc_test.go)分别通过本机直连和 Agent 验证两级目录、跨目录读取、表和视图定义、分页及执行计划。DuckDB 还验证了同名表的列隔离、索引、序列和宏定义。宏根据参数及函数体重建，修改前应核对参数和重载。Trino 使用支持写入的 `memory/default` 和只读的 `system/jdbc`。复测示例使用 PowerShell，Trino 端口按实际映射调整。
+[目录测试](../../internal/studio/database_catalog_jdbc_test.go)分别通过本机直连和 Agent 验证两级目录、跨目录读取、表和视图定义、分页及执行计划。DuckDB 还验证了同名表的列隔离、索引、序列和宏定义。宏根据参数及函数体重建，修改前应核对参数和重载。Trino 使用支持写入的 `memory/default` 和只读的 `system/jdbc`。复测示例使用 PowerShell，Trino 端口按实际映射调整。
 
 ```powershell
 $env:BUILD_STUDIO_DATABASE_TEST = '{"engine":"duckdb","database":":memory:"}'
@@ -210,8 +210,8 @@ Remove-Item Env:BUILD_STUDIO_DATABASE_TEST
 
 使用 Kiri 运行 `apache/hive:4.0.1`，仅将容器 10000 端口映射至本机回环地址。以临时 CA 为 `localhost` 签发证书，配置服务端 `hive.server2.use.SSL=true`、`hive.server2.keystore.path` 和 `hive.server2.keystore.password`。JDK 21 上，Hive JDBC 4.2.1 和 4.1.0 均通过以下验证。
 
-- [原生语句测试](../studio/database_hive_test.go)覆盖数据库、分区列、视图、`SHOW CREATE TABLE`、`DESCRIBE FORMATTED`、`SHOW PARTITIONS`、`ALTER TABLE ADD COLUMNS`、`EXPLAIN`、数组与映射、定点数和二进制批写、2001 行分页及只读限制。[通用测试](../studio/database_server_test.go)覆盖 CSV 和 JSON 流式导出、预览、倒序列映射导入和 15 行回读。Hive 不提供可回滚的 JDBC 事务。
-- Apache Hive [4.2.1](https://github.com/apache/hive/blob/rel/release-4.2.1/common/src/java/org/apache/hadoop/hive/common/auth/HiveAuthUtils.java#L128-L141) 和 [4.1.0](https://github.com/apache/hive/blob/rel/release-4.1.0/common/src/java/org/apache/hadoop/hive/common/auth/HiveAuthUtils.java#L128-L141) 的 `HiveAuthUtils` 会关闭回环地址的端点识别。[工作进程](../dbworker/java/HiveTLS.java) 在当前连接专属的 JVM 内强制启用 [JSSE 主机名校验](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/net/ssl/X509ExtendedTrustManager.html)。实测使用受信 CA 及 `localhost` 连接成功，改用证书未声明的 `127.0.0.1` 或移除受信 CA 后均被拒绝。无需 Hive 实例即可运行 `go test -count=1 -run '^TestHiveTLSLoopback$' ./internal/dbworker` 复查校验和会话隔离。
+- [原生语句测试](../../internal/studio/database_hive_test.go)覆盖数据库、分区列、视图、`SHOW CREATE TABLE`、`DESCRIBE FORMATTED`、`SHOW PARTITIONS`、`ALTER TABLE ADD COLUMNS`、`EXPLAIN`、数组与映射、定点数和二进制批写、2001 行分页及只读限制。[通用测试](../../internal/studio/database_server_test.go)覆盖 CSV 和 JSON 流式导出、预览、倒序列映射导入和 15 行回读。Hive 不提供可回滚的 JDBC 事务。
+- Apache Hive [4.2.1](https://github.com/apache/hive/blob/rel/release-4.2.1/common/src/java/org/apache/hadoop/hive/common/auth/HiveAuthUtils.java#L128-L141) 和 [4.1.0](https://github.com/apache/hive/blob/rel/release-4.1.0/common/src/java/org/apache/hadoop/hive/common/auth/HiveAuthUtils.java#L128-L141) 的 `HiveAuthUtils` 会关闭回环地址的端点识别。[工作进程](../../internal/dbworker/java/HiveTLS.java) 在当前连接专属的 JVM 内强制启用 [JSSE 主机名校验](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/net/ssl/X509ExtendedTrustManager.html)。实测使用受信 CA 及 `localhost` 连接成功，改用证书未声明的 `127.0.0.1` 或移除受信 CA 后均被拒绝。无需 Hive 实例即可运行 `go test -count=1 -run '^TestHiveTLSLoopback$' ./internal/dbworker` 复查校验和会话隔离。
 
 复测时在 `BUILD_STUDIO_DATABASE_TEST` 中填写 `engine=hive`、`driverId=hive@4.2.1` 或 `hive@4.1.0`、`database=default`、`host=localhost`、映射端口及专用账号，启用 `ssl=true` 并将 CA 的 PEM 文本填入 `trustedCertificate`。账号需有建库和读写权限。执行 `go test -count=1 -timeout 5m -run '^(TestDatabaseServer|TestDatabaseHiveNative)$' -v ./internal/studio`。
 
@@ -219,9 +219,9 @@ Remove-Item Env:BUILD_STUDIO_DATABASE_TEST
 
 使用 Kiri 运行[厂商社区版容器](https://hub.docker.com/r/intersystems/iris-community) `intersystems/iris-community:latest-cd`，本次解析为 IRIS 2026.3.0.212、xDBC 69。仅将容器 1972 端口发布至本机回环地址，使用 `USER` 命名空间和临时测试账号。两个驱动均通过明文和 TLS 两组测试。
 
-- [通用测试](../studio/database_server_test.go)覆盖主外键、级联、批量插入、回滚、分页、CSV 和 JSON 导出、预览、映射导入及回读。
+- [通用测试](../../internal/studio/database_server_test.go)覆盖主外键、级联、批量插入、回滚、分页、CSV 和 JSON 导出、预览、映射导入及回读。
 - 另在 Kiri 数据库专网中使用独立 Agent 连接 1972 端口。IRIS 2026.3.0.212 的临时账号具备 `%SQL` 和 `%DB_USER` 两个角色时能执行查询，无法运行建表用例。在测试命名空间单独授予 `%CREATE_TABLE`、`%ALTER_TABLE`、`%DROP_TABLE`、`%CREATE_VIEW` 和 `%DROP_VIEW` 后，两版驱动均通过通用及原生测试。这些权限用于测试夹具创建和清理对象，普通查询账号不需要照此配置。
-- [原生语句测试](../studio/database_iris_test.go)覆盖 `INSERT OR UPDATE`、`TOP`、`%ID`、`%STARTSWITH`、`$PIECE`、`$LENGTH`、`$NAMESPACE`、`EXPLAIN`、读写隔离和复合索引。表定义基于 JDBC 元数据重建并标注来源，已实测回放带单引号字符串、定点数和日期默认值。任意 ObjectScript 默认表达式不会直接拼入 SQL。视图定义来自 [INFORMATION_SCHEMA.VIEWS](https://docs.intersystems.com/irislatest/csp/documatic/%25CSP.Documatic.cls?CLASSNAME=INFORMATION.SCHEMA.VIEWS)，已验证带列别名的视图可回放。服务器的 [ExportDDL](https://docs.intersystems.com/irislatest/csp/documatic/%25CSP.Documatic.cls?CLASSNAME=%25SYSTEM.SQL.Schema) 会写服务器文件，面板不调用它。
+- [原生语句测试](../../internal/studio/database_iris_test.go)覆盖 `INSERT OR UPDATE`、`TOP`、`%ID`、`%STARTSWITH`、`$PIECE`、`$LENGTH`、`$NAMESPACE`、`EXPLAIN`、读写隔离和复合索引。表定义基于 JDBC 元数据重建并标注来源，已实测回放带单引号字符串、定点数和日期默认值。任意 ObjectScript 默认表达式不会直接拼入 SQL。视图定义来自 [INFORMATION_SCHEMA.VIEWS](https://docs.intersystems.com/irislatest/csp/documatic/%25CSP.Documatic.cls?CLASSNAME=INFORMATION.SCHEMA.VIEWS)，已验证带列别名的视图可回放。服务器的 [ExportDDL](https://docs.intersystems.com/irislatest/csp/documatic/%25CSP.Documatic.cls?CLASSNAME=%25SYSTEM.SQL.Schema) 会写服务器文件，面板不调用它。
 - TLS 测试为 [SuperServer](https://community.intersystems.com/post/programmatic-configuration-ssl-connections-superserver) 配置临时 CA 签发的证书。3.11.1 和 3.11.0 均能连接主机名匹配且 CA 受信任的服务器，均拒绝无关 CA 和受信 CA 签发的其他主机证书。本次 3.10.5 对主机名不匹配的证书未拒绝，因此未列入目录。
 
 复测时按上面的测试夹具设置 `BUILD_STUDIO_DATABASE_TEST`，选择 `engine=iris`、`driverId=iris@3.11.1` 或 `iris@3.11.0`，填写专用账号、可写命名空间、主机名和映射端口。启用 TLS 时填写 `ssl=true` 和 `trustedCertificate` 的 PEM 文本。执行 `go test -count=1 -timeout 5m -run '^(TestDatabaseServer|TestDatabaseIRISNative)$' -v ./internal/studio`。
