@@ -115,6 +115,60 @@ function pooled(t, run, maxConnections = 5) {
   return ws
 }
 
+test('native creation checks the selected database and retains the current query and result tabs', async t => {
+  const sent = []
+  let duplicate = false
+  const ws = pooled(t, async (id, req) => {
+    assert.equal(id, 'a')
+    sent.push(req)
+    return response({ objects: duplicate ? [{ name: 'logs' }] : [] })
+  }, 1)
+  ws.session.profile.engine = 'mongodb'
+  ws.session.connection.metadata = { kinds: ['COLLECTION'] }
+  const target = { engine: 'mongodb', sessionId: 'a', catalog: 'other', name: 'logs', options: '' }
+  const current = ws.tab.value
+  const revision = ws.objectsRevision.value
+  await ws.createNative(target)
+  assert.deepEqual(sent.map(r => [r.action, r.objectType, r.catalog, r.table]), [
+    ['objects', 'COLLECTION', 'other', 'logs'], ['query', undefined, undefined, undefined],
+  ])
+  assert.deepEqual(JSON.parse(sent[1].sql), { create: 'logs', $db: 'other' })
+  assert.equal(ws.history.value[0].sql, sent[1].sql)
+  assert.equal(ws.history.value[0].scope, 'other')
+  assert.equal(ws.tab.value, current)
+  assert.equal(ws.objectsRevision.value, revision)
+  duplicate = true
+  await assert.rejects(ws.createNative(target), /已存在/)
+  assert.equal(sent.length, 3)
+  assert.equal(sent[2].action, 'objects')
+  await assert.rejects(ws.createNative({ ...target, sessionId: 'old' }), /连接已变化/)
+  ws.session.profile.readOnly = true
+  await assert.rejects(ws.createNative(target), /只读/)
+  ws.session.profile.readOnly = false
+  ws.session.connection.readOnly = true
+  await assert.rejects(ws.createNative(target), /只读/)
+  assert.equal(sent.length, 3)
+})
+
+test('native creation does not retry or report success on server errors', async t => {
+  const calls = []
+  const ws = open(t, async (_, req) => {
+    calls.push(req)
+    throw Object.assign(new DatabaseError('resource_already_exists_exception'), { result: response() })
+  })
+  ws.session.profile.engine = 'elasticsearch'
+  ws.session.connection.metadata = { kinds: ['ES INDEX'] }
+  const op = { engine: 'elasticsearch', sessionId: 'a', catalog: '', name: 'books', options: '' }
+  await assert.rejects(ws.createNative(op), /already_exists/)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].sql, 'PUT /books\n{}')
+  assert.match(ws.history.value[0].error, /already_exists/)
+  assert.equal(ws.session.busy, '')
+  ws.session.connection.metadata.kinds = []
+  await assert.rejects(ws.createNative(op), /不支持/)
+  assert.equal(calls.length, 1)
+})
+
 test('pooled reads, browsing and metadata run concurrently, cancellation targets only one operation', async t => {
   const requests = []
   const pending = new Map()

@@ -23,6 +23,7 @@ const mongo: SQLTemplate[] = [
   { label: 'collStats', detail: '集合统计', text: '{"collStats": "${1:books}"}' },
   { label: 'dbStats', detail: '数据库统计', text: '{"dbStats": 1}' },
   { label: 'serverStatus', detail: '服务器状态', text: '{"serverStatus": 1, "$db": "admin"}' },
+  { label: 'create', detail: '创建集合', text: '{\n\t"create": "${1:books}",\n\t"capped": false\n}' },
   { label: 'insert', detail: '新增一条文档', text: '{\n\t"insert": "${1:books}",\n\t"documents": [{"title": "${2:title}", "author": "${3:author}"}]\n}' },
 ]
 
@@ -35,6 +36,7 @@ const elastic: SQLTemplate[] = [
   { label: 'mapping', detail: '查看字段映射', text: 'GET /${1:books}/_mapping' },
   { label: 'indices', detail: '列出索引', text: 'GET /_cat/indices?format=json' },
   { label: 'health', detail: '集群健康状态', text: 'GET /_cluster/health' },
+  { label: 'createIndex', detail: '创建索引并设置字段映射', text: 'PUT /${1:books}\n{\n\t"settings": {\n\t\t"number_of_shards": ${2:1},\n\t\t"number_of_replicas": ${3:0}\n\t},\n\t"mappings": {\n\t\t"properties": {\n\t\t\t"${4:title}": {"type": "${5:text}"}\n\t\t}\n\t}\n}' },
   { label: 'create', detail: '按 ID 新增文档', text: 'PUT /${1:books}/_create/${2:1}\n{"title": "${3:title}"}' },
 ]
 

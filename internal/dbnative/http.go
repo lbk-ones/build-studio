@@ -181,6 +181,19 @@ func (h *httpAdapter) elastic(ctx context.Context, q p.DBRequest, ro bool) (p.DB
 	if err = h.json(ctx, method, u.RequestURI(), m[3], &value); err != nil {
 		return res, err
 	}
+	// A create-index timeout can still return HTTP 200. Acknowledgement
+	// concerns the cluster state; shard readiness is a separate outcome.
+	if method == "PUT" && strings.Count(u.Path, "/") == 1 {
+		doc, _ := value.(map[string]any)
+		if doc["acknowledged"] != true {
+			return res, errors.New("Elasticsearch 未确认索引创建结果，请刷新索引列表核对后再重试")
+		}
+		res = documents([]map[string]any{doc})
+		if doc["shards_acknowledged"] == false {
+			res.Message = "索引已创建，分片尚未全部就绪，请稍后检查索引状态"
+		}
+		return res, nil
+	}
 	if doc, ok := value.(map[string]any); ok {
 		// Aggregations are siblings of hits. Preserve both in one response
 		// row, including size: 0 queries where hits.hits is empty.

@@ -71,6 +71,39 @@ function names(data: NativeContext, types: string[], catalog = data.catalog): Co
     .map(item => ({ label: item.name, apply: JSON.stringify(item.name), detail: item.comment || item.type, type: 'variable' }))
 }
 
+// Walk the unfinished JSON body, ignoring braces in quoted strings. Only
+// creation commands need nested option sets, not arbitrary document values.
+function creationKeys(text: string, mongo: boolean, version = '') {
+  const request = mongo ? /^\s*\{\s*"create"\s*:/.exec(text) :
+    /^\s*PUT\s+\/[^_\s/?][^\s/?]*(\/_mapping)?(?:\?\S*)?\s+\{/i.exec(text)
+  if (!request) return
+  const path: string[] = []
+  for (const [token, key] of text.matchAll(/(?:"((?:\\.|[^"\\])*)"\s*:\s*)?\{|"(?:\\.|[^"\\])*"|\}/g)) {
+    if (token.endsWith('{')) path.push(key ?? '')
+    else if (token === '}') path.pop()
+  }
+  const parent = path.at(-1)
+  if (mongo) {
+    if (path.length === 1) {
+      const keys = ['capped', 'size', 'max', 'validator', 'validationLevel', 'validationAction', 'collation', 'storageEngine', 'indexOptionDefaults', '$db']
+      if (!version || parseInt(version, 10) >= 5) keys.push('timeseries', 'expireAfterSeconds')
+      return keys
+    }
+    if (parent === 'timeseries') return ['timeField', 'metaField', 'granularity']
+    if (parent === 'collation') return ['locale', 'strength', 'caseLevel', 'numericOrdering']
+    if (parent === 'validator') return ['$jsonSchema', '$and', '$or', '$expr']
+    if (parent === '$jsonSchema') return ['bsonType', 'required', 'properties', 'additionalProperties']
+    return []
+  }
+  if (path.length === 1 && !request[1]) return ['settings', 'mappings', 'aliases']
+  if (path.at(-2) === 'properties' || path.at(-2) === 'fields')
+    return ['type', 'fields', 'properties', 'analyzer', 'search_analyzer', 'index', 'store', 'doc_values', 'format', 'ignore_above']
+  if (parent === 'settings' || (parent === 'index' && path.at(-2) === 'settings'))
+    return ['number_of_shards', 'number_of_replicas', 'refresh_interval', 'analysis', 'max_result_window']
+  if (path.length === 1 || parent === 'mappings') return ['properties', 'dynamic', 'dynamic_templates', '_source', '_meta']
+  return []
+}
+
 function jsonCompletion(ctx: CompletionContext, text: string, data: NativeContext, mongo: boolean) {
   if (mongo) {
     const collection = /"(?:find|count|aggregate|distinct|collStats|listIndexes|insert|update|delete|findAndModify|createIndexes|dropIndexes|drop)"\s*:\s*("?[^\s",{}]*)$/.exec(text)
@@ -79,10 +112,20 @@ function jsonCompletion(ctx: CompletionContext, text: string, data: NativeContex
       return quoted(ctx, collection[1], names(data, ['COLLECTION', 'MONGO VIEW'], db))
     }
   }
+  const value = /"(type|validationLevel|validationAction|granularity|capped|index|store|doc_values)"\s*:\s*("?\w*)$/.exec(text)
+  if (value && creationKeys(text, mongo, data.version)?.includes(value[1])) {
+    if (['capped', 'index', 'store', 'doc_values'].includes(value[1]))
+      return quoted(ctx, value[2], words(['true', 'false'], 'constant'))
+    const values = value[1] === 'validationLevel' ? ['off', 'strict', 'moderate'] :
+      value[1] === 'validationAction' ? ['warn', 'error'] :
+      value[1] === 'granularity' ? ['seconds', 'minutes', 'hours'] :
+      ['keyword', 'text', 'date', 'integer', 'long', 'float', 'double', 'boolean', 'ip', 'object', 'nested', 'geo_point']
+    return quoted(ctx, value[2], values.map(label => ({ label, type: 'type', apply: JSON.stringify(label) })))
+  }
   const key = /[{,]\s*("?[\w$]*)$/.exec(text)
   if (!key) return null
   const initial = mongo && /^\s*\{\s*"?[\w$]*$/.test(text)
-  const fields = mongo ? initial ? mongoCommands : mongoFields : elasticFields
+  const fields = creationKeys(text, mongo, data.version) ?? (mongo ? initial ? mongoCommands : mongoFields : elasticFields)
   const hasColon = /^"?\s*:/.test(ctx.state.sliceDoc(ctx.pos, ctx.pos + 32))
   return quoted(ctx, key[1], fields.map(label => ({
     label, type: initial ? 'function' : 'property', apply: JSON.stringify(label) + (hasColon ? '' : ': '),

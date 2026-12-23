@@ -5,11 +5,13 @@ const gridViews = new WeakMap<Response, {
   top: number; left: number; anchor: Point; focus: Point; widths: number[]; hidden: Set<number>; pin: number
   sort: GridSort[]; draft: GridSort[]; wholeRows?: Set<number>; wholeColumn: boolean
 }>()
+// Survive paging and table re-queries without retaining closed result tabs.
+const transposedViews = new WeakSet<object>()
 </script>
 
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, ArrowUpDown, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns3, Copy, CopyPlus,
+import { ArrowDown, ArrowLeftRight, ArrowUp, ArrowUpDown, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Columns3, Copy, CopyPlus,
   Download, Eye, EyeOff, FileText, KeyRound, Maximize2, Pencil, Pin, PinOff, Plus, RefreshCw, Search,
   Sigma, Table2, Trash2, Upload, X } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
@@ -18,7 +20,8 @@ import type { Column, DBObject, Profile, Response } from './api'
 import { completeColumns } from './workspace'
 import { baseTable, quote, sqlEngine, tableSQL, viewKind } from './dialect'
 import { columnWindow, copyRange, filterDraft, gridLayout, gutter, headerHeight, inside, measuredWidth, rectangle,
-  prettyJSON, rowHeight, rowWindow, searchRows, selectionStats, sortedPage, type CopyFormat, type GridSort, type LayoutColumn, type Point } from './grid'
+  prettyJSON, revealOffset, rowHeight, rowWindow, searchRows, selectionStats, sortedPage, transposedLayout,
+  type CopyFormat, type GridSort, type LayoutColumn, type Point } from './grid'
 import { copyInserts, formatOrder, parseOrder, updateOrder } from './gridSql'
 import PageSizeSelect from './PageSizeSelect.vue'
 import SortChoice from './SortChoice.vue'
@@ -29,6 +32,7 @@ import TransferDialog from './TransferDialog.vue'
 
 const props = defineProps<{
   result: Response; profile: Profile; sessionId: string; table?: DBObject; description?: Response
+  viewOwner?: object
   mainBusy?: boolean; transferBusy?: boolean
   loadingColumns?: boolean; columnsError?: string; previousSession?: boolean
   order?: string; appliedOrder?: string; projected?: boolean; pageSize?: number; cachedOnly?: boolean
@@ -46,6 +50,7 @@ const columnBox = ref<HTMLInputElement>()
 const searchBox = ref<HTMLInputElement>()
 const surface = ref<HTMLElement>()
 const pos = reactive({ left: 0, top: 0, width: 780, height: 250 })
+const transposed = ref(transposedViews.has(props.viewOwner ?? props.result))
 const widths = ref<number[]>([])
 const hidden = ref(new Set<number>())
 const pin = ref(-1)
@@ -114,8 +119,29 @@ const selection = computed(() => {
 })
 const layout = computed(() => gridLayout(props.result.columns, widths.value, hidden.value, pin.value, pos.width))
 const stats = computed(() => selectionStats(selection.value.rows))
-const rowIds = computed(() => rowWindow(props.result.rows.length, pos.top, pos.height))
-const visible = computed(() => columnWindow(layout.value.fields, pos.left, pos.width, pin.value))
+const vertical = computed(() => transposedLayout(layout.value.fields, rows.value.length, pin.value, pos))
+const sheet = computed(() => transposed.value ? {
+  width: vertical.value.label + rows.value.length * vertical.value.width + 'px',
+  height: headerHeight + layout.value.fields.length * headerHeight + 'px',
+} : { width: layout.value.width + 'px', height: headerHeight + rows.value.length * rowHeight + 'px' })
+
+// Render the same headers, cells and handlers in either orientation. Keep the
+// original record/field coordinates for selection, edits, copy and export.
+const lines = computed(() => {
+  if (transposed.value) {
+    const { fields, records } = vertical.value
+    return [
+      { index: -1, fields: [], records, cells: [] },
+      ...fields.map(f => ({ index: f.order, fields: [f], records: [], cells: records.map(row => ({ row, f })) })),
+    ]
+  }
+  const fields = columnWindow(layout.value.fields, pos.left, pos.width, pin.value)
+  return [
+    { index: -1, fields, records: [], cells: [] },
+    ...rowWindow(rows.value.length, pos.top, pos.height).map(row =>
+      ({ index: row, fields: [], records: [row], cells: fields.map(f => ({ row, f })) })),
+  ]
+})
 const pinWidth = computed(() => layout.value.fields[0]?.index === pin.value ? layout.value.fields[0].width : 0)
 const hasRows = computed(() => !!props.result.rows.length)
 const writable = computed(() => !props.projected && baseTable(props.table)
@@ -199,19 +225,37 @@ function place(point: Point, extend = false, reveal: boolean | 'row' = false) {
   const col = Math.max(0, Math.min(layout.value.fields.length - 1, point.col))
   if (!extend) anchor.value = { row, col }
   focus.value = { row, col }
+  if (reveal) revealFocus(reveal === 'row')
+}
+function revealFocus(rowOnly = false) {
   const el = viewport.value
-  if (!reveal || !el) return
+  if (!el) return
+  const { row, col } = focus.value
   const field = layout.value.fields[col]
-  if (reveal !== 'row' && field && field.index !== pin.value) {
-    const margin = gutter + pinWidth.value
-    if (field.left < el.scrollLeft + margin) el.scrollLeft = field.left - margin
-    else if (field.left + field.width > el.scrollLeft + el.clientWidth)
-      el.scrollLeft = Math.min(field.left - margin, field.left + field.width - el.clientWidth)
+  if (transposed.value) {
+    const { label, width } = vertical.value
+    el.scrollLeft = revealOffset(el.scrollLeft, el.clientWidth, label + row * width, width, label)
+    if (!rowOnly && field && field.index !== pin.value)
+      el.scrollTop = revealOffset(el.scrollTop, el.clientHeight, (col + 1) * headerHeight, headerHeight, pinWidth.value ? 2 * headerHeight : headerHeight)
+  } else {
+    if (!rowOnly && field && field.index !== pin.value)
+      el.scrollLeft = revealOffset(el.scrollLeft, el.clientWidth, field.left, field.width, gutter + pinWidth.value)
+    el.scrollTop = revealOffset(el.scrollTop, el.clientHeight, headerHeight + row * rowHeight, rowHeight, headerHeight)
   }
-  if (row * rowHeight < el.scrollTop) el.scrollTop = row * rowHeight
-  else if ((row + 1) * rowHeight + headerHeight > el.scrollTop + el.clientHeight)
-    el.scrollTop = (row + 1) * rowHeight + headerHeight - el.clientHeight
   measure()
+}
+async function toggleTranspose() {
+  const owner = props.viewOwner ?? props.result
+  transposed.value = !transposed.value
+  if (transposed.value) transposedViews.add(owner)
+  else transposedViews.delete(owner)
+  menu.value = undefined
+  await nextTick()
+  if (!viewport.value) return
+  viewport.value.scrollLeft = viewport.value.scrollTop = 0
+  measure()
+  revealFocus(!!wholeRows.value)
+  viewport.value.focus({ preventScroll: true })
 }
 function select(row: number, col: number, event?: PointerEvent) {
   if (event && event.button !== 0) return
@@ -245,7 +289,17 @@ function whole(col = -1) {
   wholeColumn.value = col >= 0
   explicitCells = !wholeColumn.value
 }
+function lineStyle(index: number) {
+  if (index < 0) return
+  const offset = transposed.value && pinWidth.value && !index ? pos.top : index * (transposed.value ? headerHeight : rowHeight)
+  return { top: headerHeight + offset + 'px' }
+}
+function recordStyle(row: number) {
+  const { label, width } = vertical.value
+  return { left: label + row * width + 'px', width: width + 'px' }
+}
 function fieldStyle(field: LayoutColumn) {
+  if (transposed.value) return { width: vertical.value.label + 'px' }
   return { left: (field.index === pin.value ? pos.left + gutter : field.left) + 'px', width: field.width + 'px' }
 }
 function toggleColumn(index: number) {
@@ -320,7 +374,11 @@ watch([() => props.result, () => props.page], ([result, page], [previous, previo
     place(end, true)
     return
   }
-  if (viewport.value) viewport.value.scrollTop = 0
+  if (viewport.value) {
+    if (transposed.value) viewport.value.scrollLeft = 0
+    else viewport.value.scrollTop = 0
+    measure()
+  }
   place({ row: 0, col: focus.value.col })
   match.value = 0
   if (filter.value) void nextTick(() => find(0))
@@ -408,7 +466,9 @@ function key(e: KeyboardEvent) {
   const ctrl = e.ctrlKey || e.metaKey
   const key = e.key.toLowerCase()
   const target = { ...focus.value }
-  const jumpRows = Math.max(1, Math.floor((pos.height - headerHeight) / rowHeight))
+  const across = transposed.value ? 'row' : 'col'
+  const down = transposed.value ? 'col' : 'row'
+  const jumpRows = Math.max(1, Math.floor((pos.height - headerHeight) / (transposed.value ? headerHeight : rowHeight)))
   if (ctrl && key === 'c') void copy(e.shiftKey ? 'tsv' : 'value')
   else if (ctrl && key === 'a') whole()
   else if (ctrl && key === 'f') toggleFind()
@@ -418,14 +478,17 @@ function key(e: KeyboardEvent) {
   else if (key === 'enter' && !ctrl && hasRows.value) inspecting.value = true
   else if (key === 'f2' && ready.value && !blocked.value && !props.busy && !props.mainBusy) editing.value = 'update'
   else {
-    if (key === 'arrowup') target.row--
-    else if (key === 'arrowdown') target.row++
-    else if (key === 'arrowleft') target.col--
-    else if (key === 'arrowright') target.col++
-    else if (key === 'pageup') target.row -= jumpRows
-    else if (key === 'pagedown') target.row += jumpRows
-    else if (key === 'home') { target.col = 0; if (ctrl) target.row = 0 }
-    else if (key === 'end') { target.col = layout.value.fields.length - 1; if (ctrl) target.row = props.result.rows.length - 1 }
+    if (key === 'arrowup') target[down]--
+    else if (key === 'arrowdown') target[down]++
+    else if (key === 'arrowleft') target[across]--
+    else if (key === 'arrowright') target[across]++
+    else if (key === 'pageup') target[down] -= jumpRows
+    else if (key === 'pagedown') target[down] += jumpRows
+    else if (key === 'home') { target[across] = 0; if (ctrl) target[down] = 0 }
+    else if (key === 'end') {
+      if (!transposed.value || ctrl) target.col = layout.value.fields.length - 1
+      if (transposed.value || ctrl) target.row = props.result.rows.length - 1
+    }
     else return
     if (wholeRows.value && e.shiftKey && target.row !== focus.value.row) selectRow(target.row, e, true)
     else place(target, e.shiftKey, true)
@@ -478,11 +541,16 @@ function draft(direction?: 'ASC' | 'DESC') {
         </button>
         <i />
       </template>
+      <button aria-label="转置结果" :aria-pressed="transposed" :class="{ active: transposed }"
+        :title="transposed ? '恢复表格，每行显示一条记录' : '转置结果，左侧固定字段，每列显示一条记录'" @click="toggleTranspose">
+        <ArrowLeftRight :size="14" />转置
+      </button>
       <button title="搜索列并定位 · Ctrl+G" :class="{ active: columnsOpen }" :aria-expanded="columnsOpen" @click="toggleColumns">
         <Columns3 :size="14" />列<span v-if="hidden.size"> {{ layout.fields.length }}/{{ result.columns.length }}</span>
       </button>
       <button title="查找当前页 · Ctrl+F" aria-label="查找当前页" :class="{ active: showSearch }" @click="toggleFind"><Search :size="15" /></button>
-      <button class="copy-trigger" title="复制与更多操作" @click="menu ? menu = undefined : openMenu($event)"><Copy :size="14" />复制<ChevronDown :size="11" /></button>
+      <button class="copy-trigger" :title="transposed ? '复制与更多操作，复制时按原始行列排列' : '复制与更多操作'"
+        @click="menu ? menu = undefined : openMenu($event)"><Copy :size="14" />复制<ChevronDown :size="11" /></button>
       <button title="查看单元格 · Enter" aria-label="查看单元格" :disabled="!hasRows" @click="inspecting = true"><Maximize2 :size="14" /></button>
       <span class="spacer" />
       <button v-if="writable" :disabled="!ready || busy || mainBusy || transferBusy" title="从 CSV 或 JSON 导入" @click="transfer = 'import'"><Upload :size="14" />导入</button>
@@ -497,12 +565,18 @@ function draft(direction?: 'ASC' | 'DESC') {
       <button aria-label="关闭查找" @click="toggleFind"><X :size="14" /></button>
     </div>
     <div class="grid-body">
-      <div ref="viewport" tabindex="0" role="grid" :aria-rowcount="result.rows.length" :aria-colcount="layout.fields.length"
-        aria-label="查询数据" aria-multiselectable="true" class="viewport" @scroll="measure(); menu = undefined" @keydown="key">
-        <div class="sheet" :style="{ width: layout.width + 'px', height: headerHeight + result.rows.length * rowHeight + 'px' }">
-          <div class="heads" role="row">
-            <button class="gutter corner" title="选择全部 · Ctrl+A" @click="whole()"><Table2 :size="14" /></button>
-            <div v-for="f in visible" :key="f.index" class="field head" role="columnheader" :aria-colindex="f.order+1"
+      <div ref="viewport" tabindex="0" role="grid" :aria-rowcount="transposed ? layout.fields.length : result.rows.length"
+        :aria-colcount="transposed ? result.rows.length : layout.fields.length" :aria-label="transposed ? '转置查询数据' : '查询数据'"
+        aria-multiselectable="true" class="viewport" @scroll="measure(); menu = undefined" @keydown="key">
+        <div class="sheet" :class="{ transposed }" :style="sheet">
+          <div v-for="line in lines" :key="line.index" role="row" :aria-rowindex="line.index >= 0 ? line.index + 1 : undefined"
+            :class="line.index < 0 ? 'heads' : ['data-row', { even: line.index % 2 === 1, frozen: transposed && !line.index && pinWidth }]"
+            :style="lineStyle(line.index)">
+            <button v-if="line.index < 0" class="gutter corner" title="选择全部 · Ctrl+A" :style="transposed ? { width: vertical.label + 'px' } : undefined"
+              @click="whole()"><Table2 :size="14" /><span v-if="transposed">字段</span></button>
+            <span v-if="line.index < 0 && transposed && !hasRows" class="empty">没有匹配的行</span>
+            <div v-for="f in line.fields" :key="f.index" class="field head" :role="transposed ? 'rowheader' : 'columnheader'"
+              :aria-colindex="transposed ? undefined : f.order+1"
               :aria-sort="!directionOf(f, true) ? 'none' : directionOf(f, true) === 'ASC' ? 'ascending' : 'descending'"
               :class="{ pinned: f.index === pin, marked: selectedCount && f.order >= range.left && f.order <= range.right }"
               :style="fieldStyle(f)" :title="[f.column.name, f.column.type, byName.get(f.column.name)?.comment].filter(Boolean).join(' · ')"
@@ -518,20 +592,19 @@ function draft(direction?: 'ASC' | 'DESC') {
                 <ArrowUp v-else-if="directionOf(f) === 'ASC'" :size="14" />
                 <ArrowDown v-else :size="14" />
               </button>
-              <div class="resize" title="拖动调整列宽，双击自适应" @click.stop
+              <div v-if="!transposed" class="resize" title="拖动调整列宽，双击自适应" @click.stop
                 @pointerdown.stop.prevent="resizing = { index: f.index, width: f.width, origin: $event.clientX }"
                 @dblclick.stop="widths[f.index] = measuredWidth(f.column, result.rows, f.index, 780)" />
             </div>
-          </div>
-          <div v-for="row in rowIds" :key="row" role="row" :aria-rowindex="row+1" class="data-row"
-            :style="{ top: headerHeight + row * rowHeight + 'px' }" :class="{ even: row % 2 === 1 }">
-            <button class="gutter" :class="{ marked: rowMarked(row) }" :aria-label="'选择第 ' + (row + 1) + ' 行'"
+            <button v-for="row in line.records" :key="row" class="gutter" :class="{ marked: rowMarked(row) }"
+              :role="transposed ? 'columnheader' : undefined" :aria-colindex="transposed ? row+1 : undefined"
+              :style="transposed ? recordStyle(row) : undefined" :aria-label="'选择第 ' + (row + 1) + ' 行'"
               :aria-pressed="rowMarked(row) && range.left === 0 && range.right === layout.fields.length - 1"
               title="选择整行 · Shift 连选 · Ctrl / ⌘ 加选或取消"
-              @click="selectRow(row, $event)" @contextmenu.prevent="(wholeColumn || !rowMarked(row)) && selectRow(row, $event); openMenu($event)">{{ row + 1 }}</button>
-            <div v-for="f in visible" :key="f.index" role="gridcell" :aria-colindex="f.order+1" class="field value"
-              :aria-selected="cellMarked(row, f.order)" :style="fieldStyle(f)"
-              :class="{ pinned: f.index === pin, current: focus.row === row && focus.col === f.order, nil: rows[row][f.index] === null,
+              @click="selectRow(row, $event)" @contextmenu.prevent="(wholeColumn || !rowMarked(row)) && selectRow(row, $event); openMenu($event)">{{ transposed ? '第 ' + (row + 1) + ' 行' : row + 1 }}</button>
+            <div v-for="{ row, f } in line.cells" :key="transposed ? row : f.index" role="gridcell" :aria-colindex="transposed ? row+1 : f.order+1" class="field value"
+              :aria-selected="cellMarked(row, f.order)" :style="transposed ? recordStyle(row) : fieldStyle(f)"
+              :class="{ pinned: !transposed && f.index === pin, current: focus.row === row && focus.col === f.order, nil: rows[row][f.index] === null,
                 found: filter && (rows[row][f.index] ?? 'NULL').toLowerCase().includes(filter.toLowerCase()) }"
               @pointerdown.prevent="select(row, f.order, $event)" @pointerenter="dragging && place({ row, col: f.order }, true)"
               @contextmenu.prevent="openMenu($event, row, f.order)" @dblclick="inspecting = true">
@@ -539,7 +612,7 @@ function draft(direction?: 'ASC' | 'DESC') {
             </div>
           </div>
         </div>
-        <div v-if="!hasRows" class="empty">查询完成，没有匹配的行</div>
+        <div v-if="!hasRows && !transposed" class="empty">查询完成，没有匹配的行</div>
       </div>
       <aside v-if="columnsOpen" class="navigator">
         <div class="find">
@@ -564,7 +637,8 @@ function draft(direction?: 'ASC' | 'DESC') {
                 <small>{{ item.column.type }} {{ byName.get(item.column.name)?.comment }}</small>
               </button>
               <button title="复制列名" aria-label="复制列名" @click="copy('header', item.column.name)"><Copy :size="12" /></button>
-              <button :title="pin === item.index ? '取消固定' : '固定到最左侧'" aria-label="固定到最左侧" @click="togglePin(item.index)">
+              <button :title="pin === item.index ? '取消固定' : transposed ? '固定到顶部' : '固定到最左侧'"
+                :aria-label="transposed ? '固定到顶部' : '固定到最左侧'" @click="togglePin(item.index)">
                 <PinOff v-if="pin === item.index" :size="13" /><Pin v-else :size="13" />
               </button>
             </div>
@@ -733,6 +807,18 @@ function draft(direction?: 'ASC' | 'DESC') {
   background: #f7f8fb; border-radius: 0; color: #768199;
 }
 .db-grid button.corner { justify-content: center; background: #f0f2f8; }
+.transposed .data-row { height: 40px; }
+.transposed .data-row.frozen { z-index: 3; box-shadow: 0 2px 4px #20254815; }
+.transposed .field.head {
+  position: sticky; left: 0; top: auto; z-index: 2; background: #f7f8fb;
+  border-bottom: 1px solid #e3e7f0; border-right-color: #d4d9e8; box-shadow: 2px 0 4px #20254809;
+}
+.transposed .value { line-height: 39px; }
+.db-grid .transposed button.gutter { font-size: 12px; font-weight: 600; justify-content: flex-start; color: #505b74; }
+.db-grid .transposed button.gutter:not(.corner) { position: absolute; top: 0; z-index: 1; background: #f4f6fa; }
+.db-grid .transposed button.gutter:not(.corner):hover { background: #eeebff; }
+.db-grid .transposed button.gutter:not(.corner).marked, .transposed .head.marked { background: #ebe9ff; color: #5343be; }
+.transposed .empty { padding: 0 9px; }
 .db-grid button.gutter.marked, .head.marked { background: #ebe9ff; color: #5343be; }
 .value {
   line-height: 27px; font-family: "Cascadia Mono", Consolas, "Microsoft YaHei", monospace;

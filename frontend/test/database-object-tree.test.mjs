@@ -5,6 +5,7 @@ import { setImmediate as settle } from 'node:timers/promises'
 import { databaseComponent, mountClient } from '../test-support/database-client.mjs'
 import { engineNames, metadataTemplate, nativeEngine } from '../src/database/engineTemplate.ts'
 import { objectFolders } from '../src/database/objectFolders.ts'
+import { redisKeyRows } from '../src/database/redisKeyTree.ts'
 
 const table = { type: 'TABLE', name: 'books', schema: 'public', catalog: 'library', comment: '' }
 const connection = (sessionId, kinds) => ({
@@ -38,6 +39,7 @@ async function mount(t, request, props = {}, visible = shallowRef(true)) {
   const Browser = await databaseComponent(t, 'ObjectBrowser', {
     '../studio': 'export const copyText = () => {}, errorText = e => e.message',
     './TableDesigner.vue': 'export default "table-designer"',
+    './NativeCreateDialog.vue': 'import { h } from "vue"; export default props => h("native-create", props)',
     './ScopePicker.vue': 'export default "scope-picker"',
     // Keep the context menu accessible without an Element Plus popup portal.
     'element-plus': `export const ElDropdown = (_, { slots }) => [slots.default(), slots.dropdown()],
@@ -285,6 +287,36 @@ test('ClickHouse dictionaries are scoped to a database while disks belong to the
   assert.deepEqual(calls, [['objects', 'DICTIONARY', 'dev', ''], ['objects', 'DISK', undefined, undefined]])
 })
 
+test('native creation opens the clicked database folder and refreshes only its collection page', async t => {
+  const session = reactive({
+    profile: { name: 'mongo', engine: 'mongodb', database: 'books' },
+    connection: { sessionId: 'm', catalog: 'books', schema: '', metadata: {
+      kinds: ['COLLECTION', 'MONGO VIEW'], namespaces: [{ kind: 'DATABASE', field: 'catalog', selectable: true }],
+    } },
+  })
+  const calls = []
+  const { button, all, role } = await mount(t, async req => {
+    calls.push([req.objectType, req.catalog, req.table])
+    return { objects: [{ type: 'COLLECTION', name: req.table || 'old', catalog: req.catalog }], more: !req.table }
+  }, { session, createNative: async () => {}, initiallyCollapsed: true })
+  all().find(el => el.type === 'scope-picker').props['onUpdate:modelValue'](['books', 'archive'])
+  await settle()
+  const groups = all().filter(el => el.type === 'button' && el.props['aria-label'] === 'Database Objects')
+  await click(groups[1])
+  assert.ok(button('创建集合'))
+  await click(button('创建集合 · archive'))
+  const dialog = () => all().find(el => el.type === 'native-create')
+  for (let i = 0; !dialog() && i < 40; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.deepEqual(dialog().props.target, { engine: 'mongodb', sessionId: 'm', catalog: 'archive' })
+  await dialog().props.onCreated('new')
+  assert.deepEqual(calls, [['COLLECTION', 'archive', undefined], ['COLLECTION', 'archive', 'new']])
+  assert.equal(role('treeitem')[0].props['aria-selected'], true)
+  assert.equal(groups[0].props['aria-expanded'], false)
+  session.connection.readOnly = true
+  await settle()
+  assert.ok(!button('创建集合') && !button('创建集合 · archive'))
+})
+
 test('MongoDB views are listed as objects, offered for completion and opened with a scoped find command', async t => {
   const calls = [], commands = []
   let hints
@@ -306,6 +338,86 @@ test('MongoDB views are listed as objects, offered for completion and opened wit
   assert.deepEqual(hints, [view])
   role('treeitem')[0].props.onDblclick({})
   assert.deepEqual(commands, [{ find: 'published', filter: {}, limit: 100, $db: 'books' }])
+})
+
+test('Redis search opens matching prefixes and preserves empty key segments without changing the underlying object', () => {
+  const entries = ['', ':', ':account::', 'account', 'account:1', 'a:'.repeat(10000)].map((name, i) =>
+    ({ id: String(i), object: { type: 'KEY', name, catalog: '0' } }))
+  const rows = redisKeyRows(entries, new Set(), true)
+  const leaf = name => rows.find(row => row.object?.name === name)
+  assert.equal(leaf(':account::').depth, 3)
+  assert.equal(leaf(':account::').label, '（空）')
+  assert.equal(rows[leaf(':account::').parent].prefix, ':account::')
+  assert.equal(rows[leaf(':').parent].label, '（空）')
+  assert.equal(leaf('account:1').label, '1')
+  assert.equal(leaf('account').depth, 0)
+  assert.ok(rows.length < 50)
+  assert.ok(entries.every(entry => leaf(entry.object.name).object === entry.object))
+  const prefix = rows.find(row => row.prefix === 'account:')
+  const hidden = redisKeyRows(entries, new Set([prefix.id]), true)
+  assert.ok(!hidden.some(row => row.object?.name === 'account:1'))
+})
+
+test('Redis prefixes merge SCAN pages, navigate visible rows and isolate the same key in two databases', async t => {
+  const session = reactive({
+    profile: { engine: 'redis', database: '0' },
+    connection: { sessionId: 'r', catalog: '0', schema: '', metadata: {
+      kinds: ['KEY'], namespaces: [{ kind: 'DATABASE', field: 'catalog', selectable: true }],
+    } },
+  })
+  const calls = [], commands = [], inserts = []
+  let hints
+  const { all, role, folders, button, focused, content } = await mount(t, async req => {
+    calls.push([req.catalog, req.offset])
+    const names = req.offset ? ['user:1', 'user:2'] : ['user', 'user:1', 'user::name']
+    return { objects: names.map(name => ({ type: 'KEY', name, comment: 'string', catalog: req.catalog, schema: '' })), more: !req.offset }
+  }, { session, onCommand: text => commands.push(text), onUpdate: values => { hints = values }, onInsert: name => inserts.push(name) })
+  const picker = all().find(el => el.type === 'scope-picker')
+  picker.props['onUpdate:modelValue'](['0', '3'])
+  await settle()
+  for (const el of all().filter(el => el.type === 'button' && el.props['aria-label'] === 'Database Objects')) await click(el)
+  assert.deepEqual(calls, [])
+  await click(folders()[0])
+  await click(folders()[1])
+  const rows = name => role('treeitem').filter(el => el.props['aria-label'] === name)
+  const key = async (el, key) => {
+    el.parentElement = { querySelectorAll: () => el.parent.children.filter(row => row.props.role === 'treeitem') }
+    for (const handler of [el.props.onKeydown].flat()) handler({ key, target: el, currentTarget: el, preventDefault() {} })
+    await settle()
+  }
+  assert.equal(rows('user · string').length, 2)
+  const [first, second] = rows('键前缀 user:')
+  await key(first, 'ArrowRight')
+  assert.equal(first.props['aria-expanded'], true)
+  assert.equal(second.props['aria-expanded'], false)
+  await key(first, 'ArrowRight')
+  const nested = rows('键前缀 user::')[0]
+  assert.equal(focused(), nested)
+  await key(nested, 'Enter')
+  await key(nested, 'ArrowDown')
+  const item = rows('user::name · string')[0]
+  assert.equal(focused(), item)
+  assert.equal(item.props['aria-level'], 3)
+  assert.match(content(item), /^name/)
+  await key(item, 'Enter')
+  await click(button('插入对象名'))
+  assert.deepEqual(inserts, ['user::name'])
+  assert.deepEqual(commands, ['@0 GET "user::name"'])
+  await key(item, 'ArrowLeft')
+  assert.equal(focused(), nested)
+  await click(button('加载更多键'))
+  assert.deepEqual(calls, [['0', 0], ['3', 0], ['0', 3]])
+  assert.equal(rows('user:1 · string').length, 1)
+  assert.equal(rows('user:2 · string').length, 1)
+  assert.equal(item.props['aria-selected'], true)
+  assert.equal(hints.length, 7)
+  assert.ok(hints.every(h => h.type === 'KEY'))
+  await click(second)
+  rows('user:1 · string')[1].props.onDblclick({})
+  assert.equal(commands.at(-1), '@3 GET "user:1"')
+  await click(button('刷新「键」'))
+  assert.equal(rows('user:2 · string').length, 0)
+  assert.equal(hints.length, 6)
 })
 
 test('only negotiated routine definitions open a DDL tab and carry the selected overload', async t => {

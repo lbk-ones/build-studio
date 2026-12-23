@@ -142,7 +142,8 @@ watch(() => result.value?.id, () => {
       <details><summary>查看提交的 SQL</summary><pre>{{ result.sql }}</pre></details>
     </div>
     <div v-else-if="data?.columns.length && page" class="grid-host">
-      <DataGrid ref="grid" :key="result.id" :result="data" :profile="session.profile" :session-id="session.connection.sessionId" :main-busy="mainBusy" :transfer-busy="!!session.busy"
+      <DataGrid ref="grid" :key="result.id" :view-owner="tab.kind === 'table' ? tab : result"
+        :result="data" :profile="session.profile" :session-id="session.connection.sessionId" :main-busy="mainBusy" :transfer-busy="!!session.busy"
         :table="tab.kind === 'table' && !changedDialect ? tab.table : undefined" :description="tab.description"
         :loading-columns="tab.loadingColumns" :columns-error="tab.columnsError"
         :previous-session="!!tab.tableSessionId && tab.tableSessionId !== session.connection.sessionId"

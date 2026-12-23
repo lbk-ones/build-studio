@@ -6,6 +6,8 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"build-studio/internal/agentwire"
@@ -77,7 +79,15 @@ func (m *mongoAdapter) run(ctx context.Context, q p.DBRequest, ro bool) (p.DBRes
 		} else if q.ObjectType != "COLLECTION" {
 			return res, unsupported
 		}
-		list, err := m.client.Database(q.Catalog).ListCollectionNames(ctx, bson.D{{Key: "type", Value: kind}})
+		filter := bson.D{{Key: "type", Value: kind}}
+		opts := options.ListCollections()
+		if q.Table != "" {
+			// A name check only needs objects visible to the caller. Avoid
+			// enumerating an entire database before creating a collection.
+			filter = append(filter, bson.E{Key: "name", Value: q.Table})
+			opts.SetAuthorizedCollections(true)
+		}
+		list, err := m.client.Database(q.Catalog).ListCollectionNames(ctx, filter, opts)
 		return names(q, list), err
 	}
 	// Ordered BSON preserves the command name, sort order and extended JSON types.
@@ -88,7 +98,7 @@ func (m *mongoAdapter) run(ctx context.Context, q p.DBRequest, ro bool) (p.DBRes
 	for i, e := range cmd {
 		if e.Key == "$db" {
 			db, ok := e.Value.(string)
-			if !ok || db == "" || i == 0 {
+			if !ok || strings.TrimSpace(db) == "" || strings.ContainsRune(db, 0) || i == 0 {
 				return res, errors.New("请在命令名之后指定 $db")
 			}
 			q.Catalog = db
@@ -98,7 +108,7 @@ func (m *mongoAdapter) run(ctx context.Context, q p.DBRequest, ro bool) (p.DBRes
 	}
 	for _, e := range cmd {
 		if e.Key == "$db" {
-			return res, unsupported
+			return res, errors.New("MongoDB 命令只能指定一次 $db")
 		}
 	}
 	switch cmd[0].Key {
@@ -154,23 +164,37 @@ func (m *mongoAdapter) run(ctx context.Context, q p.DBRequest, ro bool) (p.DBRes
 		out.Truncated = res.Truncated
 		return out, cur.Err()
 	default:
-		raw, err := db.RunCommand(ctx, cmd).Raw()
-		if err != nil {
-			return res, err
-		}
-		doc, err := mongoJSON(raw)
-		if err != nil {
-			return res, err
-		}
-		if doc["writeErrors"] != nil || doc["writeConcernError"] != nil {
-			return res, errors.New(raw.String())
-		}
-		res = documents([]map[string]any{doc})
-		if n, ok := doc["n"].(json.Number); ok {
-			res.Affected, _ = n.Int64()
-		}
-		return res, nil
+		return mongoCommandReply(db.RunCommand(ctx, cmd))
 	}
+}
+
+// RunCommand may return a write concern failure as a driver error or
+// inside an otherwise successful command document. Never retry the write.
+func mongoCommandReply(result *mongo.SingleResult) (p.DBResponse, error) {
+	var res p.DBResponse
+	raw, err := result.Raw()
+	var write mongo.WriteException
+	if errors.As(err, &write) && write.WriteConcernError != nil {
+		return res, fmt.Errorf("MongoDB 未确认写入结果，请核对后再重试：%w", err)
+	}
+	if err != nil {
+		return res, err
+	}
+	doc, err := mongoJSON(raw)
+	if err != nil {
+		return res, err
+	}
+	if doc["writeErrors"] != nil {
+		return res, errors.New(raw.String())
+	}
+	if doc["writeConcernError"] != nil || !result.Acknowledged {
+		return res, fmt.Errorf("MongoDB 未确认写入结果，请核对后再重试：%s", raw.String())
+	}
+	res = documents([]map[string]any{doc})
+	if n, ok := doc["n"].(json.Number); ok {
+		res.Affected, _ = n.Int64()
+	}
+	return res, nil
 }
 
 func mongoJSON(raw bson.Raw) (map[string]any, error) {

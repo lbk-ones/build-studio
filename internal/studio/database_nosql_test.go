@@ -3,6 +3,7 @@ package studio
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,86 @@ import (
 	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 )
+
+// Test the same explicit create commands as the object browser, including
+// an empty index/collection that must be visible before the first document.
+func TestNativeCreateObject(t *testing.T) {
+	cfg := databaseServerFixture(t, "")
+	if cfg.Probe != "" || cfg.ReadOnly || (cfg.Engine != "mongodb" && cfg.Engine != "elasticsearch") {
+		t.Skip("requires a writable MongoDB or Elasticsearch test service")
+	}
+	s, node, _ := databaseTestAgent(t, agentruntime.DatabaseConfig{
+		Enabled: true, AllowedHosts: []string{net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))},
+	})
+	for _, target := range []string{agentruntime.LocalDatabaseID, node} {
+		t.Run(target, func(t *testing.T) {
+			_, opened := connectTestDatabase(t, s, target, cfg)
+			ro := cfg
+			ro.ReadOnly = true
+			_, restricted := connectTestDatabase(t, s, target, ro)
+			run := func(req p.DBRequest) p.DBResponse {
+				t.Helper()
+				res, err := s.DatabaseRun(t.Context(), opened.SessionID, req)
+				if err != nil || res.Error != "" {
+					t.Fatalf("%s: %v %s", req.Action, err, res.Error)
+				}
+				return res
+			}
+			for _, custom := range []bool{false, true} {
+				name := "bs_create_" + p.ID()[:16] + "_测试"
+				path := "/" + url.PathEscape(name)
+				kind, create, drop, duplicate := "ES INDEX", "PUT "+path+"\n{}", "DELETE "+path, "resource_already_exists_exception"
+				catalog := opened.Catalog
+				if cfg.Engine == "mongodb" {
+					kind, duplicate = "COLLECTION", "NamespaceExists"
+					if cfg.Catalog != "" {
+						catalog = cfg.Catalog
+					}
+					options := ""
+					if custom {
+						options = `"validator":{"value":{"$type":"number"}},`
+					}
+					create = fmt.Sprintf(`{"create":%q,%s"$db":%q}`, name, options, catalog)
+					drop = fmt.Sprintf(`{"drop":%q,"$db":%q}`, name, catalog)
+				} else if custom {
+					create = "PUT " + path + "\n" + `{"settings":{"number_of_shards":1,"number_of_replicas":0},"mappings":{"properties":{"value":{"type":"keyword"}}}}`
+				}
+				list := p.DBRequest{Action: "objects", Catalog: catalog, ObjectType: kind, Table: name}
+				if len(run(list).Objects) != 0 {
+					t.Fatalf("unexpected existing test object %s", name)
+				}
+				for action, session := range map[string]string{"nativeRead": opened.SessionID, "query": restricted.SessionID} {
+					res, err := s.DatabaseRun(t.Context(), session, p.DBRequest{Action: action, SQL: create})
+					if !strings.Contains(fmt.Sprint(err)+res.Error, "只读") {
+						t.Fatalf("%s should refuse create: %v %s", action, err, res.Error)
+					}
+				}
+				req := p.DBRequest{Action: "query", SQL: create}
+				run(req)
+				defer run(p.DBRequest{Action: "query", SQL: drop})
+				objects := run(list).Objects
+				if len(objects) != 1 || objects[0].Name != name || objects[0].Catalog != catalog {
+					t.Fatalf("created object missing from %q: %+v", catalog, objects)
+				}
+				if catalog != opened.Catalog {
+					list.Catalog = opened.Catalog
+					if len(run(list).Objects) != 0 {
+						t.Fatal("created a collection in the connection default database")
+					}
+				}
+				if cfg.Engine == "mongodb" {
+					// Identical create commands are idempotent on MongoDB 7.
+					// Incompatible options must still surface the server error.
+					req.SQL = fmt.Sprintf(`{"create":%q,"capped":true,"size":4096,"$db":%q}`, name, catalog)
+				}
+				res, err := s.DatabaseRun(t.Context(), opened.SessionID, req)
+				if !strings.Contains(fmt.Sprint(err)+res.Error, duplicate) {
+					t.Errorf("duplicate create not reported: %v %s", err, res.Error)
+				}
+			}
+		})
+	}
+}
 
 // Use only disposable services. The fixture database/bucket must exist.
 func TestNativeDatabase(t *testing.T) {

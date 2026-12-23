@@ -62,10 +62,32 @@ export function columnWindow(fields: LayoutColumn[], left: number, width: number
   return out
 }
 
-export function rowWindow(count: number, top: number, height: number) {
-  const start = Math.max(0, Math.floor(top / rowHeight) - 5)
-  const limit = Math.min(count, Math.ceil((top + height) / rowHeight) + 5)
+export function rowWindow(count: number, top: number, height: number, size = rowHeight, overscan = 5) {
+  const start = Math.max(0, Math.floor(top / size) - overscan)
+  const limit = Math.min(count, Math.ceil((top + height) / size) + overscan)
   return Array.from({ length: Math.max(0, limit - start) }, (_, i) => i + start)
+}
+
+// Tile the available width with complete records, expanding single records
+// to fill the space. Only the two visible index ranges are transposed.
+export function transposedLayout(fields: LayoutColumn[], count: number, pin: number,
+  pos: { left: number; top: number; width: number; height: number }) {
+  const label = Math.min(210, Math.max(108, Math.round(pos.width * 0.28)))
+  const space = Math.max(0, pos.width - label)
+  const slots = Math.max(1, Math.min(count, Math.floor(space / 180)))
+  const width = Math.max(132, Math.floor(space / slots))
+  const indexes = rowWindow(fields.length, pos.top, pos.height, headerHeight)
+  if (indexes[0] > 0 && fields[0]?.index === pin) indexes.unshift(0)
+  return {
+    label, width, fields: indexes.map(index => fields[index]),
+    records: rowWindow(count, pos.left, space, width, 2),
+  }
+}
+
+export function revealOffset(scroll: number, viewport: number, start: number, size: number, fixed: number) {
+  if (start < scroll + fixed) return Math.max(0, start - fixed)
+  if (start + size > scroll + viewport) return Math.max(0, Math.min(start - fixed, start + size - viewport))
+  return scroll
 }
 
 export function numericColumn(column: Column) {

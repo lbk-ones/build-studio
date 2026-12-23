@@ -1,32 +1,36 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
-  Check, ChevronLeft, ChevronRight, Copy, DatabaseZap, FileCode2, Folder, FolderOpen, ListTree, LoaderCircle, Code2,
-  FoldVertical, Info, LocateFixed, MousePointer2, RefreshCw, Search, Server, SquareSigma, Table2, TableProperties, View, X,
+  Check, ChevronLeft, ChevronRight, Copy, DatabaseZap, FileCode2, Folder, FolderOpen, KeyRound, ListTree, LoaderCircle, Code2,
+  FoldVertical, Info, LocateFixed, MousePointer2, Plus, RefreshCw, Search, Server, SquareSigma, Table2, TableProperties, View, X,
 } from 'lucide-vue-next'
 import { copyText, errorText } from '../studio'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { DBObject, Request, Response } from './api'
 import { previewCommand } from './nativeCommands'
+import type { NativeCreate, NativeCreateTarget } from './nativeCreate'
 import { nativeEngine } from './engineTemplate'
 import { baseTable, objectKey, qualified, scopeNames, sqlEngine, tableSQL, viewKind } from './dialect'
 import type { Detail, Session } from './workspace'
 import { browserScope, lookupScope, relationFolder } from './objectFolders'
-import { capabilities, catalogObject, changeLevel, contextFor, type CatalogObject, type Scope } from './metadata'
+import { capabilities, catalogObject, changeLevel, contextFor, type Scope } from './metadata'
 import ObjectMembers from './ObjectMembers.vue'
 import NamespaceBranch from './NamespaceBranch.vue'
 import ScopePicker from './ScopePicker.vue'
 import DbEngineIcon from './DbEngineIcon.vue'
 import { browserLevels, scopeSelection } from './scopeSelection'
 import { createFolders, listCatalogs, objectTree, scopePath, type Branch, type FolderState } from './objectTree'
+import { redisKeyRows, type ObjectRow } from './redisKeyTree'
 
 const TableDesigner = defineAsyncComponent(() => import('./TableDesigner.vue'))
+const NativeCreateDialog = defineAsyncComponent(() => import('./NativeCreateDialog.vue'))
 const props = withDefaults(defineProps<{
   visible?: boolean
   initiallyCollapsed?: boolean
   session: Session
   revision: number
   request: (req: Request) => Promise<Response>
+  createNative?: (op: NativeCreate) => Promise<void>
   loadDescription: (table: DBObject, force?: boolean) => Promise<Response>
   descriptionFor: (table: DBObject) => Response | undefined
   disabled: boolean
@@ -107,9 +111,9 @@ const tree = computed(() => objectTree(levels.value, scopes.value, catalogs.valu
 const relations = computed(() => catalog.value.kinds.filter(kind => relationFolder({ type: kind })))
 const directory = (item: DBObject) => relationFolder(item, relations.value)
 const expanded = reactive(new Set<string>())
-function toggleMembers(entry: CatalogObject) {
+function toggleExpanded(id: string) {
   hover.value = undefined
-  if (!expanded.delete(entry.id)) expanded.add(entry.id)
+  if (!expanded.delete(id)) expanded.add(id)
 }
 const list = ref<HTMLElement>()
 const selected = shallowRef<DBObject>()
@@ -128,9 +132,59 @@ function preview(event: Event, item: DBObject) {
 }
 const isRelation = computed(() => selected.value && !!directory(selected.value))
 const search = ref('')
+const isKeyFolder = (folder: FolderState) => engine === 'redis' && folder.kind === 'KEY'
+const keyRows = computed(() => new Map(folders.filter(folder => isKeyFolder(folder) && folder.open)
+  .map(folder => [folder, redisKeyRows(folder.entries, expanded, !!search.value.trim())])))
+const visibleRows = (folder: FolderState): ObjectRow[] => isKeyFolder(folder) ? keyRows.value.get(folder)! : folder.entries
+function rowTabIndex(folder: FolderState, index: number, item?: DBObject) {
+  if (item && item === selected.value) return 0
+  return index === 0 && (!selected.value || !visibleRows(folder).some(row => row.object === selected.value)) ? 0 : -1
+}
 const loading = computed(() => catalogLoading.value || folders.some(f => f.loading))
 const canCollapse = computed(() => !!openGroups.size || folders.some(f => f.open))
 const designing = ref(false)
+const creating = shallowRef<{ folder: FolderState, target: NativeCreateTarget }>()
+const createKind = computed(() => {
+  if (!props.createNative || props.session.connection.readOnly || props.session.profile.readOnly) return
+  if (engine === 'mongodb') return 'COLLECTION'
+  if (engine === 'elasticsearch') return 'ES INDEX'
+})
+const createLabel = engine === 'mongodb' ? '创建集合' : '创建索引'
+const createFolder = computed(() => folders.find(f => f.kind === createKind.value && f.owner === scope.value))
+
+function startCreate(folder: FolderState) {
+  if (props.disabled || props.busy || folder.loading || folder.kind !== createKind.value ||
+      (engine !== 'mongodb' && engine !== 'elasticsearch')) return
+  const { sessionId, catalog } = props.session.connection
+  creating.value = { folder, target: { engine, sessionId, catalog: folder.owner?.catalog || catalog || '' } }
+}
+
+async function created(name: string) {
+  const location = creating.value
+  creating.value = undefined
+  // Let the command job release the connection before refreshing this folder.
+  await nextTick()
+  if (!location || location.target.sessionId !== props.session.connection.sessionId) return
+  const { folder } = location
+  if (!folders.includes(folder)) return
+  revealPath(folder.owner)
+  for (const node of tree.value.nodes.values()) {
+    if (node.kind === 'GROUP' && node.folders.includes(folder)) openGroups.add(node.id)
+  }
+  folder.exact = ''
+  await reloadFolder(folder)
+  const match = () => folder.entries.find(entry => entry.object.name === name)
+  // Locate a new object beyond page one without clearing another branch's search.
+  if (!folder.problem && !match() && folders.includes(folder) && (folder.more || search.value.trim())) {
+    folder.exact = name
+    await load(folder)
+  }
+  const item = match()
+  if (!item || !folders.includes(folder)) return
+  select(item.object)
+  await nextTick()
+  list.value?.querySelector('.object-row[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+}
 const pageSize = 100
 const hints = new Map<string, { owner: Scope, table: DBObject }>()
 const copied = ref(false)
@@ -199,11 +253,12 @@ async function load(folder: FolderState, start = 0) {
       table: folder.exact || undefined,
     })
     if (!current()) return
-    for (const entry of folder.entries) {
+    const appendKeys = isKeyFolder(folder) && start > 0
+    if (!appendKeys) for (const entry of folder.entries) {
       expanded.delete(entry.id)
       if (entry.object === selected.value) selected.value = undefined
     }
-    if (!start) folder.previous = []
+    if (!start || appendKeys) folder.previous = []
     else if (start > folder.offset) folder.previous.push(folder.offset)
     else folder.previous.pop()
     folder.offset = start
@@ -212,7 +267,16 @@ async function load(folder: FolderState, start = 0) {
     folder.end = start + response.objects.length
     folder.more = response.more && folder.end > start
     const objects = folder.relation ? response.objects.filter(item => directory(item) === folder.kind) : response.objects
-    folder.entries = objects.map(item => catalogObject(levels.value, item, catalog.value.globalCategory(item.type)))
+    const entries = objects.map(item => catalogObject(levels.value, item, catalog.value.globalCategory(item.type)))
+    if (appendKeys) {
+      // SCAN may repeat keys. Advance by the raw page length above, but
+      // merge the visible tree by identity without replacing selected rows.
+      const seen = new Set(folder.entries.map(entry => entry.id))
+      for (const entry of entries) if (!seen.has(entry.id)) {
+        seen.add(entry.id)
+        folder.entries.push(entry)
+      }
+    } else folder.entries = entries
     folder.loaded = true
     if (folder.owner && (folder.relation || native)) publishHints(folder.owner, objects)
   } catch (error) {
@@ -467,11 +531,21 @@ async function copyName() {
   } catch (error) { emit('error', errorText(error)) }
 }
 function selectRelative(event: KeyboardEvent, folder: FolderState, index: number) {
-  const next = index + (event.key === 'ArrowDown' ? 1 : -1)
-  if (!folder.entries[next]) return
-  select(folder.entries[next].object)
+  const rows = visibleRows(folder)
+  const row = rows[index]
+  let next = index + (event.key === 'ArrowDown' ? 1 : -1)
+  if (event.key === 'ArrowRight') {
+    if (!row.open) return toggleExpanded(row.id)
+    next = index + 1
+  } else if (event.key === 'ArrowLeft') {
+    if (row.open) return toggleExpanded(row.id)
+    next = row.parent ?? -1
+  }
+  const target = rows[next]
+  if (!target) return
+  if (target.object) select(target.object)
   const el = event.currentTarget as HTMLElement
-  el.parentElement?.querySelectorAll<HTMLElement>('.object-row')[next]?.focus()
+  el.parentElement?.querySelectorAll<HTMLElement>(':scope > .object-row')[next]?.focus()
 }
 
 function openSearchFolders() {
@@ -494,6 +568,7 @@ watch([() => props.session.connection, () => props.revision], ([info], old) => {
   catalogLoading.value = catalogsLoaded = false
   catalogProblem.value = ''
   if (info !== old?.[0]) {
+    creating.value = undefined
     revealPath()
     openGroups.clear()
     catalogs.value = []
@@ -526,6 +601,8 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
         <button v-if="!native && !session.connection.readOnly && !session.profile.readOnly" title="新建表，生成 SQL 预览" aria-label="新建表" class="db-btn" :disabled="disabled || (!!parent && !nameOf(scope))" @click="designing = true">
           <TableProperties :size="14" />
         </button>
+        <button v-if="createFolder" class="db-btn" :title="createLabel" :aria-label="createLabel"
+          :disabled="disabled || busy || createFolder.loading" @click="startCreate(createFolder)"><Plus :size="15" /></button>
         <button title="刷新对象和结构缓存" aria-label="刷新对象" class="db-btn" :disabled="busy || loading" @click="emit('refresh')">
           <LoaderCircle v-if="loading" class="db-spin" :size="14" /><RefreshCw v-else :size="14" />
         </button>
@@ -569,8 +646,11 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
                   <button class="folder" :aria-expanded="folder.open" title="单击展开或收起，右键刷新此目录" @click="toggle(folder)">
                     <ChevronRight :size="13" class="caret" /><component :is="folder.open ? FolderOpen : Folder" :size="15" />
                     {{ folder.label }}<span v-if="folder.global" class="folder-scope">{{ folder.global === 'server' ? '管理' : '存储' }}</span>
-                    <small v-if="folder.loaded">{{ folder.end }}{{ folder.more ? '+' : '' }}</small>
+                    <small v-if="folder.loaded">{{ isKeyFolder(folder) ? folder.entries.length : folder.end }}{{ folder.more ? '+' : '' }}</small>
                   </button>
+                  <button v-if="folder.kind === createKind" class="db-btn create-object" :title="createLabel"
+                    :aria-label="[createLabel, folder.owner?.catalog].filter(Boolean).join(' · ')"
+                    :disabled="disabled || busy || folder.loading" @click.stop="startCreate(folder)"><Plus :size="14" /></button>
                   <button class="db-btn refresh-folder" :title="'刷新「' + folder.label + '」'" :aria-label="'刷新「' + folder.label + '」'"
                     :disabled="busy || folder.loading" :aria-busy="folder.loading" @click.stop="reloadFolder(folder)">
                     <LoaderCircle v-if="folder.loading" class="db-spin" :size="13" /><RefreshCw v-else :size="13" />
@@ -578,6 +658,9 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
                 </div>
                 <template #dropdown>
                   <el-dropdown-menu>
+                    <el-dropdown-item v-if="folder.kind === createKind" :disabled="disabled || busy || folder.loading" @click="startCreate(folder)">
+                      <Plus :size="14" /> {{ createLabel }}
+                    </el-dropdown-item>
                     <el-dropdown-item :disabled="busy || folder.loading" @click="reloadFolder(folder)">
                       <RefreshCw :size="14" /> 刷新「{{ folder.label }}」
                     </el-dropdown-item>
@@ -593,26 +676,39 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
                   <button class="db-btn" :disabled="busy" @click="folder.loaded ? reloadFolder(folder) : load(folder)">重试</button>
                 </div>
                 <div role="tree" :aria-label="folder.label">
-                  <template v-for="({ object: item, id }, i) in folder.entries" :key="folder.relation ? id : id + ':' + i">
-                    <div class="object-row" role="treeitem" :aria-expanded="folder.relation ? expanded.has(id) : undefined"
+                  <template v-for="({ object: item, id, label, depth, prefix, open, count }, i) in visibleRows(folder)"
+                    :key="folder.relation || isKeyFolder(folder) ? id : id + ':' + i">
+                    <div v-if="!item" class="object-row key-prefix" role="treeitem" :aria-expanded="open"
+                      :aria-level="(depth ?? 0) + 1" :style="{ '--key-depth': depth }"
+                      :aria-label="'键前缀 ' + prefix" :title="prefix + ' · 已加载 ' + count + ' 个键'"
+                      :tabindex="rowTabIndex(folder, i)"
+                      @click="toggleExpanded(id)" @keydown.enter.space.self.prevent="toggleExpanded(id)"
+                      @keydown.up.down.left.right.self.prevent="selectRelative($event, folder, i)">
+                      <ChevronRight class="caret" :size="13" /><component :is="open ? FolderOpen : Folder" :size="14" />
+                      <span class="truncate">{{ label }}</span><small>{{ count }}</small>
+                    </div>
+                    <div v-else class="object-row" role="treeitem" :aria-expanded="folder.relation ? expanded.has(id) : undefined"
+                      :aria-level="depth !== undefined ? depth + 1 : undefined" :style="depth !== undefined ? { '--key-depth': depth } : undefined"
                       :aria-label="[item.name, item.comment].filter(Boolean).join(' · ')"
                       @mouseenter="preview($event, item)" @mouseleave="hover = undefined"
                       @focus.self="preview($event, item)" @blur.capture="hover = undefined" @pointerdown="hover = undefined"
-                      :tabindex="selected === item || (i === 0 && !folder.entries.some(e => e.object === selected)) ? 0 : -1"
+                      :tabindex="rowTabIndex(folder, i, item)"
                       :aria-selected="selected === item" @click="selectItem($event, folder, item)"
                       :aria-haspopup="folder.relation ? 'menu' : undefined"
                       @contextmenu="tableMenu($event, folder, item)" @keydown.shift.f10="tableMenu($event, folder, item)"
                       @dblclick="!$event.altKey && openEntry(item, folder.relation)"
                       @keydown.enter.self="openEntry(item, folder.relation)"
-                      @keydown.right.self.prevent="folder.relation && expanded.add(id)" @keydown.left.self.prevent="expanded.delete(id)"
+                      @keydown.right.self.prevent="folder.relation && expanded.add(id)"
+                      @keydown.left.self.prevent="isKeyFolder(folder) ? selectRelative($event, folder, i) : expanded.delete(id)"
                       @keydown.up.self.prevent="selectRelative($event, folder, i)" @keydown.down.self.prevent="selectRelative($event, folder, i)">
                       <button v-if="folder.relation" class="db-btn member-toggle" :aria-expanded="expanded.has(id)"
                         :aria-label="(expanded.has(id) ? '收起' : '展开') + item.name + ' 的成员'" title="列、索引、外键和直接依赖"
-                        @click.stop="toggleMembers(folder.entries[i])" @dblclick.stop><ChevronRight :size="13" /></button>
-                      <Code2 v-if="!folder.relation" :size="14" class="code-icon" />
+                        @click.stop="toggleExpanded(id)" @dblclick.stop><ChevronRight :size="13" /></button>
+                      <KeyRound v-if="isKeyFolder(folder)" :size="14" class="key-icon" />
+                      <Code2 v-else-if="!folder.relation" :size="14" class="code-icon" />
                       <View v-else-if="viewKind(item)" :size="14" class="view-icon" />
                       <Table2 v-else :size="14" class="table-icon" />
-                      <span class="truncate">{{ item.name }}<small v-if="!folder.owner?.schema && item.schema"> · {{ item.schema }}</small>
+                      <span class="truncate">{{ label ?? item.name }}<small v-if="!folder.owner?.schema && item.schema"> · {{ item.schema }}</small>
                         <small v-if="item.ownerTable && item.ownerTable !== item.comment"> · {{ item.ownerTable }}</small>
                         <small v-if="item.specificName && item.specificName !== item.name && item.specificName !== item.comment"> · {{ item.specificName }}</small>
                         <small v-if="!folder.relation && item.comment && item.comment !== item.name"> · {{ item.comment }}</small>
@@ -626,13 +722,19 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
                       <button v-else-if="native" class="db-btn quick" :disabled="disabled" title="生成查询命令"
                         :aria-label="item.name + ' 生成查询'" @dblclick.stop @click.stop="emit('query', commandFor(item))"><FileCode2 :size="14" /></button>
                     </div>
-                    <ObjectMembers v-if="expanded.has(id)" :entry="folder.entries[i]" :levels="levels"
+                    <ObjectMembers v-if="folder.relation && expanded.has(id)" :entry="folder.entries[i]" :levels="levels"
                       :engine="engine" :busy="busy || disabled" :load-description="loadDescription" :description-for="descriptionFor"
                       @insert="emit('insert', $event)" @locate="locate" />
                   </template>
                 </div>
                 <p v-if="!folder.entries.length && !folder.problem" class="browser-empty">{{ !folder.loaded ? (folder.loading ? '正在加载…' : '等待读取…') : '暂无匹配对象' }}</p>
-                <div v-if="folder.offset || folder.more" class="objects-count">
+                <div v-if="isKeyFolder(folder) && folder.more" class="objects-count">
+                  <span>已加载 {{ folder.entries.length }} 个键</span>
+                  <button class="db-btn" :disabled="folder.loading || busy" @click="load(folder, folder.end)">
+                    <LoaderCircle v-if="folder.loading" class="db-spin" :size="13" />加载更多键
+                  </button>
+                </div>
+                <div v-else-if="!isKeyFolder(folder) && (folder.offset || folder.more)" class="objects-count">
                   <span>{{ Math.min(folder.offset + 1, folder.end) }} – {{ folder.end }}{{ folder.more ? '+' : '' }}</span>
                   <button class="db-btn" :disabled="!folder.offset || folder.loading || busy" aria-label="上一页对象" @click="load(folder, folder.previous.at(-1))"><ChevronLeft :size="13" /></button>
                   <button class="db-btn" :disabled="!folder.more || folder.loading || busy" aria-label="下一页对象" @click="load(folder, folder.end)"><ChevronRight :size="13" /></button>
@@ -668,6 +770,9 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
     <small v-else class="object-tip">{{ native ? '双击查询对象，点击代码图标生成命令' : '双击浏览数据或查看创建语句' }}</small>
     <TableDesigner v-if="designing" :engine="engine" :catalog="scope.catalog" :schema="scope.schema" @close="designing = false"
       @sql="text => { designing = false; emit('query', text) }" />
+    <NativeCreateDialog v-if="creating && createNative && visible" :target="creating.target" :connection="connectionName"
+      :disabled="!!(disabled || busy || !createKind || !folders.includes(creating.folder))" :run="createNative"
+      @close="creating = undefined" @created="created" @editor="text => { creating = undefined; emit('query', text) }" />
   </aside>
 </template>
 
@@ -697,13 +802,21 @@ onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); 
 .folder-trigger .folder { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; }
 .folder-trigger .refresh-folder { min-width: 22px; height: 23px; padding: 0 3px; color: #75809d; }
 .folder-trigger .refresh-folder:hover { color: var(--accent-dark); }
+.folder-trigger .create-object { min-width: 22px; height: 23px; padding: 0 3px; color: var(--accent-dark); }
 .folder svg { color: #8376cf; }
 .folder .caret { color: #7c86a2; }
 .folder[aria-expanded=true] .caret { transform: rotate(90deg); }
 .folder small { font-weight: 500; margin-left: auto; }
 .db-objects .exact-filter { max-width: calc(100% - 18px); margin-left: 18px; color: var(--accent-dark); background: #f0effe; }
 .code-icon { color: #956039; }
+.key-icon { color: #b06c21; flex: none; }
 .object-row { padding: 0 3px 0 27px; height: 28px; border-radius: 5px; cursor: pointer; outline-offset: -2px; gap: 3px; }
+.object-row[aria-level] { margin-left: min(calc(var(--key-depth) * 14px), 40%); }
+.object-row[aria-level] span { white-space: pre; }
+.key-prefix { padding: 0 8px 0 11px; color: #454b68; font-weight: 500; }
+.key-prefix svg { flex: none; color: #8376cf; }
+.key-prefix .caret, .key-prefix small { color: #7c86a2; }
+.key-prefix[aria-expanded=true] .caret { transform: rotate(90deg); }
 .member-toggle { margin-left: -15px; padding: 0; width: 14px; height: 22px; color: #7c86a2; }
 .member-toggle[aria-expanded=true] svg { transform: rotate(90deg); }
 .object-row:hover { background: #eff1f9; }

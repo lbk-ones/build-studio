@@ -40,7 +40,7 @@ test('native template menu and completion insert the same single executable comm
       assert.equal(typed.state.doc.toString(), command)
       const stmt = nativeStatement(engine, command)
       assert.equal(stmt.sql, command)
-      assert.equal(stmt.write, ['SET', 'insert', 'create', 'write'].includes(label), command)
+      assert.equal(stmt.write, ['SET', 'insert', 'create', 'createIndex', 'write'].includes(label), command)
       if (engine === 'mongodb') assert.equal(Object.keys(JSON.parse(command))[0], label)
       if (engine === 'elasticsearch' && command.includes('\n')) JSON.parse(command.slice(command.indexOf('\n')))
       if (engine === 'influxdb' && !stmt.write) {
@@ -67,6 +67,33 @@ function complete(engine, text, data = {}) {
   }
   return { labels, insert }
 }
+
+test('index and collection creation templates offer context-specific options without replacing document creation', () => {
+  const es = text => complete('elasticsearch', text)
+  const mongo = (text, version = '7.0') => complete('mongodb', text, { version })
+  const menu = es('¦')
+  assert.match(menu.insert('create'), /^PUT \/books\/_create\/1\n/)
+  const index = menu.insert('createIndex')
+  assert.match(index, /^PUT \/books\n/)
+  assert.deepEqual(JSON.parse(index.slice(index.indexOf('\n'))), {
+    settings: { number_of_shards: 1, number_of_replicas: 0 }, mappings: { properties: { title: { type: 'text' } } },
+  })
+  assert.deepEqual(es('PUT /new-index\n{"¦"}').labels, ['settings', 'mappings', 'aliases'])
+  assert.equal(es('PUT /new-index\n{"settings":{"nu¦":2}}').insert('number_of_shards'), 'PUT /new-index\n{"settings":{"number_of_shards":2}}')
+  assert.ok(es('PUT /x\n{"settings":{}, "mappings":{"¦"}}').labels.includes('properties'))
+  assert.ok(es('PUT /x/_mapping\n{"properties":{"date":{"¦"}}}').labels.includes('type'))
+  assert.equal(es('PUT /x\n{"mappings":{"properties":{"title":{"type":"ke¦"}}}}').insert('keyword'), 'PUT /x\n{"mappings":{"properties":{"title":{"type":"keyword"}}}}')
+  assert.ok(!es('PUT /x/_create/1\n{"¦"}').labels.includes('mappings'))
+  assert.deepEqual(JSON.parse(mongo('¦').insert('create')), { create: 'books', capped: false })
+  const options = mongo('{"create":"books", "¦"}').labels
+  for (const field of ['capped', 'size', 'max', 'validator', 'collation', 'timeseries', '$db']) assert.ok(options.includes(field))
+  assert.ok(!mongo('{"create":"books", "¦"}', '4.4').labels.includes('timeseries'))
+  assert.ok(!mongo('{"find":"books", "¦"}').labels.includes('capped'))
+  assert.equal(mongo('{"create":"books", "capped":f¦}').insert('false'), '{"create":"books", "capped":false}')
+  assert.ok(mongo('{"create":"books", "validator":{"¦"}}').labels.includes('$jsonSchema'))
+  assert.ok(mongo('{"create":"logs", "timeseries":{"¦"}}').labels.includes('timeField'))
+  assert.equal(mongo('{"create":"books", "validationLevel":"s¦"}').insert('strict'), '{"create":"books", "validationLevel":"strict"}')
+})
 
 test('native hints follow database, object kind, syntax, and typed quotes', () => {
   const manual = editor('PING\nGET "key"')

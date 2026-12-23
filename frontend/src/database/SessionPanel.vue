@@ -53,7 +53,7 @@ const {
   inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
   scripts, closedScripts, forgetScript, backTarget, goBack,
   savedScripts, hiddenScripts, availableScripts, scriptTab,
-  issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns, runTableOperation,
+  issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns, runTableOperation, createNative,
   metadata, describe, loadDescription, descriptionFor, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata,
   refreshing, refreshResult, resizeResult, invalidateFolder,
 } = useWorkspace(props.session)
@@ -629,7 +629,7 @@ watch(databaseActive, active => {
     </div>
     <div class="session-body" :style="{ gridTemplateColumns: searchSide ? 'min(' + sidebar + 'px, 38%) 4px minmax(0, 1fr)' : 'minmax(0, 1fr)' }">
       <ObjectBrowser ref="browser" :key="engine" v-show="searchSide" initially-collapsed :session="session" :revision="objectsRevision" :request="metadata" :disabled="navigationBlocked" :busy="metadataBlocked"
-        :visible="searchSide && databaseActive" :load-description="loadDescription" :description-for="descriptionFor"
+        :visible="searchSide && databaseActive" :load-description="loadDescription" :description-for="descriptionFor" :create-native="createNative"
         :can-locate="!!tab?.table || !!result?.references?.length" @locate="locateResult()" @preview="openPreview"
         @refresh="resetMetadata" @update="items => objects = items" @open="openObject" @query="createQuery" @command="previewNative" @insert="insert" @error="issue = $event"
         @table-menu="showMenu" @connection-menu="showMenu($event, null)" @mock="startMock" @refresh-folder="invalidateFolder" />

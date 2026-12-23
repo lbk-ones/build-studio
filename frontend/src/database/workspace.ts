@@ -5,6 +5,7 @@ import { operationID, useDatabaseJobs, type Job } from './databaseJobs'
 import { completeColumns, createDescriptionCache } from './descriptionCache'
 import { dialect, objectKey, quote, scopeNames, sqlEngine, tableSQL } from './dialect'
 import { nativeEngine } from './engineTemplate'
+import { nativeCreateCommand, type NativeCreate } from './nativeCreate'
 import { capabilities, relationKind, type Scope } from './metadata'
 import { appendPage, defaultPageSize, dropCursor, makeResult, resizeCachedPages, touch, trimResults, type Result } from './paging'
 import { parseOrder } from './gridSql'
@@ -830,6 +831,46 @@ export function useWorkspace(session: Session) {
     }, false, selected.lane)
   }
 
+  async function runStructureCommand(job: Job, sql: string, scope: string) {
+    const started = performance.now()
+    const transaction = session.transaction
+    try {
+      job.write = true
+      const response = await request({ action: 'query', sql, timeout: timeout.value, limit: pageSize.value }, job)
+      job.write = false
+      log(sql, response.elapsedMs, '', 'statement', scope, transaction)
+      if (response.cursor) release(response.cursor)
+      return response
+    } catch (error) {
+      log(sql, Math.round(performance.now() - started), errorText(error), 'statement', scope, transaction)
+      throw error
+    }
+  }
+
+  async function createNative(op: NativeCreate) {
+    if (session.busy || busy.value || metadataBusy.value) throw new Error('连接正在使用，请稍后重试')
+    const kind = op.engine === 'mongodb' ? 'COLLECTION' : 'ES INDEX'
+    const validate = () => {
+      if (readOnly.value) throw new Error('当前连接为只读模式')
+      if (op.sessionId !== session.connection.sessionId || op.engine !== engine.value)
+        throw new Error('连接已变化，请重新选择创建位置')
+      if (!session.connection.metadata?.kinds?.includes(kind)) throw new Error('当前连接不支持此类对象')
+    }
+    validate()
+    const sql = nativeCreateCommand(op)
+    await task(kind === 'COLLECTION' ? '创建集合' : '创建索引', async job => {
+      // MongoDB may acknowledge create on an identical existing collection.
+      // Check only the exact target for the form; raw commands retain their
+      // server semantics. Never issue a write if the session changed meanwhile.
+      if (kind === 'COLLECTION') {
+        const found = await request({ action: 'objects', objectType: kind, catalog: op.catalog, table: op.name, limit: 1 }, job)
+        if (found.objects.some(item => item.name === op.name)) throw new Error('目标数据库中已存在同名集合')
+        validate()
+      }
+      await runStructureCommand(job, sql, op.catalog || sessionScope(session))
+    }, true)
+  }
+
   async function runTableOperation(op: TableOperation, confirmation: string) {
     if (session.busy || busy.value || metadataBusy.value) throw new Error('连接正在使用，请稍后重试')
     const { table, kind } = op
@@ -858,20 +899,9 @@ export function useWorkspace(session: Session) {
         }
       }
       validate()
-      const started = performance.now()
-      const scope = sessionScope(session)
-      try {
-        job.write = true
-        const response = await request({ action: 'query', sql, timeout: timeout.value, limit: pageSize.value }, job)
-        job.write = false
-        log(sql, response.elapsedMs, '', 'statement', scope, op.transaction)
-        notice = response.message
-        if (response.cursor) release(response.cursor)
-        syncContext(response)
-      } catch (error) {
-        log(sql, Math.round(performance.now() - started), errorText(error), 'statement', scope, op.transaction)
-        throw error
-      }
+      const response = await runStructureCommand(job, sql, sessionScope(session))
+      notice = response.message
+      syncContext(response)
       if (kind === 'drop' || kind === 'dropView') {
         related.forEach(closeTab)
         resetMetadata()
@@ -939,7 +969,7 @@ export function useWorkspace(session: Session) {
     inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
     scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
     savedScripts, hiddenScripts, availableScripts, recentScripts, scriptTab,
-    activateTab, backTarget, goBack, navigationBlocked, waiting, refreshing, runTableOperation,
+    activateTab, backTarget, goBack, navigationBlocked, waiting, refreshing, runTableOperation, createNative,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns,
     metadata, describe, loadDescription, descriptionFor, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, resizeResult, invalidateFolder }
 }
