@@ -8,7 +8,7 @@ const labels = {
   TABLE: '表', VIEW: '视图', 'MATERIALIZED VIEW': '物化视图', 'FOREIGN TABLE': '外部表',
   FUNCTION: '函数', PROCEDURE: '存储过程', TRIGGER: '触发器', SEQUENCE: '序列',
   INDEX: '索引', EVENT: '事件', PACKAGE: '程序包', SYNONYM: '同义词', TYPE: '类型',
-  ROLE: '角色', TABLESPACE: '表空间',
+  ROLE: '角色', TABLESPACE: '表空间', 'SERVER ROLE': '服务器角色', 'CHARACTER SET': '字符集', COLLATION: '排序规则',
 }
 export function objectFolders(engine: string, metadata?: DBMetadata | null) {
   const { kinds, globalCategory } = capabilities(engine, metadata)

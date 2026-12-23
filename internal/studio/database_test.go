@@ -246,6 +246,21 @@ func TestDMImportTimePrecision(t *testing.T) {
 	}
 }
 
+func TestDatabaseCatalogInsert(t *testing.T) {
+	for _, engine := range []string{"doris", "starrocks"} {
+		table := p.DBObject{Schema: "lake`x", Catalog: "sales", Name: "o`rders", Type: "TABLE"}
+		req := DatabaseImport{Table: table, Mapping: []string{"id"}}
+		got, _, err := databaseInsert(engine, "", req, []p.DBColumn{{Name: "id", Type: "INTEGER"}})
+		if err != nil || got.SQL != "INSERT INTO `lake``x`.`sales`.`o``rders` (`id`) VALUES (?)" {
+			t.Errorf("%s: insert targeted the wrong catalog: %q (%v)", engine, got.SQL, err)
+		}
+		table.Schema = "" // Older agents send only the JDBC database.
+		if target, _ := databaseTargetName(engine, "", table); target != "`sales`.`o``rders`" {
+			t.Errorf("%s: unexpected legacy target %q", engine, target)
+		}
+	}
+}
+
 func TestDatabasePreviewAndMapping(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "qa.csv")
 	if err := os.WriteFile(file, []byte("id,value\n1,"+strings.Repeat("中", 300)+"\n"), 0600); err != nil {

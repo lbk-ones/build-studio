@@ -6,7 +6,8 @@
 .workbench { display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; }
 .tabs-head, .action-bar, .filter-bar, .db-status { display: flex; align-items: center; gap: 4px; padding-inline: 8px; flex-shrink: 0; }
 .tabs-head { height: 37px; background: #f7f8fc; border-bottom: 1px solid var(--line); }
-.tab-strip { display: flex; min-width: 0; overflow-x: auto; overflow-y: hidden; height: 100%; scrollbar-width: none; align-items: stretch; }
+.identity b { font-size: 13px; font-weight: 600; }
+.identity small { font-size: 11px; }
 .work-tab { display: flex; gap: 6px; white-space: nowrap; align-items: center; padding: 0 6px 0 9px; cursor: pointer; background: #f7f8fc; flex: 0 0 auto;
   border-inline: 1px solid transparent; border-top: 2px solid transparent; color: var(--muted); outline-offset: -2px; }
 .work-tab:hover { color: var(--text); background: #eef0f9; }

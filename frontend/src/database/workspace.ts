@@ -3,7 +3,7 @@ import { errorText } from '../studio'
 import { db, DatabaseError, type DBObject, type Profile, type Request, type Response, type Script } from './api'
 import { operationID, useDatabaseJobs, type Job } from './databaseJobs'
 import { completeColumns, createDescriptionCache } from './descriptionCache'
-import { dialect, objectKey, quote, sqlEngine, tableSQL } from './dialect'
+import { dialect, objectKey, quote, scopeNames, sqlEngine, tableSQL } from './dialect'
 import { capabilities, relationKind, type Scope } from './metadata'
 import { appendPage, defaultPageSize, dropCursor, makeResult, resizeCachedPages, touch, trimResults, type Result } from './paging'
 import { parseOrder } from './gridSql'
@@ -59,6 +59,7 @@ export type Tab = {
   table?: DBObject
   tableSessionId?: string
   detail: Detail
+  focusColumn?: string
   metadataRevision?: number
   description?: Response
   columnsError?: string
@@ -94,8 +95,7 @@ export function objectRequest(table: DBObject) {
 }
 
 export function sessionScope(session: Session) {
-  const { catalog, schema } = session.connection
-  return [catalog, schema].filter(Boolean).join(' / ') || session.profile.database || ''
+  return scopeNames(sqlEngine(session.profile), session.connection).join(' / ') || session.profile.database || ''
 }
 
 export function useWorkspace(session: Session) {
@@ -106,6 +106,17 @@ export function useWorkspace(session: Session) {
   const closedScripts = ref<Tab[]>([])
   const scripts = computed(() => tabs.value.filter(item => item.kind === 'query'))
   const sessionScripts = computed(() => [...scripts.value, ...closedScripts.value])
+  const savedScripts = shallowRef<Awaited<ReturnType<typeof db.scripts>>>([])
+  const hiddenScripts = ref(new Set<string>())
+  // The saved group represents the library independently of the editor tabs.
+  // Keep the compact dropdown's previous deduplication and recency limit.
+  const availableScripts = computed(() => savedScripts.value
+    .filter(item => !hiddenScripts.value.has(item.id))
+    .sort((a, b) => (b.sidebarAt ?? b.updatedAt) - (a.sidebarAt ?? a.updatedAt)))
+  const recentScripts = computed(() => {
+    const known = new Set(sessionScripts.value.map(t => t.script?.id))
+    return savedScripts.value.filter(item => !known.has(item.id) && !hiddenScripts.value.has(item.id)).slice(0, 10)
+  })
   const current = ref(0)
   const tab = computed(() => tabs.value.find(item => item.id === current.value))
   const sourceScript = computed(() => sessionScripts.value.find(item => item.id === tab.value?.sourceScriptId))
@@ -154,6 +165,17 @@ export function useWorkspace(session: Session) {
   }
   newTab('query')
   const editor = shallowRef<Tab | undefined>(tab.value)
+
+  function scriptTab(script: Script) {
+    hiddenScripts.value.delete(script.id)
+    // Reuse a matching draft without overwriting its unsaved edits. A newer
+    // library revision can coexist with an older, still-open draft.
+    const existing = sessionScripts.value.find(item => item.script?.id === script.id && item.script.revision === script.revision)
+    if (existing) return existing
+    const item = newTab('query', script.sql, undefined, script.name, script.scope)
+    item.script = script
+    return item
+  }
 
   // Table tabs can predate the current editor. Switching between them must
   // keep the latest script, while a structure tab remembers its exact caller.
@@ -564,7 +586,7 @@ export function useWorkspace(session: Session) {
       for (let i = 0; i < total && !job.cancelled; i++) {
         const { sql, verb, write } = statements[i]
         const context = contextFor(item)
-        const scope = [context.catalog, context.schema].filter(Boolean).join(' / ') || session.profile.database || ''
+        const scope = scopeNames(engine.value, context).join(' / ') || session.profile.database || ''
         const inTransaction = lane.startsWith('pin:') ? !!item.transaction : session.transaction
         job.label = (action === 'explain' ? '执行计划' : '执行 SQL') + (total > 1 ? ` ${i + 1} / ${total}` : '')
         const title = mode === 'explain' ? '执行计划' : total > 1 ? `${i + 1} · ${verb}` : '结果'
@@ -758,7 +780,7 @@ export function useWorkspace(session: Session) {
     if (navigationBlocked.value || current.value !== next.id) waiting.value = undefined
     else if (!busy.value && !mainBusy.value) void activateTab(next)
   })
-  async function openObject(table: DBObject, target: Detail | 'data', fromResult?: { fullscreen: boolean }) {
+  async function openObject(table: DBObject, target: Detail | 'data', fromResult?: { fullscreen: boolean }, column?: string) {
     if (navigationBlocked.value) return
     const previous = tab.value
     const source = previous?.kind === 'query' ? previous.id :
@@ -773,6 +795,7 @@ export function useWorkspace(session: Session) {
     const item = existing ?? newTab(kind, '', table)
     item.sourceScriptId = source
     item.sourceResult = kind === 'object' ? sourceResult : undefined
+    item.focusColumn = target === 'columns' ? column : undefined
     if (target !== 'data') item.detail = target
     await activateTab(item)
   }
@@ -908,6 +931,7 @@ export function useWorkspace(session: Session) {
     jobs, mainBusy, currentJob, metadataLocked, metadataBlocked, pooled, parallel, transactionLost, transactionBlocked,
     inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
     scripts, closedScripts, sessionScripts, forgetScript, sourceScript,
+    savedScripts, hiddenScripts, availableScripts, recentScripts, scriptTab,
     activateTab, backTarget, goBack, navigationBlocked, waiting, refreshing, runTableOperation,
     issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns,
     metadata, describe, loadDescription, descriptionFor, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata, refreshResult, resizeResult, invalidateFolder }

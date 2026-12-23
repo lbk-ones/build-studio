@@ -4,6 +4,7 @@ import { LoaderCircle } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { copyText, errorText, useStudio } from '../studio'
 import type { DBObject, Request, Response } from './api'
+import { scopeNames } from './dialect'
 import { completeColumns, objectRequest, type Session } from './workspace'
 import { changeIssue, isOlap, needsStandardTemplate, type ChangeTarget } from './tableDesigner'
 import type { TableAction, TableOperation } from './tableActions'
@@ -25,7 +26,7 @@ const emit = defineEmits<{ close: []; sql: [sql: string]; stop: [] }>()
 const studio = useStudio()
 const { table, engine, kind } = props
 const { catalog, schema, sessionId, version } = props.session.connection
-const connectionName = [props.session.profile.name, table.catalog || catalog || props.session.profile.database].filter(Boolean).join(' · ')
+const connectionName = [props.session.profile.name, scopeNames(engine, table).join(' / ') || catalog || props.session.profile.database].filter(Boolean).join(' · ')
 const operation: TableOperation | undefined = kind === 'view' || kind === 'alter' ? undefined : {
   table, kind, sessionId, catalog, schema, engine, transaction: props.session.transaction, includeRows: true,
 }

@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS database_script (
 	name TEXT NOT NULL COLLATE NOCASE,
 	scope TEXT NOT NULL,
 	updated_at INTEGER NOT NULL,
+	sidebar_at INTEGER NOT NULL,
 	revision TEXT NOT NULL,
 	secret TEXT NOT NULL,
 	UNIQUE(profile_id,name)
@@ -75,5 +76,5 @@ CREATE TABLE IF NOT EXISTS agent_transfer (
 	status TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS agent_artifact_transfer ON agent_transfer(task_id, step_id, relative_path) WHERE direction = 'upload';
-PRAGMA user_version = 14;
+PRAGMA user_version = 15;
 `

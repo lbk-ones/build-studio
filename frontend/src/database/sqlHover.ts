@@ -5,6 +5,18 @@ import { identifierInfo, type Hints, type IdentifierInfo } from './sqlCompletion
 
 type Pointer = { view: EditorView, x: number, y: number }
 
+// Both halves of the final character must hit the same identifier. A click
+// in the empty space after a line must not activate its last word.
+export function sqlCharacterAt(point: Pointer) {
+  const { view, x, y } = point
+  const hit = view.posAndSideAtCoords(point)
+  if (!hit) return
+  const pos = hit.pos + (hit.assoc < 0 ? -1 : 0)
+  if (pos < 0 || pos >= view.state.doc.length) return
+  const rect = view.coordsForChar(pos)
+  if (rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return { pos, rect }
+}
+
 // The pointer can already be over a name when Ctrl/Command is pressed.
 // Remember its coordinates, but do no parsing or lookups on plain mouse moves.
 export function useSqlHover(engine: string, hints: Hints) {
@@ -22,13 +34,10 @@ export function useSqlHover(engine: string, hints: Hints) {
     dismiss()
   }
   function schedule(point: Pointer) {
-    const { view, x, y } = point
-    const hit = view.posAndSideAtCoords(point)
+    const { view, x } = point
+    const hit = sqlCharacterAt(point)
     if (!hit) return dismiss()
-    const pos = hit.pos + (hit.assoc < 0 ? -1 : 0)
-    if (pos < 0 || pos >= view.state.doc.length) return dismiss()
-    const rect = view.coordsForChar(pos)
-    if (!rect || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return dismiss()
+    const { pos, rect } = hit
     if (tip.value && tip.value.from <= pos && pos < tip.value.to) return
     dismiss()
     const ticket = generation

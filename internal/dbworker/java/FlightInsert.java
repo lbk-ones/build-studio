@@ -23,6 +23,7 @@ final class FlightInsert {
         parser.keyword("INTO");
         StringBuilder sql = new StringBuilder("INSERT INTO ").append(parser.identifier());
         if (parser.accept('.')) sql.append('.').append(parser.identifier());
+        if (!hive && parser.accept('.')) sql.append('.').append(parser.identifier());
         parser.expect('(');
         sql.append(" (");
         int count = 0;

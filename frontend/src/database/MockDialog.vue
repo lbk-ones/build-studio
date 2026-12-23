@@ -6,7 +6,7 @@ import Modal from '../components/Modal.vue'
 import { api, errorText, type DatabaseMock, type DatabaseMockPreview, type DatabaseFileProgress } from '../studio'
 import type { Column, DBObject } from './api'
 import type { Session } from './workspace'
-import { qualified } from './dialect'
+import { qualified, scopeNames } from './dialect'
 import { importPolicy } from './transfer'
 import { makeRule, rules, prompts, mockColumns, mockIssue } from './mockData'
 
@@ -114,7 +114,7 @@ function close() {
 <template>
   <Modal v-if="active" title="插入 Mock 数据" width="min(830px, calc(100vw - 40px))" :busy="busy" @close="close">
     <div class="db-mock-dialog">
-      <div class="destination"><span>{{ session.profile.name }} · {{ session.connection.catalog || session.profile.database }}</span>
+      <div class="destination"><span>{{ session.profile.name }} · {{ scopeNames(engine, table).join(' / ') || session.profile.database }}</span>
         <strong>{{ target }}</strong></div>
       <template v-if="!preview">
         <div class="options">

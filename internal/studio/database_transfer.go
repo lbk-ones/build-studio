@@ -268,6 +268,11 @@ func databaseTargetName(engine, compatibility string, table p.DBObject) (string,
 		if catalog != "" {
 			name = quote(catalog) + "." + name
 		}
+		// The MySQL-compatible driver uses Catalog for the database.
+		// Preserve its independent parent for imports and generated rows.
+		if (engine == "doris" || engine == "starrocks") && table.Schema != "" && table.Catalog != "" {
+			name = quote(table.Schema) + "." + name
+		}
 	} else {
 		if table.Schema != "" {
 			name = quote(table.Schema) + "." + name

@@ -7,18 +7,20 @@ import {
 import { copyText, errorText } from '../studio'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { DBObject, Request, Response } from './api'
-import { baseTable, objectKey, qualified, sqlEngine, tableSQL, viewKind } from './dialect'
+import { baseTable, objectKey, qualified, scopeNames, sqlEngine, tableSQL, viewKind } from './dialect'
 import type { Detail, Session } from './workspace'
-import { browserScope, lookupScope, objectFolders, relationFolder } from './objectFolders'
-import { capabilities, catalogObject, changeLevel, contextFor, namespacePath, type CatalogObject, type Scope } from './metadata'
+import { browserScope, lookupScope, relationFolder } from './objectFolders'
+import { capabilities, catalogObject, changeLevel, contextFor, type CatalogObject, type Scope } from './metadata'
 import ObjectMembers from './ObjectMembers.vue'
 import NamespaceBranch from './NamespaceBranch.vue'
 import ScopePicker from './ScopePicker.vue'
-import { scopeSelection } from './scopeSelection'
-import { scrollStrip } from './scrollStrip'
+import DbEngineIcon from './DbEngineIcon.vue'
+import { browserLevels, scopeSelection } from './scopeSelection'
+import { createFolders, listCatalogs, objectTree, scopePath, type Branch, type FolderState } from './objectTree'
 import TableDesigner from './TableDesigner.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
+  visible?: boolean
   session: Session
   revision: number
   request: (req: Request) => Promise<Response>
@@ -27,7 +29,7 @@ const props = defineProps<{
   disabled: boolean
   busy: boolean
   canLocate?: boolean
-}>()
+}>(), { visible: true })
 const emit = defineEmits<{
   update: [tables: DBObject[]]
   locate: []
@@ -39,6 +41,7 @@ const emit = defineEmits<{
   refreshFolder: [kind: string, scope: Scope]
   mock: [table: DBObject]
   tableMenu: [event: MouseEvent | KeyboardEvent, table: DBObject]
+  connectionMenu: [event: MouseEvent | KeyboardEvent]
   error: [message: string]
 }>()
 const engine = sqlEngine(props.session.profile, props.session.connection.compatibility)
@@ -50,34 +53,40 @@ const selection = computed(() => scopeSelection(props.session.profile, engine, l
 // displayed branch keeps its own pages, including when another one is added.
 const scope = ref(defaults())
 const scopes = ref<Scope[]>([scope.value])
-const primaryIndex = computed(() => levels.value.findIndex(level => level.selectable && level.field))
+const layout = computed(() => browserLevels(levels.value))
+const parent = computed(() => layout.value.parent)
+const catalogField = computed(() => layout.value.catalogField)
+const primaryIndex = computed(() => layout.value.primaryIndex)
 const primary = computed(() => levels.value[primaryIndex.value])
 const scopeLabel = computed(() => primary.value?.kind === 'SCHEMA' ? '模式' : primary.value?.kind === 'CATALOG' ? '目录' : '数据库')
 const nameOf = (value: Scope) => primary.value?.field ? value[primary.value.field] : ''
+const sameParent = (a: Scope, b: Scope) => !catalogField.value || a[catalogField.value] === b[catalogField.value]
 const chosen = computed(() => scopes.value.map(nameOf).filter(Boolean))
-function nodesFor(value: Scope) {
-  return namespacePath(levels.value, value).map((level, index) => ({
-    ...level, index, id: JSON.stringify([index, level.kind, level.id]),
-    // The first selectable level is managed by the connection's multi-picker.
-    selectable: level.selectable && index !== primaryIndex.value,
-  })).filter(level => level.name || level.selectable || level.index === primaryIndex.value)
-}
+const catalogs = shallowRef<string[]>([])
+const catalogLoading = ref(false)
+const catalogProblem = ref('')
+let catalogsLoaded = false
+let catalogRevision = 0
 const connectionName = computed(() => props.session.profile.name || props.session.connection.product || engine)
 const rootOpen = ref(true)
 const collapsed = reactive(new Set<string>())
+const openGroups = reactive(new Set<string>())
 function revealPath(target?: Scope) {
   rootOpen.value = true
   if (target) {
     scope.value = target
-    for (const node of nodesFor(target)) collapsed.delete(node.id)
+    for (const node of scopePath(levels.value, target)) collapsed.delete(node.id)
   } else collapsed.clear()
 }
-function toggleLevel(id: string) {
-  if (collapsed.delete(id)) void loadOpen()
+function toggleLevel(node: Branch) {
+  const group = node.kind === 'GROUP'
+  const entries = group ? openGroups : collapsed
+  const opening = group ? !entries.has(node.id) : entries.has(node.id)
+  if (!entries.delete(node.id)) entries.add(node.id)
+  if (opening) void loadOpen()
   else {
     selectionSerial++
     hover.value = undefined
-    collapsed.add(id)
   }
 }
 function toggleRoot() {
@@ -86,33 +95,9 @@ function toggleRoot() {
   if (rootOpen.value) void loadOpen()
   else selectionSerial++
 }
-function createFolders(owner?: Scope) {
-  return objectFolders(engine, props.session.connection.metadata).filter(folder => owner ? !folder.global : folder.global).map(folder => ({
-    ...folder, owner, open: folder.kind === 'TABLE', loading: false, loaded: false, problem: '',
-    entries: [] as CatalogObject[], offset: 0, end: 0, previous: [] as number[], more: false, exact: '', requestId: 0,
-  }))
-}
-const folders = reactive<ReturnType<typeof createFolders>>([])
-type FolderState = typeof folders[number]
-const groups = computed(() => {
-  const shared = (index: number) => primaryIndex.value < 0 || index < primaryIndex.value
-  const byOwner = new Map<Scope | undefined, FolderState[]>()
-  for (const folder of folders) {
-    const items = byOwner.get(folder.owner)
-    if (items) items.push(folder)
-    else byOwner.set(folder.owner, [folder])
-  }
-  const locals = scopes.value.map(owner => ({
-    id: JSON.stringify([owner.catalog, owner.schema]), owner,
-    nodes: nodesFor(owner).filter(n => !shared(n.index)),
-    folders: byOwner.get(owner) ?? [],
-  }))
-  return [
-    { id: 'local', nodes: nodesFor(scope.value).filter(n => shared(n.index)), branches: locals },
-    { id: 'global', nodes: [], branches: [{ id: 'server', owner: undefined, nodes: [], folders: byOwner.get(undefined) ?? [] }] },
-  ].filter(group => group.branches.some(branch => branch.folders.length))
-})
-const relations = computed(() => [...new Set(folders.filter(f => f.relation).map(f => f.kind))])
+const folders = reactive<FolderState[]>([])
+const tree = computed(() => objectTree(levels.value, scopes.value, catalogs.value, defaults(), folders))
+const relations = computed(() => catalog.value.kinds.filter(kind => relationFolder({ type: kind })))
 const directory = (item: DBObject) => relationFolder(item, relations.value)
 const expanded = reactive(new Set<string>())
 function toggleMembers(entry: CatalogObject) {
@@ -120,7 +105,6 @@ function toggleMembers(entry: CatalogObject) {
   if (!expanded.delete(entry.id)) expanded.add(entry.id)
 }
 const list = ref<HTMLElement>()
-const chips = ref<HTMLElement>()
 const selected = shallowRef<DBObject>()
 let selectionSerial = 0
 function select(table: DBObject) {
@@ -137,8 +121,8 @@ function preview(event: Event, item: DBObject) {
 }
 const isRelation = computed(() => selected.value && !!directory(selected.value))
 const search = ref('')
-const loading = computed(() => folders.some(f => f.loading))
-const canCollapse = computed(() => folders.some(f => f.open))
+const loading = computed(() => catalogLoading.value || folders.some(f => f.loading))
+const canCollapse = computed(() => !!openGroups.size || folders.some(f => f.open))
 const designing = ref(false)
 const pageSize = 100
 const hints = new Map<string, { owner: Scope, table: DBObject }>()
@@ -148,12 +132,9 @@ const completions = new Map<string, Promise<DBObject[]>>()
 let searchTimer: ReturnType<typeof setTimeout>
 let copyTimer: ReturnType<typeof setTimeout>
 const titles = { data: '表数据', columns: '表结构', ddl: 'DDL' } as const
-const title = computed(() => nodesFor(scope.value).map(level => level.name).filter(Boolean).join(' / ') || '默认命名空间')
+const title = computed(() => scopePath(levels.value, scope.value).map(level => level.name).filter(Boolean).join(' / ') || '默认命名空间')
 const sqlName = computed(() => selected.value ? qualified(engine, selected.value) : '')
-const defaultName = computed(() => {
-  const { catalog, schema } = props.session.connection
-  return [catalog, schema].filter(Boolean).join(' / ')
-})
+const defaultName = computed(() => scopeNames(engine, props.session.connection).join(' / '))
 const differentScope = computed(() => {
   const info = defaults()
   return scopes.value.some(value => levels.value.some(({ field, selectable }) =>
@@ -176,12 +157,12 @@ function publishHints(owner: Scope, objects: DBObject[]) {
 
 // Object pages are intentionally small. Complete names outside the current
 // page via a bounded server-side search rather than fetching the whole catalog.
-async function lookup(path: string[], exact = false) {
+async function lookup(path: string[], exact = false, source = scope.value) {
   if (props.busy || !path.length || !relations.value.length) return []
   const search = path.at(-1)!
   const request = {
     action: 'tables', search, table: exact ? search : undefined, limit: 80,
-    ...lookupScope(levels.value, path, scope.value),
+    ...lookupScope(levels.value, path, source),
   }
   const key = JSON.stringify(request)
   if (completions.has(key)) return completions.get(key)!
@@ -241,17 +222,43 @@ async function load(folder: FolderState, start = 0) {
     if (current()) folder.loading = false
   }
 }
+const canRead = () => props.visible && !props.busy && rootOpen.value
+async function discoverCatalogs() {
+  const field = catalogField.value
+  if (!field || catalogsLoaded || catalogProblem.value || catalogLoading.value || !canRead()) return
+  const token = catalogRevision
+  catalogLoading.value = true
+  try {
+    const names = await listCatalogs(props.request, field, () => token === catalogRevision && canRead())
+    if (token !== catalogRevision || !canRead()) return
+    catalogs.value = names
+    catalogsLoaded = true
+    // Discard a saved path only after successful discovery. A failed list
+    // must not prevent access to the current catalog or erase selections.
+    const allowed = new Set([...names, defaults()[field]])
+    const active = scopes.value.filter(item => allowed.has(item[field]))
+    if (active.length !== scopes.value.length) setScopes(active.length ? active : [defaults()])
+  } catch (error) {
+    if (token === catalogRevision) catalogProblem.value = errorText(error)
+  } finally {
+    if (token === catalogRevision) catalogLoading.value = false
+  }
+}
 async function loadOpen() {
   const token = serial
-  for (const group of groups.value) {
-    for (const branch of group.branches) {
-      for (const folder of branch.folders) {
-        if (token !== serial || props.busy || !rootOpen.value) return
-        if (group.nodes.some(n => collapsed.has(n.id)) || branch.nodes.some(n => collapsed.has(n.id))) break
-        if (folder.open && !folder.loaded && !folder.loading && !folder.problem && folders.includes(folder)) await load(folder)
-      }
+  await discoverCatalogs()
+  async function visit(node: Branch) {
+    if (node.kind === 'GROUP' ? !openGroups.has(node.id) : collapsed.has(node.id)) return
+    for (const folder of node.folders) {
+      if (!canRead() || token !== serial) return
+      if (folder.open && !folder.loaded && !folder.loading && !folder.problem && folders.includes(folder)) await load(folder)
+    }
+    for (const child of node.children) {
+      if (!canRead() || token !== serial) return
+      await visit(child)
     }
   }
+  if (canRead() && token === serial) await visit(tree.value.root)
 }
 function toggle(folder: FolderState) {
   folder.open = !folder.open
@@ -262,6 +269,7 @@ function collapseAll() {
   selectionSerial++
   expanded.clear()
   hover.value = undefined
+  openGroups.clear()
   for (const folder of folders) folder.open = false
   if (list.value) list.value.scrollTop = 0
 }
@@ -311,7 +319,7 @@ function setScopes(values: Scope[]) {
   selectionSerial++
   hover.value = undefined
   const previous = new Set(scopes.value)
-  scopes.value = values
+  scopes.value = values.length ? values : [defaults()]
   const kept = new Set(scopes.value)
   if (!kept.has(scope.value)) scope.value = scopes.value[0]
   for (const folder of [...folders]) {
@@ -324,39 +332,40 @@ function setScopes(values: Scope[]) {
   }
   for (const owner of scopes.value) {
     if (previous.has(owner)) continue
-    const next = createFolders(owner)
+    const next = createFolders(engine, props.session.connection, owner)
     if (search.value.trim()) for (const folder of next) if (folder.relation) folder.open = true
     folders.push(...next)
   }
-  const visible = new Set(scopes.value.flatMap(value => nodesFor(value).map(node => node.id)))
-  for (const id of collapsed) if (!visible.has(id)) collapsed.delete(id)
+  const { nodes } = tree.value
+  for (const id of collapsed) if (!nodes.has(id)) collapsed.delete(id)
+  for (const id of openGroups) if (!nodes.has(id)) openGroups.delete(id)
   for (const [key, hint] of hints) if (!kept.has(hint.owner)) hints.delete(key)
   completions.clear()
   sendHints()
 }
-function chooseScopes(names: string[]) {
+function chooseScopes(names: string[], target = defaults()) {
   const base = defaults()
-  const existing = new Map(scopes.value.map(item => [nameOf(item), item]))
+  const siblings = scopes.value.filter(item => sameParent(item, target))
+  const existing = new Map(siblings.map(item => [nameOf(item), item]))
+  const atDefault = sameParent(target, base)
   const next = names.length ? names.map(name => existing.get(name)
-    ?? (nameOf(base) === name ? base : changeLevel(levels.value, base, primaryIndex.value, name))) : [base]
-  setScopes(next)
-  selection.value.save(names.length ? next : [])
-  rootOpen.value = true
-  for (const node of nodesFor(scope.value)) if (node.index < primaryIndex.value) collapsed.delete(node.id)
+    ?? (atDefault && nameOf(base) === name ? base : changeLevel(levels.value, target, primaryIndex.value, name)))
+    : atDefault ? [base] : []
+  const other = scopes.value.filter(item => !sameParent(item, target))
+  setScopes([...other, ...next])
+  selection.value.save(names.length ? next : [], target)
+  const active = scopes.value.find(item => sameParent(item, target) && nameOf(item) === nameOf(scope.value))
+    ?? scopes.value.find(item => sameParent(item, target))
+  if (active) revealPath(active)
+  else rootOpen.value = true
   void loadOpen()
 }
 function chooseLevel(owner: Scope, index: number, value: string) {
   const next = changeLevel(levels.value, owner, index, value)
   setScopes(scopes.value.map(item => item === owner ? next : item))
   selection.value.save(scopes.value)
-  revealPath(scopes.value.find(item => nameOf(item) === nameOf(next)))
+  revealPath(scopes.value.find(item => sameParent(item, next) && nameOf(item) === nameOf(next)))
   void loadOpen()
-}
-async function jump(value: Scope) {
-  revealPath(value)
-  void loadOpen()
-  await nextTick()
-  list.value?.querySelector<HTMLElement>('.current-scope')?.scrollIntoView({ block: 'start' })
 }
 async function locate(table: DBObject) {
   if (props.disabled || props.busy) return false
@@ -368,7 +377,7 @@ async function locate(table: DBObject) {
   const target = browserScope(engine, table, props.session.connection, levels.value)
   let owner = scopes.value.find(item => item.catalog === target.catalog && item.schema === target.schema)
   if (!owner) {
-    const same = scopes.value.find(item => nameOf(item) === nameOf(target))
+    const same = scopes.value.find(item => sameParent(item, target) && nameOf(item) === nameOf(target))
     const next = same ? scopes.value.map(item => item === same ? target : item)
       : [...scopes.value.filter(item => nameOf(item)), target]
     setScopes(next)
@@ -460,22 +469,28 @@ watch(search, () => {
   }
   searchTimer = setTimeout(loadOpen, 260)
 }, { flush: 'sync' })
-watch(scope, () => {
-  chips.value?.querySelector('.current')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-}, { flush: 'post' })
 watch([() => props.session.connection, () => props.revision], ([info], old) => {
+  catalogRevision++
+  catalogLoading.value = catalogsLoaded = false
+  catalogProblem.value = ''
   if (info !== old?.[0]) {
     revealPath()
+    openGroups.clear()
+    catalogs.value = []
     search.value = ''
     scopes.value = selection.value.restore()
-    scope.value = scopes.value[0]
-    folders.splice(0, folders.length, ...scopes.value.flatMap(createFolders), ...createFolders())
+    const base = defaults()
+    scope.value = scopes.value.find(item => sameParent(item, base)) ?? scopes.value[0]
+    folders.splice(0, folders.length, ...scopes.value.flatMap(owner => createFolders(engine, info, owner)), ...createFolders(engine, info))
   }
   resetScope()
   void loadOpen()
 }, { immediate: true })
-watch(() => props.busy, busy => { if (!busy) void loadOpen() })
-onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTimer) })
+watch([() => props.busy, () => props.visible], () => {
+  if (canRead()) void loadOpen()
+  else hover.value = undefined
+})
+onBeforeUnmount(() => { serial++; catalogRevision++; clearTimeout(searchTimer); clearTimeout(copyTimer) })
 </script>
 
 <template>
@@ -487,7 +502,7 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
           :disabled="!canCollapse" @click="collapseAll"><FoldVertical :size="14" /></button>
         <button title="定位当前结果表" aria-label="定位当前结果表" class="db-btn"
           :disabled="!canLocate || disabled || busy" @click="emit('locate')"><LocateFixed :size="14" /></button>
-        <button v-if="!session.connection.readOnly && !session.profile.readOnly" title="新建表，生成 SQL 预览" aria-label="新建表" class="db-btn" :disabled="disabled" @click="designing = true">
+        <button v-if="!session.connection.readOnly && !session.profile.readOnly" title="新建表，生成 SQL 预览" aria-label="新建表" class="db-btn" :disabled="disabled || (!!parent && !nameOf(scope))" @click="designing = true">
           <TableProperties :size="14" />
         </button>
         <button title="刷新对象和结构缓存" aria-label="刷新对象" class="db-btn" :disabled="busy || loading" @click="emit('refresh')">
@@ -502,112 +517,104 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
         <Info :size="12" />{{ defaultName ? 'SQL 默认范围仍为 ' + defaultName : '仅切换浏览范围，SQL 仍使用连接默认值' }}
       </small>
     </div>
+    <div class="connection-head">
+      <button class="connection-node" :title="connectionName" :aria-label="'连接 ' + connectionName" :aria-expanded="rootOpen"
+        aria-haspopup="menu" @contextmenu.prevent="emit('connectionMenu', $event)" @keydown.shift.f10.prevent="emit('connectionMenu', $event)"
+        @click="toggleRoot" @keydown.left.prevent="rootOpen && toggleRoot()" @keydown.right.prevent="!rootOpen && toggleRoot()">
+        <ChevronRight :size="13" class="caret" /><DbEngineIcon :engine="engine" :size="16"><Server :size="15" /></DbEngineIcon><b class="truncate">{{ connectionName }}</b>
+        <small v-if="session.connection.product && !connectionName.toLowerCase().includes(session.connection.product.toLowerCase())"
+          class="truncate">{{ session.connection.product }}</small>
+      </button>
+      <ScopePicker v-if="!parent && primary?.field" :key="session.connection.sessionId" multiple :model-value="chosen"
+        :action="primary.field === 'catalog' ? 'catalogs' : 'schemas'" :label="scopeLabel"
+        :catalog="primary.field === 'schema' ? scope.catalog : undefined" :request="request"
+        :revision="revision" :disabled="busy || disabled" @update:model-value="chooseScopes" />
+    </div>
     <div ref="list" class="object-list" :aria-label="title" :aria-busy="loading" @scroll="hover = undefined" @keydown.esc="hover = undefined">
-      <div class="connection-bar">
-        <div class="connection-head">
-          <button class="connection-node" :title="connectionName" :aria-label="'连接 ' + connectionName" :aria-expanded="rootOpen"
-            @click="toggleRoot" @keydown.left.prevent="rootOpen && toggleRoot()" @keydown.right.prevent="!rootOpen && toggleRoot()">
-            <ChevronRight :size="13" class="caret" /><Server :size="15" /><b class="truncate">{{ connectionName }}</b>
-            <small v-if="session.connection.product && !connectionName.toLowerCase().includes(session.connection.product.toLowerCase())"
-              class="truncate">{{ session.connection.product }}</small>
-          </button>
-          <ScopePicker v-if="primary?.field" :key="session.connection.sessionId" multiple :model-value="chosen"
-            :action="primary.field === 'catalog' ? 'catalogs' : 'schemas'" :label="scopeLabel"
-            :catalog="primary.field === 'schema' ? scope.catalog : undefined" :request="request"
-            :revision="revision" :disabled="busy || disabled" @update:model-value="chooseScopes" />
-        </div>
-        <div v-if="rootOpen && scopes.length > 1" ref="chips" class="scope-chips" :aria-label="'已选' + scopeLabel"
-          @wheel="scrollStrip(chips, $event)">
-          <div v-for="item in scopes" :key="nameOf(item)" class="scope-chip" :class="{ current: scope === item }">
-            <button type="button" class="truncate" :title="'定位到 ' + nameOf(item)" :aria-pressed="scope === item"
-              @click="jump(item)">{{ nameOf(item) }}</button>
-            <button type="button" :aria-label="'移除' + scopeLabel + ' ' + nameOf(item)" title="从对象树移除"
-              @click="chooseScopes(chosen.filter(name => name !== nameOf(item)))"><X :size="12" /></button>
-          </div>
-        </div>
-      </div>
       <div v-if="rootOpen" class="connection-children" role="group" :aria-label="connectionName">
-        <p v-if="!folders.length" class="browser-empty">当前连接没有可浏览的对象类型</p>
-        <NamespaceBranch v-for="group in groups" :key="group.id" :nodes="group.nodes" :depth="0"
-          :collapsed="collapsed" :catalog="scope.catalog" :request="request" :revision="revision" :disabled="busy" @toggle="toggleLevel">
-          <div v-for="branch in group.branches" :key="branch.id" :data-scope="branch.owner && nameOf(branch.owner)"
-            :class="{ 'current-scope': scopes.length > 1 && branch.owner === scope }"
-            @click.capture="branch.owner && (scope = branch.owner)" @focusin="branch.owner && (scope = branch.owner)">
-            <NamespaceBranch :nodes="branch.nodes" :depth="0" :collapsed="collapsed" :catalog="branch.owner?.catalog || ''"
-              :request="request" :revision="revision" :disabled="busy || disabled" @toggle="toggleLevel"
-              @choose="(index, value) => branch.owner && chooseLevel(branch.owner, index, value)">
-              <section v-for="folder in branch.folders" :key="folder.id">
-                <el-dropdown class="folder-menu" trigger="contextmenu" placement="bottom-start" :tabindex="-1">
-                  <!-- The menu sets aria-expanded on its trigger. The folder has its own independent open state. -->
-                  <div class="folder-trigger">
-                    <button class="folder" :aria-expanded="folder.open" title="单击展开或收起，右键刷新此目录" @click="toggle(folder)">
-                      <ChevronRight :size="13" class="caret" /><component :is="folder.open ? FolderOpen : Folder" :size="15" />
-                      {{ folder.label }}<span v-if="folder.global" class="folder-scope">{{ folder.global === 'server' ? '管理' : '存储' }}</span>
-                      <LoaderCircle v-if="folder.loading" class="db-spin" :size="12" />
-                      <small v-else-if="folder.loaded">{{ folder.end }}{{ folder.more ? '+' : '' }}</small>
-                    </button>
-                  </div>
-                  <template #dropdown>
-                    <el-dropdown-menu>
-                      <el-dropdown-item :disabled="busy || folder.loading" @click="reloadFolder(folder)">
-                        <RefreshCw :size="14" /> 刷新「{{ folder.label }}」
-                      </el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
-                <template v-if="folder.open">
-                  <button v-if="folder.exact" class="db-btn exact-filter" :disabled="busy || folder.loading"
-                    :title="'清除精确定位 ' + folder.exact" @click="folder.exact = ''; load(folder)">
-                    <span class="truncate">精确定位 · {{ folder.exact }}</span><X :size="12" />
+        <p v-if="catalogLoading" class="browser-empty">正在读取 Catalog…</p>
+        <div v-if="catalogProblem" class="browser-error" role="alert">无法列出 Catalog · {{ catalogProblem }}
+          <button class="db-btn" :disabled="busy" @click="catalogProblem = ''; loadOpen()">重试</button>
+        </div>
+        <NamespaceBranch :node="tree.root" :current="scopes.length > 1 ? scope : undefined" :collapsed="collapsed" :groups="openGroups"
+          :request="request" :revision="revision" :disabled="busy || disabled" @toggle="toggleLevel" @activate="scope = $event"
+          @databases="chooseScopes" @choose="chooseLevel">
+          <template #default="{ node }">
+            <section v-for="folder in node.folders" :key="folder.id"
+              @click.capture="folder.owner && (scope = folder.owner)" @focusin="folder.owner && (scope = folder.owner)">
+              <el-dropdown class="folder-menu" trigger="contextmenu" placement="bottom-start" :tabindex="-1">
+                <!-- The menu sets aria-expanded on its trigger. The folder has its own independent open state. -->
+                <div class="folder-trigger">
+                  <button class="folder" :aria-expanded="folder.open" title="单击展开或收起，右键刷新此目录" @click="toggle(folder)">
+                    <ChevronRight :size="13" class="caret" /><component :is="folder.open ? FolderOpen : Folder" :size="15" />
+                    {{ folder.label }}<span v-if="folder.global" class="folder-scope">{{ folder.global === 'server' ? '管理' : '存储' }}</span>
+                    <small v-if="folder.loaded">{{ folder.end }}{{ folder.more ? '+' : '' }}</small>
                   </button>
-                  <div v-if="folder.problem" class="browser-error" role="alert">{{ folder.problem }}
-                    <button class="db-btn" :disabled="busy" @click="folder.loaded ? reloadFolder(folder) : load(folder)">重试</button>
-                  </div>
-                  <div role="tree" :aria-label="folder.label">
-                    <template v-for="({ object: item, id }, i) in folder.entries" :key="folder.relation ? id : id + ':' + i">
-                      <div class="object-row" role="treeitem" :aria-expanded="folder.relation ? expanded.has(id) : undefined"
-                        :aria-label="[item.name, item.comment].filter(Boolean).join(' · ')"
-                        @mouseenter="preview($event, item)" @mouseleave="hover = undefined"
-                        @focus.self="preview($event, item)" @blur.capture="hover = undefined" @pointerdown="hover = undefined"
-                        :tabindex="selected === item || (i === 0 && !folder.entries.some(e => e.object === selected)) ? 0 : -1"
-                        :aria-selected="selected === item" @click="selectItem($event, folder, item)"
-                        :aria-haspopup="folder.relation ? 'menu' : undefined"
-                        @contextmenu="tableMenu($event, folder, item)" @keydown.shift.f10="tableMenu($event, folder, item)"
-                        @dblclick="folder.relation ? !$event.altKey && activate(item, 'data') : emit('insert', item.name)"
-                        @keydown.enter.self="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
-                        @keydown.right.self.prevent="folder.relation && expanded.add(id)" @keydown.left.self.prevent="expanded.delete(id)"
-                        @keydown.up.self.prevent="selectRelative($event, folder, i)" @keydown.down.self.prevent="selectRelative($event, folder, i)">
-                        <button v-if="folder.relation" class="db-btn member-toggle" :aria-expanded="expanded.has(id)"
-                          :aria-label="(expanded.has(id) ? '收起' : '展开') + item.name + ' 的成员'" title="列、索引、外键和直接依赖"
-                          @click.stop="toggleMembers(folder.entries[i])" @dblclick.stop><ChevronRight :size="13" /></button>
-                        <Code2 v-if="!folder.relation" :size="14" class="code-icon" />
-                        <View v-else-if="viewKind(item)" :size="14" class="view-icon" />
-                        <Table2 v-else :size="14" class="table-icon" />
-                        <span class="truncate">{{ item.name }}<small v-if="!folder.owner?.schema && item.schema"> · {{ item.schema }}</small>
-                          <small v-if="item.ownerTable && item.ownerTable !== item.comment"> · {{ item.ownerTable }}</small>
-                          <small v-if="item.specificName && item.specificName !== item.name && item.specificName !== item.comment"> · {{ item.specificName }}</small>
-                          <small v-if="!folder.relation && item.comment && item.comment !== item.name"> · {{ item.comment }}</small>
-                        </span>
-                        <template v-if="folder.relation">
-                          <button class="db-btn quick" :disabled="disabled" title="查看结构" :aria-label="item.name + ' 表结构'" @dblclick.stop @click.stop="activate(item, 'columns')"><ListTree :size="13" /></button>
-                          <button class="db-btn quick" :disabled="disabled" title="浏览数据" :aria-label="item.name + ' 数据'" @dblclick.stop @click.stop="activate(item, 'data')"><ChevronRight :size="14" /></button>
-                        </template>
-                      </div>
-                      <ObjectMembers v-if="expanded.has(id)" :entry="folder.entries[i]" :levels="levels"
-                        :engine="engine" :busy="busy || disabled" :load-description="loadDescription" :description-for="descriptionFor"
-                        @insert="emit('insert', $event)" @locate="locate" />
-                    </template>
-                  </div>
-                  <p v-if="!folder.entries.length && !folder.problem" class="browser-empty">{{ !folder.loaded ? (folder.loading ? '正在加载…' : '等待读取…') : '暂无匹配对象' }}</p>
-                  <div v-if="folder.offset || folder.more" class="objects-count">
-                    <span>{{ Math.min(folder.offset + 1, folder.end) }} – {{ folder.end }}{{ folder.more ? '+' : '' }}</span>
-                    <button class="db-btn" :disabled="!folder.offset || folder.loading || busy" aria-label="上一页对象" @click="load(folder, folder.previous.at(-1))"><ChevronLeft :size="13" /></button>
-                    <button class="db-btn" :disabled="!folder.more || folder.loading || busy" aria-label="下一页对象" @click="load(folder, folder.end)"><ChevronRight :size="13" /></button>
-                  </div>
+                  <button class="db-btn refresh-folder" :title="'刷新「' + folder.label + '」'" :aria-label="'刷新「' + folder.label + '」'"
+                    :disabled="busy || folder.loading" :aria-busy="folder.loading" @click.stop="reloadFolder(folder)">
+                    <LoaderCircle v-if="folder.loading" class="db-spin" :size="13" /><RefreshCw v-else :size="13" />
+                  </button>
+                </div>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item :disabled="busy || folder.loading" @click="reloadFolder(folder)">
+                      <RefreshCw :size="14" /> 刷新「{{ folder.label }}」
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
                 </template>
-              </section>
-            </NamespaceBranch>
-          </div>
+              </el-dropdown>
+              <template v-if="folder.open">
+                <button v-if="folder.exact" class="db-btn exact-filter" :disabled="busy || folder.loading"
+                  :title="'清除精确定位 ' + folder.exact" @click="folder.exact = ''; load(folder)">
+                  <span class="truncate">精确定位 · {{ folder.exact }}</span><X :size="12" />
+                </button>
+                <div v-if="folder.problem" class="browser-error" role="alert">{{ folder.problem }}
+                  <button class="db-btn" :disabled="busy" @click="folder.loaded ? reloadFolder(folder) : load(folder)">重试</button>
+                </div>
+                <div role="tree" :aria-label="folder.label">
+                  <template v-for="({ object: item, id }, i) in folder.entries" :key="folder.relation ? id : id + ':' + i">
+                    <div class="object-row" role="treeitem" :aria-expanded="folder.relation ? expanded.has(id) : undefined"
+                      :aria-label="[item.name, item.comment].filter(Boolean).join(' · ')"
+                      @mouseenter="preview($event, item)" @mouseleave="hover = undefined"
+                      @focus.self="preview($event, item)" @blur.capture="hover = undefined" @pointerdown="hover = undefined"
+                      :tabindex="selected === item || (i === 0 && !folder.entries.some(e => e.object === selected)) ? 0 : -1"
+                      :aria-selected="selected === item" @click="selectItem($event, folder, item)"
+                      :aria-haspopup="folder.relation ? 'menu' : undefined"
+                      @contextmenu="tableMenu($event, folder, item)" @keydown.shift.f10="tableMenu($event, folder, item)"
+                      @dblclick="folder.relation ? !$event.altKey && activate(item, 'data') : emit('insert', item.name)"
+                      @keydown.enter.self="folder.relation ? activate(item, 'data') : emit('insert', item.name)"
+                      @keydown.right.self.prevent="folder.relation && expanded.add(id)" @keydown.left.self.prevent="expanded.delete(id)"
+                      @keydown.up.self.prevent="selectRelative($event, folder, i)" @keydown.down.self.prevent="selectRelative($event, folder, i)">
+                      <button v-if="folder.relation" class="db-btn member-toggle" :aria-expanded="expanded.has(id)"
+                        :aria-label="(expanded.has(id) ? '收起' : '展开') + item.name + ' 的成员'" title="列、索引、外键和直接依赖"
+                        @click.stop="toggleMembers(folder.entries[i])" @dblclick.stop><ChevronRight :size="13" /></button>
+                      <Code2 v-if="!folder.relation" :size="14" class="code-icon" />
+                      <View v-else-if="viewKind(item)" :size="14" class="view-icon" />
+                      <Table2 v-else :size="14" class="table-icon" />
+                      <span class="truncate">{{ item.name }}<small v-if="!folder.owner?.schema && item.schema"> · {{ item.schema }}</small>
+                        <small v-if="item.ownerTable && item.ownerTable !== item.comment"> · {{ item.ownerTable }}</small>
+                        <small v-if="item.specificName && item.specificName !== item.name && item.specificName !== item.comment"> · {{ item.specificName }}</small>
+                        <small v-if="!folder.relation && item.comment && item.comment !== item.name"> · {{ item.comment }}</small>
+                      </span>
+                      <template v-if="folder.relation">
+                        <button class="db-btn quick" :disabled="disabled" title="查看结构" :aria-label="item.name + ' 表结构'" @dblclick.stop @click.stop="activate(item, 'columns')"><ListTree :size="13" /></button>
+                        <button class="db-btn quick" :disabled="disabled" title="浏览数据" :aria-label="item.name + ' 数据'" @dblclick.stop @click.stop="activate(item, 'data')"><ChevronRight :size="14" /></button>
+                      </template>
+                    </div>
+                    <ObjectMembers v-if="expanded.has(id)" :entry="folder.entries[i]" :levels="levels"
+                      :engine="engine" :busy="busy || disabled" :load-description="loadDescription" :description-for="descriptionFor"
+                      @insert="emit('insert', $event)" @locate="locate" />
+                  </template>
+                </div>
+                <p v-if="!folder.entries.length && !folder.problem" class="browser-empty">{{ !folder.loaded ? (folder.loading ? '正在加载…' : '等待读取…') : '暂无匹配对象' }}</p>
+                <div v-if="folder.offset || folder.more" class="objects-count">
+                  <span>{{ Math.min(folder.offset + 1, folder.end) }} – {{ folder.end }}{{ folder.more ? '+' : '' }}</span>
+                  <button class="db-btn" :disabled="!folder.offset || folder.loading || busy" aria-label="上一页对象" @click="load(folder, folder.previous.at(-1))"><ChevronLeft :size="13" /></button>
+                  <button class="db-btn" :disabled="!folder.more || folder.loading || busy" aria-label="下一页对象" @click="load(folder, folder.end)"><ChevronRight :size="13" /></button>
+                </div>
+              </template>
+            </section>
+          </template>
         </NamespaceBranch>
       </div>
     </div>
@@ -644,8 +651,7 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
 .object-head b { margin-left: 4px; }
 .object-head .db-btn { width: 24px; padding: 0; }
 .object-head b, .object-identity b, .objects-count span { flex: 1; min-width: 0; }
-.connection-bar { position: sticky; top: -2px; z-index: 2; padding: 2px 3px 2px 0; background: #fbfcff; }
-.connection-head { display: flex; align-items: center; gap: 5px; }
+.connection-head { display: flex; align-items: center; gap: 5px; flex: none; padding: 4px 9px 2px 6px; border-top: 1px solid var(--line); }
 .connection-node { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: center; height: 31px; padding: 0 5px;
   border: 0; background: transparent; border-radius: 5px; color: #363d5b; cursor: pointer; }
 .connection-node:hover { background: #eff1f9; }
@@ -656,19 +662,13 @@ onBeforeUnmount(() => { serial++; clearTimeout(searchTimer); clearTimeout(copyTi
 .connection-node small, .folder-scope { color: var(--muted); font-size: 11px; font-weight: 400; }
 .scope-note { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
 .scope-note svg { flex: none; }
-.scope-chips { display: flex; gap: 5px; padding: 2px 1px 6px 6px; overflow-x: auto; scrollbar-width: thin; }
-.scope-chip { flex: none; max-width: min(150px, 70%); display: inline-flex; align-items: center; height: 24px; background: white;
-  border-radius: 6px; color: #555f7a; border: 1px solid #dfe3ef; }
-.scope-chip.current { color: var(--accent-dark); background: #f0effe; border-color: #cfc9fa; }
-.scope-chip button { height: 100%; border: 0; border-radius: 5px; color: inherit; font-size: 11px; background: transparent; padding: 0 2px 0 8px; }
-.scope-chip button:last-child { display: grid; place-items: center; flex: none; width: 20px; padding: 0; }
-.scope-chip button:hover { background: #6657cb13; }
-[data-scope] { scroll-margin-top: 72px; }
-.current-scope > :deep(.namespace-branch > .namespace-row) { background: #f1f0fd; }
-.object-list { flex: 1; overflow-y: auto; padding: 2px 6px; min-height: 60px; border-top: 1px solid var(--line); }
+.object-list { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 0 6px 2px; min-height: 0; }
 .folder { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; border-radius: 5px; background: transparent; color: #454b68; padding: 0 7px; height: 29px; font-weight: 600; }
 .folder:hover { background: #eff1f9; }
-.folder-menu, .folder-trigger { display: flex; width: 100%; font-size: inherit; }
+.folder-menu, .folder-trigger { display: flex; align-items: center; width: 100%; min-width: 0; font-size: inherit; }
+.folder-trigger .folder { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; }
+.folder-trigger .refresh-folder { min-width: 22px; height: 23px; padding: 0 3px; color: #75809d; }
+.folder-trigger .refresh-folder:hover { color: var(--accent-dark); }
 .folder svg { color: #8376cf; }
 .folder .caret { color: #7c86a2; }
 .folder[aria-expanded=true] .caret { transform: rotate(90deg); }

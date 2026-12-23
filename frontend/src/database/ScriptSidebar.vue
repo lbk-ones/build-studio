@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, nextTick, useId } from 'vue'
-import { BookOpen, ChevronRight, Columns2, FileCode2, History, PanelRightClose, Search, X } from 'lucide-vue-next'
+import { BookOpen, ChevronRight, Columns2, FileCode2, History, Search, X } from 'lucide-vue-next'
 import { hasDraft, type Tab } from './workspace'
 import type { Script } from './api'
 
@@ -21,7 +21,6 @@ defineEmits<{
   forgetAll: []
   dismiss: [id: string]
   library: []
-  hide: []
 }>()
 const search = ref('')
 const searching = ref(false)
@@ -56,9 +55,6 @@ watch(() => props.current, () => {
       <b>脚本</b>
       <button class="db-btn" title="筛选脚本" aria-label="筛选脚本" :aria-pressed="searching" @click="toggleSearch">
         <Search :size="13" />
-      </button>
-      <button class="db-btn" title="隐藏脚本列表" aria-label="隐藏脚本列表" @click="$emit('hide')">
-        <PanelRightClose :size="14" />
       </button>
     </div>
     <label v-if="searching" class="db-search">

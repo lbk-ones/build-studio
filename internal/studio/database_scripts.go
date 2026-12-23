@@ -19,6 +19,7 @@ type SQLScript struct {
 	Name      string `json:"name"`
 	Scope     string `json:"scope"`
 	UpdatedAt int64  `json:"updatedAt"`
+	SidebarAt int64  `json:"sidebarAt,omitempty"`
 	Revision  string `json:"revision"`
 	SQL       string `json:"sql,omitempty"`
 }
@@ -26,14 +27,18 @@ type SQLScript struct {
 func (v SQLScript) key() string { return "database-script:" + v.ProfileID + ":" + v.ID }
 
 func scriptMetadata(row gdb.Record) SQLScript {
-	return SQLScript{ID: row["id"].String(), ProfileID: row["profile_id"].String(), Name: row["name"].String(), Scope: row["scope"].String(), UpdatedAt: row["updated_at"].Int64(), Revision: row["revision"].String()}
+	return SQLScript{
+		ID: row["id"].String(), ProfileID: row["profile_id"].String(), Name: row["name"].String(),
+		Scope: row["scope"].String(), UpdatedAt: row["updated_at"].Int64(), SidebarAt: row["sidebar_at"].Int64(),
+		Revision: row["revision"].String(),
+	}
 }
 
 func (s *Studio) DatabaseScripts(profileID string) ([]SQLScript, error) {
 	if !p.ValidID(profileID) {
 		return nil, errors.New("无效的数据库连接")
 	}
-	rows, err := s.db.Model("database_script").Fields("id,profile_id,name,scope,updated_at,revision").Where("profile_id", profileID).Order("updated_at DESC,name").All()
+	rows, err := s.db.Model("database_script").Fields("id,profile_id,name,scope,updated_at,sidebar_at,revision").Where("profile_id", profileID).Order("updated_at DESC,name").All()
 	if err != nil {
 		return nil, err
 	}
@@ -61,6 +66,33 @@ func (s *Studio) DatabaseReadScript(profileID, id string) (SQLScript, error) {
 }
 
 var errScriptChanged = errors.New("脚本已被修改或删除，请重新打开或另存为新脚本")
+
+// Only a first save or an explicit open from the library moves a script to
+// the top. Keep a stable order even for actions in the same millisecond.
+func nextScriptSidebarTime(tx gdb.TX, profileID string) (int64, error) {
+	last, err := tx.GetValue("SELECT COALESCE(MAX(sidebar_at),0) FROM database_script WHERE profile_id=?", profileID)
+	if err != nil {
+		return 0, err
+	}
+	return max(time.Now().UnixMilli(), last.Int64()+1), nil
+}
+
+func (s *Studio) DatabaseMarkScriptOpened(ctx context.Context, profileID, id, revision string) error {
+	return s.db.Transaction(ctx, func(_ context.Context, tx gdb.TX) error {
+		at, err := nextScriptSidebarTime(tx, profileID)
+		if err != nil {
+			return err
+		}
+		result, err := tx.Exec("UPDATE database_script SET sidebar_at=? WHERE profile_id=? AND id=? AND revision=?", at, profileID, id, revision)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return errScriptChanged
+		}
+		return nil
+	})
+}
 
 func (s *Studio) DatabaseStoreScript(ctx context.Context, v SQLScript) (SQLScript, error) {
 	v.Name = strings.TrimSpace(v.Name)
@@ -101,7 +133,11 @@ func (s *Studio) DatabaseStoreScript(ctx context.Context, v SQLScript) (SQLScrip
 			return err
 		}
 		if create {
-			_, err = tx.Exec("INSERT INTO database_script(id,profile_id,name,scope,updated_at,revision,secret) VALUES(?,?,?,?,?,?,?)", v.ID, v.ProfileID, v.Name, v.Scope, v.UpdatedAt, v.Revision, secret)
+			v.SidebarAt, err = nextScriptSidebarTime(tx, v.ProfileID)
+			if err != nil {
+				return err
+			}
+			_, err = tx.Exec("INSERT INTO database_script(id,profile_id,name,scope,updated_at,sidebar_at,revision,secret) VALUES(?,?,?,?,?,?,?,?)", v.ID, v.ProfileID, v.Name, v.Scope, v.UpdatedAt, v.SidebarAt, v.Revision, secret)
 			return err
 		}
 		result, err := tx.Exec("UPDATE database_script SET name=?,scope=?,updated_at=?,revision=?,secret=? WHERE id=? AND profile_id=? AND revision=?", v.Name, v.Scope, v.UpdatedAt, v.Revision, secret, v.ID, v.ProfileID, previous)
@@ -111,6 +147,12 @@ func (s *Studio) DatabaseStoreScript(ctx context.Context, v SQLScript) (SQLScrip
 		if n, _ := result.RowsAffected(); n != 1 {
 			return errScriptChanged
 		}
+		// The library may have opened this revision since the editor read it.
+		at, err := tx.GetValue("SELECT sidebar_at FROM database_script WHERE id=?", v.ID)
+		if err != nil {
+			return err
+		}
+		v.SidebarAt = at.Int64()
 		return nil
 	})
 	if err != nil {

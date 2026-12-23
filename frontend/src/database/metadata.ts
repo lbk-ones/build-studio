@@ -26,12 +26,13 @@ export interface Member extends CatalogObject {
 export function capabilities(engine: string, metadata?: DBMetadata | null, database = '') {
   const template = metadataTemplate(engine)
   // Missing metadata means legacy. A negotiated empty list really is empty.
-  const levels = metadata ? metadata.namespaces ?? [] : template.namespaces
+  const levels = metadata ? metadata.namespaces ?? [] :
+    template.namespaces.filter(level => !(level.kind === 'CATALOG' && level.selectable))
   const namespaces: Namespace[] = levels.map(({ field, name, kind, selectable }) =>
     field === 'catalog' || field === 'schema' ? { kind, field, selectable, ...(name && { name }) }
       : { kind, name: name || (field === 'database' ? database : '') })
   const kinds = metadata ? metadata.kinds ?? [] :
-    template.kinds.filter(kind => kind !== 'ROLE' && kind !== 'TABLESPACE')
+    template.kinds.filter(kind => !template.globals?.[kind] || kind === 'FUNCTION')
   const globals = metadata?.globals ?? template.globals
   const globalCategory = (kind: string) => {
     const value = globals?.[kind]

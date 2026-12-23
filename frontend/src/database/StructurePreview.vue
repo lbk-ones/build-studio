@@ -3,7 +3,7 @@ import { computed, inject, nextTick, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, ChevronRight, KeyRound, LoaderCircle, MousePointer2, RefreshCw, Search, Table2, TableProperties, View, X } from 'lucide-vue-next'
 import { errorText } from '../studio'
 import type { DBObject, Response } from './api'
-import { objectKey, qualified, viewKind } from './dialect'
+import { objectKey, qualified, scopeNames, viewKind } from './dialect'
 import { previewColumns, previewTables, previewType } from './structurePreview'
 
 const props = defineProps<{
@@ -117,7 +117,7 @@ function key(event: KeyboardEvent) {
     </header>
     <div v-if="selected" class="summary">
       <div>
-        <span class="truncate" :title="qualified(engine, selected)">{{ [viewKind(selected) || '表', selected.catalog, selected.schema].filter(Boolean).join(' · ') }}</span>
+        <span class="truncate" :title="qualified(engine, selected)">{{ [viewKind(selected) || '表', ...scopeNames(engine, selected)].join(' · ') }}</span>
         <button class="db-btn" type="button" title="在编辑器插入对象名" @click="emit('insert', selected.name)">
           <MousePointer2 :size="12" />{{ viewKind(selected) ? '插入视图名' : '插入表名' }}
         </button>
@@ -138,7 +138,7 @@ function key(event: KeyboardEvent) {
           <View v-if="viewKind(table)" :size="15" /><Table2 v-else :size="15" />
           <span>
             <b class="truncate">{{ table.name }}</b>
-            <small class="truncate">{{ [viewKind(table) || '表', table.catalog, table.schema, table.comment].filter(Boolean).join(' · ') }}</small>
+            <small class="truncate">{{ [viewKind(table) || '表', ...scopeNames(engine, table), table.comment].filter(Boolean).join(' · ') }}</small>
           </span>
           <ChevronRight :size="14" />
         </button>

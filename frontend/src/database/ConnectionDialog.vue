@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { Browser } from '@wailsio/runtime'
-import { Check, CircleAlert, CircleCheck, Database, Download, FileKey2, LockKeyhole, RefreshCw, Search, Server, ShieldCheck, X } from 'lucide-vue-next'
+import { Check, CircleAlert, CircleCheck, Download, FileKey2, LockKeyhole, RefreshCw, Search, Server, ShieldCheck, X } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { api, errorText, formatBytes, type AgentNode } from '../studio'
 import { db, localDatabaseID, type Driver, type DriverProgress, type Profile, type Settings } from './api'
@@ -9,6 +9,7 @@ import { certificatePem, connectionDefaults, driverOptions, engineMatches, engin
 import { poolFields, poolOverrides, poolValues } from './connectionPool'
 import { formatJdbc, parseJdbc } from './jdbc'
 import { connectionTemplate, profileEngine } from './engineTemplate'
+import DbEngineIcon from './DbEngineIcon.vue'
 
 const props = defineProps<{ profile?: Profile; agentId?: string }>()
 const emit = defineEmits<{ close: []; saved: [profile: Profile, connect: boolean] }>()
@@ -281,7 +282,7 @@ async function pickFile() {
         <el-input v-model="search" placeholder="搜索数据库" :prefix-icon="Search" clearable aria-label="搜索数据库" />
         <div class="engines" aria-label="数据库类型">
           <button v-for="id in products" :key="id" :disabled="!!busy" :aria-pressed="id === model.engine" @click="selectProduct(id)">
-            <Database :size="15" /><span>{{ title(id) }}</span><Check v-if="id === model.engine" :size="14" />
+            <DbEngineIcon :engine="id" /><span>{{ title(id) }}</span><Check v-if="id === model.engine" :size="14" />
           </button>
           <p v-if="!products.length">未找到对应数据库</p>
         </div>
@@ -317,7 +318,9 @@ async function pickFile() {
           </div>
           <div class="agent-line">
             <el-select :model-value="model.driverId" :loading="loading" :filterable="generic" aria-label="JDBC 驱动版本" placeholder="请选择驱动" @change="selectDriver">
+              <template #prefix><DbEngineIcon :engine="template.id" /></template>
               <el-option v-for="d in versions.drivers" :key="d.id" :label="label(d)" :value="d.id">
+                <DbEngineIcon v-if="generic" :engine="d.engine" class="driver-icon" />
                 {{ label(d) }} <span v-if="d.installed" class="installed">已安装</span>
               </el-option>
             </el-select>
@@ -479,6 +482,7 @@ aside { min-height: 0; display: flex; flex-direction: column; gap: 10px; border-
 .port .ep-input-number, .agent-line { width: 100%; }
 .agent-line { grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: center; }
 .driver { display: grid; min-width: 0; background: #f7f8fc; border: 1px solid var(--line); border-radius: 8px; padding: 10px; gap: 6px; }
+.driver-icon { margin-right: 6px; }
 .generic-info { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: #49526b; }
 .generic-info span { color: var(--accent-dark); }
 .generic-help summary { color: var(--accent-dark); cursor: pointer; font-size: 12px; }

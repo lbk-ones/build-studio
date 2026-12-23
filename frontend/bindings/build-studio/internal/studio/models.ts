@@ -1007,6 +1007,7 @@ export interface SQLScript {
     "name": string;
     "scope": string;
     "updatedAt": number;
+    "sidebarAt"?: number;
     "revision": string;
     "sql"?: string;
 }

@@ -6,7 +6,7 @@ import { errorText, useStudio } from '../studio'
 import { db, DatabaseError, type Column, type DBObject, type Profile, type Response } from './api'
 import { analytical, qualified, sqlEngine } from './dialect'
 import {
-  editRequest, fieldChanged, fieldHint, fieldsFor, generated, locked, paramType, validateField,
+  deleteRowsPlan, editRequest, fieldChanged, fieldHint, fieldsFor, generated, locked, paramType, validateField,
   type EditMode, type GridField,
 } from './gridEdit'
 
@@ -14,6 +14,8 @@ const props = defineProps<{
   mode: EditMode
   result: Response
   row: number
+  deleteRows?: number[]
+  disabled?: boolean
   table: DBObject
   columns: Column[]
   sessionId: string
@@ -27,9 +29,12 @@ const store = useStudio()
 const engine = sqlEngine(props.profile, props.result.compatibility)
 const initial = { engine, mode: props.mode, columns: props.columns, table: props.table, row: props.row, result: props.result }
 const sessionId = props.sessionId
+const originalTx = props.inTransaction
+const selected = props.mode === 'delete' ? [...(props.deleteRows ?? [props.row])] : []
+const multiple = selected.length > 1
 const fields = ref(fieldsFor(initial))
 const labels = { insert: '新增行', duplicate: '复制为新行', update: '编辑行', delete: '删除行' }
-const title = labels[props.mode] + ' · ' + qualified(engine, props.table)
+const title = (multiple ? `删除选中的 ${selected.length} 行` : labels[props.mode]) + ' · ' + qualified(engine, props.table)
 const updating = props.mode === 'update'
 const deleting = props.mode === 'delete'
 const search = ref('')
@@ -41,6 +46,17 @@ const submitted = ref(false)
 const saving = ref(false)
 const blocked = ref(false)
 const problem = ref('')
+// Snapshot the typed parameters at confirmation time, independent of later
+// scroll, sort or page changes. The preview uses these exact row identities.
+function prepareDeletion() {
+  if (!multiple) return
+  try { return deleteRowsPlan(initial, selected) }
+  catch (error) {
+    blocked.value = true
+    problem.value = errorText(error)
+  }
+}
+const deletion = prepareDeletion()
 const changed = computed(() => fields.value.filter(fieldChanged).length)
 const matching = computed(() => {
   const needle = search.value.trim().toLowerCase()
@@ -56,6 +72,7 @@ const oracle = ['oracle', 'dm'].includes(engine) ||
   (['opengauss', 'gaussdb'].includes(engine) && (!props.result.compatibility || props.result.compatibility === 'A'))
 const sql = computed(() => {
   if (!preview.value) return ''
+  if (multiple) return deletion?.request.sql
   try { return editRequest(initial, fields.value).sql }
   catch (error) { return errorText(error) }
 })
@@ -82,11 +99,13 @@ function setTransaction(active: boolean) {
   if (active !== props.inTransaction) emit('transaction', active)
 }
 async function save() {
-  if (saving.value || blocked.value) return
+  if (saving.value || blocked.value || props.disabled) return
   submitted.value = true
   problem.value = ''
   if (sessionId !== props.sessionId || initial.result !== props.result || initial.row !== props.row ||
-      initial.table !== props.table || props.profile.readOnly || props.result.readOnly) {
+      initial.table !== props.table || initial.columns !== props.columns || props.profile.readOnly || props.result.readOnly ||
+      originalTx !== props.inTransaction || (deleting && props.deleteRows &&
+        (selected.length !== props.deleteRows.length || selected.some((row, i) => props.deleteRows![i] !== row)))) {
     problem.value = '连接、结果或可写状态已变更。请关闭窗口，刷新表后重试。'
     blocked.value = true
     return
@@ -101,34 +120,49 @@ async function save() {
     return
   }
   try {
-    const request = editRequest(initial, fields.value)
+    const request = deletion?.request ?? editRequest(initial, fields.value)
     saving.value = true
     emit('running', true)
     const response = await db.run(sessionId, request)
     setTransaction(response.inTransaction)
+    if (multiple && response.affected !== selected.length) {
+      blocked.value = true
+      problem.value = `选中了 ${selected.length} 行，驱动报告影响 ${response.affected} 行。请${response.inTransaction ? '回滚事务并' : ''}刷新核对，避免重复提交。`
+      return
+    }
     if ((updating || deleting) && response.affected === 0) {
       blocked.value = true
       problem.value = '未修改任何行。原始行可能已被其他操作更新或删除，请关闭窗口并刷新表数据。'
       return
     }
-    if (response.affected > 1) {
+    if (!multiple && response.affected > 1) {
       blocked.value = true
       problem.value = `驱动报告影响 ${response.affected} 行，请${response.inTransaction ? '回滚事务并' : ''}核对主键和表结构，避免重复提交。`
       return
     }
-    store.tell(response.message || (response.inTransaction ? '已写入当前事务，尚未提交' :
+    store.tell(response.message || (multiple ? `已删除 ${selected.length} 行${response.inTransaction ? '，当前事务尚未提交' : ''}` :
+      response.inTransaction ? '已写入当前事务，尚未提交' :
       response.affected === 1 ? labels[props.mode] + '成功' : '驱动未返回影响行数，请刷新后核对'))
     emit('running', false)
     saving.value = false
     emit('saved')
   } catch (error) {
-    if (error instanceof DatabaseError && !error.result.lost) setTransaction(error.result.inTransaction)
+    const message = errorText(error)
+    if (multiple && message.includes('不支持的数据库操作')) {
+      blocked.value = true
+      problem.value = '当前 Agent 不支持批量删除，请先升级 Agent。'
+      return
+    }
+    if (error instanceof DatabaseError && !error.result.lost) {
+      setTransaction(error.result.inTransaction)
+      if (multiple) blocked.value = true
+    }
     else if (saving.value) {
       // A transport failure does not establish whether the database committed.
       blocked.value = true
       problem.value = '请求结果未知，请核对表数据后再操作。'
     }
-    problem.value += errorText(error)
+    problem.value += message
   } finally {
     if (saving.value) { saving.value = false; emit('running', false) }
   }
@@ -138,7 +172,10 @@ async function save() {
 <template>
   <Modal v-if="databaseActive" :title="title" width="min(890px, calc(100vw - 44px))" :busy="saving" @close="emit('close')">
     <div class="row-editor">
-      <p v-if="deleting" class="row-warning">
+      <p v-if="multiple" class="row-warning">
+        <AlertTriangle :size="16" />确认删除本页选中的 {{ selected.length }} 行？{{ inTransaction ? '写入当前事务，不会自动提交。' : '全部匹配后将一次提交。' }}
+      </p>
+      <p v-else-if="deleting" class="row-warning">
         <AlertTriangle :size="16" />确认删除下方这一行？{{ inTransaction ? '提交事务前可回滚。' : '删除后将自动提交。' }}
       </p>
       <p v-else-if="mode === 'duplicate'" class="row-warning">
@@ -146,7 +183,18 @@ async function save() {
       </p>
       <p v-if="analytical.has(engine)" class="row-warning">此引擎不保证事务回滚。写入前请核对数据。</p>
       <p v-if="problem" class="row-problem" role="alert"><CircleAlert :size="15" /><span>{{ problem }}</span></p>
-      <div class="row-tools">
+      <div v-if="deletion" class="delete-preview">
+        <table>
+          <thead><tr><th>本页行号</th><th v-for="key in deletion.keys" :key="key"><KeyRound :size="12" /> {{ key }}</th></tr></thead>
+          <tbody>
+            <tr v-for="item in deletion.identities" :key="item.row">
+              <th>{{ item.row + 1 }}</th>
+              <td v-for="(value, i) in item.values" :key="i">{{ value === '' ? "''" : value }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="!multiple" class="row-tools">
         <label><Search :size="14" /><input v-model="search" placeholder="搜索列名、类型、注释" aria-label="搜索编辑列" /></label>
         <el-checkbox v-if="updating" v-model="changedOnly">仅显示修改 ({{ changed }})</el-checkbox>
         <span>{{ matching.length }} 列</span>
@@ -156,7 +204,7 @@ async function save() {
           <button type="button" aria-label="下一页列" :disabled="current + 1 >= pageCount" @click="current++"><ChevronRight :size="14" /></button>
         </template>
       </div>
-      <div :key="current" class="row-fields" :class="{ deleting }">
+      <div v-if="!multiple" :key="current" class="row-fields" :class="{ deleting }">
         <div v-for="field in visible" :key="field.column.name" class="row-field" :class="{ changed: updating && fieldChanged(field) }">
           <div class="field-info">
             <b :title="field.column.name"><KeyRound v-if="field.column.primaryKey" :size="12" />{{ field.column.name }}</b>
@@ -195,11 +243,11 @@ async function save() {
     </div>
     <template #footer>
       <div class="row-actions">
-        <el-button text @click="preview = !preview"><FileCode2 :size="14" />{{ preview ? '收起 SQL' : '预览参数化 SQL' }}</el-button>
+        <el-button v-if="!multiple || deletion" text @click="preview = !preview"><FileCode2 :size="14" />{{ preview ? '收起 SQL' : '预览参数化 SQL' }}</el-button>
         <span>{{ inTransaction ? '写入当前事务' : '自动提交' }}</span>
         <el-button :disabled="saving" @click="emit('close')">{{ blocked ? '关闭' : '取消' }}</el-button>
-        <el-button :type="deleting ? 'danger' : 'primary'" :loading="saving" :disabled="blocked || (updating && !changed)" @click="save">
-          {{ deleting ? '确认删除' : updating ? '保存修改' : '插入新行' }}
+        <el-button :type="deleting ? 'danger' : 'primary'" :loading="saving" :disabled="disabled || blocked || (updating && !changed)" @click="save">
+          {{ multiple ? '确认删除 ' + selected.length + ' 行' : deleting ? '确认删除' : updating ? '保存修改' : '插入新行' }}
         </el-button>
       </div>
     </template>
@@ -213,6 +261,13 @@ async function save() {
 .row-problem { background: #fff0f2; color: #a8223b; }
 .row-problem span { overflow-wrap: anywhere; max-height: 88px; overflow: auto; }
 .row-problem svg, .row-warning svg { flex-shrink: 0; }
+.delete-preview { overflow: auto; min-height: 60px; border: 1px solid var(--line); border-radius: 6px; }
+.delete-preview table { width: 100%; border-spacing: 0; text-align: left; }
+.delete-preview th, .delete-preview td { padding: 7px 12px; border-bottom: 1px solid var(--line); }
+.delete-preview th { color: #505b74; white-space: nowrap; background: #f5f6fb; }
+.delete-preview thead th { position: sticky; top: 0; }
+.delete-preview th:first-child { width: 84px; }
+.delete-preview td { min-width: 85px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, monospace; }
 .row-tools label { padding: 0 9px; width: min(300px, 55%); border: 1px solid #d9dcec; border-radius: 6px; height: 32px; }
 .row-tools label:focus-within { border-color: var(--accent); }
 .row-tools input { border: none; outline: none; flex: 1; min-width: 0; }

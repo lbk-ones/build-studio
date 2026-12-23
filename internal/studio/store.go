@@ -124,7 +124,7 @@ func openStore(root string) (gdb.DB, error) {
 		db.Close(ctx)
 		return nil, err
 	}
-	if version.Int() > 14 {
+	if version.Int() > 15 {
 		db.Close(ctx)
 		return nil, fmt.Errorf("数据库版本 %d 需要更新的 Build Studio", version.Int())
 	}
@@ -227,6 +227,20 @@ func openStore(root string) (gdb.DB, error) {
 		}
 		if _, err := tx.Exec(agentSchema); err != nil {
 			return err
+		}
+		if version.Int() < 15 {
+			column, err := tx.GetValue("SELECT name FROM pragma_table_info('database_script') WHERE name = 'sidebar_at'")
+			if err != nil {
+				return err
+			}
+			if column.IsNil() {
+				// Older scripts only have a modification time. Preserve their
+				// existing order once, before edits and sidebar order diverge.
+				if _, err := tx.Exec(`ALTER TABLE database_script ADD COLUMN sidebar_at INTEGER NOT NULL DEFAULT 0;
+					UPDATE database_script SET sidebar_at=updated_at;`); err != nil {
+					return err
+				}
+			}
 		}
 		if version.Int() < 13 {
 			for _, column := range []struct{ name, definition string }{

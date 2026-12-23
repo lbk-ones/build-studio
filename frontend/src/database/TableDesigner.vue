@@ -3,7 +3,7 @@ import { computed, inject, nextTick, onBeforeUnmount, reactive, ref, watch } fro
 import { AlertCircle, ArrowDown, ArrowUp, Check, Copy, CopyPlus, Database, FileCode2, Info, KeyRound, Plus, Trash2 } from 'lucide-vue-next'
 import Modal from '../components/Modal.vue'
 import { copyText, errorText } from '../studio'
-import { qualified, quote } from './dialect'
+import { qualified, quote, scopeNames } from './dialect'
 import {
   buildTableDDL, canPartitionByMonth, defaultModes, dimensions, fieldTypes, isDolphin, isOlap, keyAllowed,
   defaultLabels as labels, newDesign, newField, setFieldType, templateNote, type Field,
@@ -26,7 +26,7 @@ const clickhouse = computed(() => engine.value === 'clickhouse')
 const hive = computed(() => engine.value === 'hive')
 const keyLabel = computed(() => clickhouse.value || (olap.value && design.model === 'duplicate') ? '排序键' :
   engine.value === 'doris' ? '唯一键' : '主键')
-const namespace = computed(() => [props.catalog, props.schema].filter(Boolean).join(' / ') || '默认命名空间')
+const namespace = computed(() => scopeNames(engine.value, props).join(' / ') || '默认命名空间')
 const note = computed(() => templateNote(engine.value))
 const keys = computed(() => design.fields.filter(field => field.key))
 const months = computed(() => design.fields.filter(canPartitionByMonth))

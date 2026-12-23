@@ -70,7 +70,14 @@ func TestDatabaseLocalProfilesAndScripts(t *testing.T) {
 		t.Fatal("duplicate name accepted")
 	}
 	draft.ProfileID = other.ID
-	if _, err := s.DatabaseStoreScript(ctx, draft); err != nil {
+	remoteScript, err := s.DatabaseStoreScript(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DatabaseMarkScriptOpened(ctx, other.ID, item.ID, item.Revision); !errors.Is(err, errScriptChanged) {
+		t.Fatal("cross-profile open", err)
+	}
+	if err := s.DatabaseMarkScriptOpened(ctx, other.ID, remoteScript.ID, remoteScript.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DatabaseReadScript(other.ID, item.ID); err == nil {
@@ -102,14 +109,22 @@ func TestDatabaseLocalProfilesAndScripts(t *testing.T) {
 		t.Fatal(items, err)
 	}
 	got, err := s.DatabaseReadScript(local.ID, item.ID)
-	if err != nil || got != item {
+	if err != nil || got != item || got.SidebarAt == 0 {
 		t.Fatal(got, err)
+	}
+	if reopened, err := s.DatabaseReadScript(other.ID, remoteScript.ID); err != nil || reopened.SidebarAt <= remoteScript.SidebarAt ||
+		reopened.Revision != remoteScript.Revision || reopened.UpdatedAt != remoteScript.UpdatedAt {
+		t.Fatal("opening the remote profile's script should only change its sidebar time", reopened, err)
 	}
 	got.SQL += "select 3;"
 	got.Name = "修改后的报表"
+	got.SidebarAt = 0
 	updated, err := s.DatabaseStoreScript(ctx, got)
-	if err != nil || updated.ID != item.ID || updated.Revision == item.Revision {
+	if err != nil || updated.ID != item.ID || updated.Revision == item.Revision || updated.SidebarAt != item.SidebarAt {
 		t.Fatal(updated, err)
+	}
+	if err := s.DatabaseMarkScriptOpened(ctx, local.ID, item.ID, item.Revision); !errors.Is(err, errScriptChanged) {
+		t.Fatal("stale open", err)
 	}
 	if _, err = s.DatabaseStoreScript(ctx, item); !errors.Is(err, errScriptChanged) {
 		t.Fatal("stale save", err)
@@ -120,6 +135,21 @@ func TestDatabaseLocalProfilesAndScripts(t *testing.T) {
 	}
 	if loaded, err := s.DatabaseReadScript(local.ID, empty.ID); err != nil || loaded != empty {
 		t.Fatal(loaded, err)
+	}
+	if empty.SidebarAt <= updated.SidebarAt {
+		t.Fatal("new script should come first")
+	}
+	if err := s.DatabaseMarkScriptOpened(ctx, local.ID, updated.ID, updated.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if records, err := s.DatabaseScripts(local.ID); err != nil || len(records) != 2 {
+		t.Fatal(records, err)
+	} else {
+		for _, record := range records {
+			if record.SQL != "" || (record.ID == updated.ID && record.SidebarAt <= empty.SidebarAt) {
+				t.Fatal("invalid script list metadata", record)
+			}
+		}
 	}
 	if err := s.DatabaseDeleteScript(ctx, local.ID, empty.ID, empty.Revision); err != nil {
 		t.Fatal(err)
@@ -135,6 +165,39 @@ func TestDatabaseLocalProfilesAndScripts(t *testing.T) {
 	}
 	if count, err := s.db.Model("database_script").Count(); err != nil || count != 0 {
 		t.Fatal("orphan script", err)
+	}
+}
+
+func TestDatabaseScriptMigration15(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	s, err := Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := s.DatabaseSave(ctx, DatabaseSettings{Profile: DatabaseProfile{
+		AgentID: agentruntime.LocalDatabaseID, Name: "existing", Engine: "mysql", DriverID: "mysql@8.4.0", Host: "localhost", Port: 3306,
+	}})
+	if err != nil {
+		s.Close()
+		t.Fatal(err)
+	}
+	item, err := s.DatabaseStoreScript(ctx, SQLScript{ProfileID: profile.ID, Name: "旧脚本", SQL: "SELECT 1"})
+	if err == nil {
+		_, err = s.db.Exec(ctx, "ALTER TABLE database_script DROP COLUMN sidebar_at; PRAGMA user_version=14;")
+	}
+	s.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	item.SidebarAt = item.UpdatedAt
+	if loaded, err := s.DatabaseReadScript(profile.ID, item.ID); err != nil || loaded != item {
+		t.Fatal("migration did not preserve the existing script", loaded, err)
 	}
 }
 

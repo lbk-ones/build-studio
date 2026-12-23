@@ -88,6 +88,9 @@ final class ForeignKeys {
                     catalog = schema;
                     schema = "";
                 }
+                // These JDBC keys are read only in the active internal
+                // catalog. A reference to another database keeps that parent.
+                if (meta.db.hasCatalogParent()) schema = meta.schema;
                 Target target = new Target(name,catalog == null ? meta.catalog : catalog,schema,
                     row.getString("PKTABLE_NAME"),rule(row,"UPDATE_RULE"),rule(row,"DELETE_RULE"));
                 int position = row.getInt("KEY_SEQ");

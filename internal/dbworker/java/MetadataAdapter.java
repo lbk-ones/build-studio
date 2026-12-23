@@ -58,6 +58,8 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
                 objects = ObjectCatalog::showFunctions;
             }
             case "doris","starrocks" -> {
+                schemas = Metadata::analyticCatalogs;
+                catalogs = Metadata::analyticDatabases;
                 columns = Metadata::analyticColumns;
                 objects = ObjectCatalog::showFunctions;
             }
@@ -72,8 +74,7 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
             || DbSession.optional(md::supportsSchemasInTableDefinitions,true);
     }
 
-    // JDBC maps a Doris / StarRocks database to catalog. Its parent is
-    // session state, not a second value for the JDBC catalog parameter.
+    // Read session state without changing it when browsing a different catalog.
     String currentNamespace(Connection connection) {
         String sql = switch (engine) {
             case "doris" -> "SELECT CURRENT_CATALOG()";
@@ -105,8 +106,8 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
                     DbSession.optional(md::getDatabaseMinorVersion,-1));
                 if (engine.equals("postgresql")) Postgres.filterCatalogs(db,kinds);
             }
-            case "mysql","tidb","clickhouse" -> {
-                // TiDB's JDBC major version describes its MySQL compatibility.
+            case "mysql","tidb","starrocks","clickhouse" -> {
+                // TiDB and StarRocks may report a MySQL compatibility version over JDBC.
                 // Use the vendor release already resolved during connection.
                 Matcher parts = VERSION.matcher(version);
                 if (parts.find()) {
@@ -133,6 +134,7 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
             }
             case "mysql" -> { if (major < 5 || (major == 5 && minor == 0)) kinds.remove("EVENT"); }
             case "tidb" -> { if (major < 4) kinds.remove("SEQUENCE"); }
+            case "starrocks" -> { if (major < 3) kinds.remove("ROLE"); }
             case "clickhouse" -> {
                 if (major < 21 || (major == 21 && minor >= 0 && minor < 10)) kinds.remove("FUNCTION");
             }

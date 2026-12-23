@@ -34,7 +34,22 @@ func checkDiscovery(t *testing.T, info p.DBResponse, path []string, kinds ...str
 func testObjectMetadata(t *testing.T, s *Session, info p.DBResponse, engine string) {
 	query := func(sql string) { t.Helper(); run(t, s, p.DBRequest{Action: "query", SQL: sql}) }
 	if engine == "sqlite" {
-		checkDiscovery(t, info, []string{"DATABASE"}, "TABLE", "VIEW", "INDEX", "TRIGGER")
+		checkDiscovery(t, info, []string{"DATABASE"}, "TABLE", "VIEW", "INDEX", "TRIGGER", "COLLATION")
+		if info.Metadata.Globals["COLLATION"] != "server" {
+			t.Fatal("missing server scope for collations")
+		}
+		// Collations belong to the connection, even with an unrelated database selected.
+		collations := p.DBRequest{Action: "objects", ObjectType: "COLLATION", Catalog: "other", Limit: 1}
+		first := run(t, s, collations)
+		collations.Offset = 1
+		next := run(t, s, collations)
+		if !first.More || len(first.Objects) != 1 || len(next.Objects) != 1 || first.Objects[0].Name == next.Objects[0].Name {
+			t.Fatal("collation page did not advance")
+		}
+		collations.Search, collations.Offset = "nocase", 0
+		if page := run(t, s, collations); page.More || !slices.Equal(page.Objects, []p.DBObject{{Name: "NOCASE", Type: "COLLATION"}}) {
+			t.Fatalf("expected unqualified NOCASE collation: %+v", page.Objects)
+		}
 	} else {
 		checkDiscovery(t, info, []string{"CATALOG", "SCHEMA"}, "TABLE", "VIEW", "INDEX", "ROLE", "FUNCTION")
 		if info.Metadata.Globals["ROLE"] != "server" {

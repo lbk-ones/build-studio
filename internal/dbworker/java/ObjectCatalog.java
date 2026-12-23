@@ -18,6 +18,23 @@ final class ObjectCatalog {
 
     static SQLException unsupported() { return new SQLException("当前驱动不支持此对象目录","0A000"); }
 
+    // MetadataAdapter.check has already validated the kind against this
+    // connection's manifest. Server objects never inherit a database or schema.
+    void load(Reader local) throws SQLException {
+        if (kind.equals("ROLE") && m.db.hasCatalogParent()) {
+            // Doris includes users and grants in later columns. Return names only.
+            m.select("SHOW ROLES", row -> m.add("","",row.getString(1),kind,""));
+        } else if (kind.equals("SERVER ROLE")) {
+            m.select("SELECT name FROM sys.server_principals WHERE type='R' ORDER BY name",
+                row -> m.add("","",row.getString(1),kind,""));
+        } else if (kind.equals("COLLATION") && m.db.sqlite) {
+            m.select("PRAGMA collation_list", row -> m.add("","",row.getString(2),kind,""));
+        } else if (kind.equals("COLLATION") || kind.equals("CHARACTER SET")) {
+            String sql = kind.equals("COLLATION") ? "SHOW COLLATION" : "SHOW CHARACTER SET";
+            m.select(sql, row -> m.add("","",row.getString(1),kind,row.getString(2)));
+        } else local.load(this);
+    }
+
     private boolean add(ResultSet row) throws SQLException {
         return m.add(m.catalog,schema,row.getString(1),kind,row.getString(2));
     }
@@ -76,7 +93,7 @@ final class ObjectCatalog {
     }
 
     void showFunctions() throws SQLException {
-        if (!kind.equals("FUNCTION")) throw unsupported();
+        if (!kind.equals("FUNCTION") || !m.localMetadata()) throw unsupported();
         boolean hive = m.db.engine.equals("hive");
         String sql = hive ? "SHOW FUNCTIONS" : "SHOW FUNCTIONS FROM "+m.db.quote(owner);
         m.select(sql, row -> {
@@ -85,7 +102,7 @@ final class ObjectCatalog {
                 if (!name.regionMatches(true,0,owner+".",0,owner.length()+1)) return true;
                 name = name.substring(owner.length()+1);
             }
-            return m.add(m.catalog,"",name,kind,"");
+            return m.add(m.catalog,hive ? "" : m.schema,name,kind,"");
         });
     }
 

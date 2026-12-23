@@ -167,6 +167,8 @@ test('dialect-specific ADD ordering, identifiers and values are deterministic', 
   for (const engine of ['doris', 'starrocks']) {
     const { target, change, sql, invalid } = setup(engine)
     change.field.size = '120'
+    assert.equal(sql(), 'ALTER TABLE `app`.`store`.`orders` ADD COLUMN `memo` VARCHAR(120) NULL;')
+    target.table.schema = ''
     assert.equal(sql(), 'ALTER TABLE `store`.`orders` ADD COLUMN `memo` VARCHAR(120) NULL;')
     target.description.columns[0].primaryKey = false
     invalid(/原生 DDL/)
@@ -239,6 +241,7 @@ test('rename checks server capabilities and validates source names against live 
 function olapTarget(engine = 'doris') {
   const fixture = setup(engine, '4.1', ['owner'])
   const { target, change } = fixture
+  target.table.schema = '' // Older agents provide only the JDBC database name.
   target.table.comment = 'old'
   const owner = { name: 'owner', type: 'VARCHAR(32)', nullable: false, default: 'A', comment: 'Owner' }
   target.description = { columns: [{ name: 'id', type: 'INT' }, owner, { name: 'n', type: 'INT', nullable: true }], indexes: [] }

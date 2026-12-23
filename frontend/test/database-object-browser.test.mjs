@@ -124,7 +124,9 @@ test('view deletion always uses view SQL, escaped names and the correct database
   for (const engine of ['postgresql', 'oracle', 'opengauss'])
     assert.equal(drop(engine, mv), 'DROP MATERIALIZED VIEW "public"."book titles"')
   for (const engine of ['doris', 'starrocks', 'hive'])
-    assert.equal(drop(engine, mv), 'DROP MATERIALIZED VIEW `library`.`book titles`')
+    assert.equal(drop(engine, { ...mv, schema: '' }), 'DROP MATERIALIZED VIEW `library`.`book titles`')
+  for (const engine of ['doris', 'starrocks'])
+    assert.equal(drop(engine, { ...mv, schema: 'lake.A' }), 'DROP MATERIALIZED VIEW `lake.A`.`library`.`book titles`')
   assert.equal(drop('clickhouse', mv), 'DROP VIEW `library`.`book titles`')
   for (const type of ['TABLE', 'BASE TABLE', 'FOREIGN TABLE', 'SYSTEM VIEW', 'PROCEDURE', 'VIEW; DELETE']) {
     assert.equal(isView({ ...view, type }), false)

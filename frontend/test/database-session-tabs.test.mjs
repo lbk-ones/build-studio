@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { h, nextTick, ref } from 'vue'
+import { h, nextTick, ref, shallowRef } from 'vue'
 import { databaseComponent, mountClient } from '../test-support/database-client.mjs'
 
 function mount(t, Tabs) {
@@ -98,4 +98,65 @@ test('overflow switcher reveals hidden connections, handles IME and keyboard nav
   assert.equal(scroll(42), false)
   await click(role('tab')[1].children.find(el => el.type === 'button'))
   assert.deepEqual(disconnected, ['2'])
+})
+
+test('workspace tabs keep the current tab visible through re-selection, resize and reactivation', async t => {
+  const Strip = await databaseComponent(t, 'TabStrip')
+  const items = [{ id: 1, name: '查询 1' }, { id: 2, name: 'library.orders' }, { id: 3, name: 'lake.sales.orders' }]
+  const refStrip = shallowRef(), current = shallowRef(items[2]), active = ref(true)
+  let resize
+  globalThis.ResizeObserver = class {
+    constructor(fn) { resize = fn }
+    observe() {}
+    disconnect() {}
+  }
+  globalThis.document = new EventTarget()
+  t.after(() => { delete globalThis.ResizeObserver; delete globalThis.document })
+  const { find, role, focused } = mountClient(t, () => h(Strip, {
+    ref: refStrip, workspace: true, active: active.value, current: current.value, items,
+    idOf: item => item.id, titleOf: item => item.name,
+    matchesText: (item, text) => item.name.includes(text),
+    onSelect: item => { current.value = item },
+  }, {
+    default: ({ choose }) => items.map(item => h('button', { key: item.id, role: 'tab',
+      'aria-selected': item === current.value, onClick: () => choose(item) }, item.name)),
+    option: ({ item }) => item.name,
+  }))
+  const strip = find('tab-strip')
+  find('work-switch').clientWidth = 440
+  strip.clientWidth = 360
+  resize()
+  await nextTick()
+  assert.ok(find('session-toggle'))
+  strip.scrollLeft = 320
+  find('scroll-tabs').props.onClick()
+  assert.equal(strip.scrollLeft, 32)
+  const target = role('tab')[2]
+  target.scrolled = false
+  target.props.onClick()
+  assert.equal(target.scrolled, true)
+  refStrip.value.show()
+  await nextTick()
+  const search = role('combobox')[0]
+  assert.ok(search === focused())
+  search.value = 'LIBRARY'
+  search.props['onUpdate:modelValue'](search.value)
+  await nextTick()
+  assert.equal(role('option').length, 1)
+  search.props.onKeydown({ key: 'Enter', preventDefault() {}, stopPropagation() {} })
+  await nextTick()
+  assert.equal(current.value.id, 2)
+  const orders = role('tab')[1]
+  assert.equal(orders.scrolled, true)
+  orders.scrolled = false
+  resize()
+  await nextTick()
+  assert.equal(orders.scrolled, true)
+  active.value = false
+  await nextTick()
+  orders.scrolled = false
+  active.value = true
+  await nextTick()
+  await nextTick()
+  assert.equal(orders.scrolled, true)
 })

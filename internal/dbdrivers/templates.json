@@ -141,7 +141,7 @@
   },
   "scopes": {
     "catalogDatabase": [
-      { "kind": "CATALOG", "field": "context" },
+      { "kind": "CATALOG", "field": "schema", "selectable": true },
       { "kind": "DATABASE", "field": "catalog", "selectable": true }
     ],
     "containerSchema": [
@@ -176,15 +176,16 @@
     "routines": ["FUNCTION", "PROCEDURE", "TRIGGER"],
     "pg": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
     "postgresql": ["FOREIGN TABLE", "MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "ROLE", "TABLESPACE"],
-    "mysql": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT"],
-    "mariadb": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "SEQUENCE"],
-    "tidb": ["SEQUENCE"],
-    "sqlite": ["INDEX", "TRIGGER"],
+    "mysql": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "CHARACTER SET", "COLLATION"],
+    "mariadb": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "SEQUENCE", "CHARACTER SET", "COLLATION"],
+    "tidb": ["SEQUENCE", "CHARACTER SET", "COLLATION"],
+    "sqlite": ["INDEX", "TRIGGER", "COLLATION"],
     "h2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "ROLE"],
     "oracle": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "SEQUENCE", "SYNONYM", "TYPE", "INDEX"],
-    "sqlserver": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "SYNONYM"],
+    "sqlserver": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "SYNONYM", "SERVER ROLE"],
     "db2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
-    "analytical": ["MATERIALIZED VIEW", "FUNCTION"]
+    "analytical": ["MATERIALIZED VIEW", "FUNCTION"],
+    "catalogDatabase": ["MATERIALIZED VIEW", "FUNCTION", "ROLE"]
   },
   "engines": [
     {
@@ -201,6 +202,7 @@
     {
       "id": "mysql",
       "scope": "database",
+      "globals": { "CHARACTER SET": "server", "COLLATION": "server" },
       "name": "MySQL",
       "protocol": "mysql",
       "dialect": "mysql",
@@ -222,6 +224,7 @@
     {
       "id": "mariadb",
       "scope": "database",
+      "globals": { "CHARACTER SET": "server", "COLLATION": "server" },
       "name": "MariaDB",
       "protocol": "mariadb",
       "dialect": "mariadb",
@@ -292,6 +295,7 @@
     {
       "id": "sqlite",
       "scope": "database",
+      "globals": { "COLLATION": "server" },
       "name": "SQLite",
       "protocol": "sqlite",
       "dialect": "sqlite",
@@ -357,6 +361,7 @@
     {
       "id": "sqlserver",
       "scope": "multiple",
+      "globals": { "SERVER ROLE": "server" },
       "name": "SQL Server",
       "aliases": "sql server mssql",
       "protocol": "sqlserver",
@@ -379,10 +384,11 @@
     {
       "id": "doris",
       "scope": "catalogDatabase",
+      "globals": { "ROLE": "server" },
       "name": "Apache Doris",
       "protocol": "mysql",
       "dialect": "doris",
-      "folders": "analytical",
+      "folders": "catalogDatabase",
       "snippets": "doris",
       "analytical": true,
       "drivers": [
@@ -412,10 +418,11 @@
     {
       "id": "starrocks",
       "scope": "catalogDatabase",
+      "globals": { "ROLE": "server" },
       "name": "StarRocks",
       "protocol": "mysql",
       "dialect": "starrocks",
-      "folders": "analytical",
+      "folders": "catalogDatabase",
       "snippets": "starrocks",
       "analytical": true,
       "placeholder": "database 或 catalog.database",
@@ -700,6 +707,7 @@
     {
       "id": "tidb",
       "scope": "database",
+      "globals": { "CHARACTER SET": "server", "COLLATION": "server" },
       "name": "TiDB",
       "protocol": "mysql",
       "dialect": "tidb",

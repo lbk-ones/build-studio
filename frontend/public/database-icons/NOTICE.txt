@@ -1,0 +1,27 @@
+Database icons from DBeaver Community, distributed under the Apache License 2.0.
+Source: https://github.com/dbeaver/dbeaver/tree/70fe67c4121f3795cdc572d77782e95da1bdd4ce/plugins
+License: LICENSE.txt
+Product names and trademarks belong to their respective owners.
+The following files have been renamed. Their contents are unchanged.
+
+mysql.png  plugins/org.jkiss.dbeaver.ext.mysql/icons/mysql_icon@2x.png
+mariadb.svg  plugins/org.jkiss.dbeaver.ext.mysql/icons/mariadb_icon.svg
+postgresql.png  plugins/org.jkiss.dbeaver.ext.postgresql/icons/postgresql_icon_big.png
+h2.png  plugins/org.jkiss.dbeaver.ext.generic/icons/h2_icon_big.png
+sqlite.png  plugins/org.jkiss.dbeaver.ext.sqlite/icons/sqlite_icon_big.png
+oracle.png  plugins/org.jkiss.dbeaver.ext.oracle/icons/oracle_icon@2x.png
+db2.svg  plugins/org.jkiss.dbeaver.ext.db2/icons/db2_icon.svg
+sqlserver.png  plugins/org.jkiss.dbeaver.ext.mssql/icons/mssql_icon_big.png
+doris.svg  plugins/org.jkiss.dbeaver.ext.doris/icons/doris_icon.svg
+starrocks.svg  plugins/org.jkiss.dbeaver.ext.starrocks/icons/starrocks_icon.svg
+clickhouse.png  plugins/org.jkiss.dbeaver.ext.clickhouse/icons/clickhouse_icon_big.png
+hive.png  plugins/org.jkiss.dbeaver.ext.generic/icons/hive_icon_big.png
+iris.png  plugins/org.jkiss.dbeaver.ext.generic/icons/intersystems_icon_big.png
+dm.png  plugins/org.jkiss.dbeaver.ext.dameng/icons/dm_icon_big.png
+kingbase.png  plugins/org.jkiss.dbeaver.ext.kingbase/icons/kingbase_icon_big.png
+gbase.png  plugins/org.jkiss.dbeaver.ext.gbase8s/icons/gbase8s_icon@2x.png
+oceanbase.png  plugins/org.jkiss.dbeaver.ext.oceanbase/icons/ob_icon_big.png
+gaussdb.png  plugins/org.jkiss.dbeaver.ext.gaussdb/icons/gaussdb_icon_big.png
+tidb.png  plugins/org.jkiss.dbeaver.ext.tidb/icons/tidb_icon_big.png
+
+The openGauss, Oscar and Vastbase artwork uses original application symbols.

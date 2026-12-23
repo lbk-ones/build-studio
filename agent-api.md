@@ -222,7 +222,9 @@ Agent 按别名精确匹配本机配置。标准输出与标准错误合并，�
 
 `open` 和 `test` 可返回 `metadata`。其中 `namespaces` 按从外到内排列，`kind` 表示目录、库、模式或容器等逻辑层级。仅 `selectable=true` 的层可通过 `catalogs` 或 `schemas` 切换浏览范围。旧 Agent 省略 `metadata` 时，客户端使用内置清单。已返回的空数组表示没有对应能力。
 
-`field` 为 `catalog` 或 `schema` 时绑定同名 JDBC 上下文，缺省时可使用固定的 `name`。`database` 表示连接配置中的库名，`context` 表示适配器从当前会话获取的上层名称。例如 Doris 的 `CATALOG` 来自 `CURRENT_CATALOG()`，`DATABASE` 才对应 JDBC 的 `catalog`。上层名称改变时，操作响应会携带更新后的 `metadata`，客户端需同步更新，即使数据库名没有变化。限定 SQL 名称仍由方言独立决定。
+`field` 为 `catalog` 或 `schema` 时绑定请求和对象中的同名字段，缺省时可使用固定的 `name`。`database` 表示连接配置中的库名，`context` 表示适配器从当前会话获取的上层名称。上层名称改变时，操作响应会携带更新后的 `metadata`，客户端需同步更新，即使数据库名没有变化。限定 SQL 名称仍由方言独立决定。
+
+Doris 和 StarRocks 沿用 JDBC 的 `catalog` 传递数据库名，使用 `schema` 传递上层独立 Catalog 名。当 `namespaces` 声明可选的 `CATALOG` 层绑定 `schema` 时，用 `schemas` 列出可见 Catalog，用 `catalogs` 并传入 `schema` 列出该 Catalog 下的数据库。读取表、字段和 DDL 时同时传入两个字段，按 Catalog、数据库、对象的顺序分别引用标识符。浏览其他 Catalog 不切换 SQL 会话。旧 Agent 仅提供固定的 `context` 时，仍在当前 Catalog 内选择数据库。
 
 `metadata.kinds` 列出连接支持的对象类型。`metadata.globals` 标出独立于当前命名空间的管理对象（`server`）和存储对象（`storage`）。表和视图用 `tables`，其他对象用 `objects` 并指定 `objectType`。列表按 `search`、`offset`、`limit` 查询，`more=true` 时按本页实际返回的对象数推进偏移量。明确不支持的类型返回 SQLState `0A000`。
 
@@ -231,6 +233,8 @@ Agent 按别名精确匹配本机配置。标准输出与标准错误合并，�
 openGauss 和 GaussDB 在连接时读取 `SHOW sql_compatibility`，可选响应字段 `compatibility` 记录服务端报告的模式。桌面端根据当前会话的值选择 SQL 分句、标识符和模板规则。字段缺失时不推断 B 模式。重新连接时以新会话为准，配置中的引擎和驱动 ID 保持不变。
 
 `run` 每次只执行一个动作。`catalogs`、`schemas`、`tables`、`objects`、`describe`、`ddl` 获取元数据，`query`、`batch`、`explain` 执行单条语句或指定的绑定批次，`fetch` 和 `release` 读取或释放前向游标，`begin`、`commit`、`rollback` 管理同一 JDBC 连接上的事务。参数和行数据使用字符串或 JSON 的 `null`。查询结果仅在 `more=true` 且持有有效游标时可继续取数。`truncated=true` 标明数据不完整，`nativeDdl=false` 表明 DDL 为重建结果。
+
+表数据页的多行删除使用 `deleteRows` 动作。请求携带 `catalog`、`schema`、`table` 和单条参数化 `DELETE`，`paramTypes` 声明参数类型，`batch` 按选区顺序提供每条记录的主键和原始值匹配参数。每组参数须影响恰好一行，成功响应的 `affected` 为删除总行数。自动提交时在一次事务中执行，已有事务时使用保存点，出现冲突回滚本次操作。只读连接、无法提供所需事务能力的驱动和旧版 Agent 会拒绝批量删除。
 
 `export` 在 Agent 端按只读规则检查单条 `SELECT`。控制端只保留当前数据页，并通过 `fetch` 取完所有行或通过 `release` 提前结束。正在自动提交的 PostgreSQL 连接会为这次全量导出开启临时只读事务，读取结束时回滚并恢复自动提交。用户已开启的事务保持原状。`inTransaction` 描述用户控制的事务。
 

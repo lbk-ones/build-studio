@@ -50,6 +50,7 @@ func TestJDBC(t *testing.T) {
 		checkJava(t, "SqlTextChecks", engines...)
 	})
 	t.Run("metadata-capabilities", func(t *testing.T) { checkJava(t, "MetadataChecks") })
+	t.Run("catalog-database", func(t *testing.T) { testCatalogDatabase(t, cache) })
 	home, _ := os.UserHomeDir()
 	for _, item := range []struct{ engine, driver, url, jar string }{
 		{"h2", "org.h2.Driver", "jdbc:h2:mem:test", "com/h2database/h2/2.3.232/h2-2.3.232.jar"},
@@ -142,6 +143,7 @@ func TestJDBC(t *testing.T) {
 				})
 			}
 			t.Run("transactions", func(t *testing.T) { testTransactions(t, s) })
+			t.Run("delete-rows", func(t *testing.T) { testDeleteRows(t, s) })
 			t.Run("cursors", func(t *testing.T) { testCursors(t, s, item.engine) })
 			if item.engine == "h2" {
 				t.Run("large-pages", func(t *testing.T) { testLargePages(t, s) })
@@ -167,6 +169,9 @@ func TestJDBC(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ro.Close()
+			if got, err := ro.Call(t.Context(), p.DBRequest{Action: "deleteRows"}); err == nil || got.SQLState != "25006" {
+				t.Errorf("read-only guard did not reject grid delete: %v %s", err, got.SQLState)
+			}
 			for _, sql := range []string{
 				"/* lead */ INSERT INTO t VALUES (1)",
 				"SELECT 1; DELETE FROM t",

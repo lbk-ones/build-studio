@@ -399,6 +399,31 @@ export function atCursor(statements: Statement[], pos: number) {
     (pos === stmt.end && statements[index + 1]?.from !== pos)) ?? statements[statements.length - 1]
 }
 
+// Only search SQL tokens, never text inside a literal or comment. Prefer a
+// declaration in this statement (CTE, projection or table alias), then the
+// nearest other occurrence. Keep offsets in the unsplit editor document.
+function localIdentifier(tokens: Token[], statement: Statement, token: Token, comparable: (name: string) => string,
+  literal: (part: Token) => boolean): Span | undefined {
+  const name = comparable(token.name!)
+  let best: Token | undefined
+  let rank = Infinity
+  for (let i = 0; i < tokens.length; i++) {
+    const part = tokens[i]
+    if (part === token || !part.name || literal(part) || comparable(part.name) !== name) continue
+    const prev = tokens[i - 1]?.word, next = tokens[i + 1]?.word
+    const definition = part.aliasOf || prev === 'AS' || prev === ')' ||
+      /^(TABLE|VIEW|DECLARE)$/.test(prev) ||
+      (/^(WITH|RECURSIVE|,)$/.test(prev) && (next === 'AS' || next === '('))
+    const same = part.from >= statement.from && part.to <= statement.to
+    const score = (same ? 0 : 4) + (definition ? 0 : 2) + (part.depth === token.depth ? 0 : 1)
+    if (score < rank || (score === rank && best && Math.abs(part.from - token.from) < Math.abs(best.from - token.from))) {
+      rank = score
+      best = part
+    }
+  }
+  if (best) return { from: best.from, to: best.to }
+}
+
 // Resolve only the query block containing the pointed character. Sibling
 // SELECTs and subqueries may use the same aliases for unrelated tables.
 export function identifierAt(text: string, language: EditorLanguage, pos: number) {
@@ -409,13 +434,16 @@ export function identifierAt(text: string, language: EditorLanguage, pos: number
   const index = parts.findIndex(t => t.from <= pos && pos < t.to)
   const token = parts[index]
   if (!token?.name) return
-  if (text[token.from] === '"' && /^(mysql|mariadb|tidb|hive|doris|starrocks)$/.test(language)) return
-  const span = { from: token.from, to: token.to }
+  const quotedStrings = /^(mysql|mariadb|tidb|hive|doris|starrocks)$/.test(language)
+  const literal = (part: Token) => quotedStrings && text[part.from] === '"'
+  if (literal(token)) return
+  const span = { from: token.from, to: token.to,
+    local: (comparable: (name: string) => string) => localIdentifier(tokens, statement, token, comparable, literal) }
   if (token.path || token.aliasOf)
-    return { ...span, table: token.path ?? token.aliasOf!, clickable: !!token.path }
-  if (parts[index - 1]?.word === 'AS' || parts[index + 1]?.word === '(' ||
+    return { ...span, table: token.path ?? token.aliasOf! }
+  if ((parts[index + 1]?.word === '(' && !/^(TABLE|VIEW|WITH|RECURSIVE)$/.test(parts[index - 1]?.word)) ||
       endFrom.test(token.word) || joinKeyword.test(token.word) ||
-      /^(SELECT|FROM|INTO|INSERT|UPDATE|DELETE|AS|BY|AND|OR|NOT|IN|IS|NULL|TRUE|FALSE|CASE|WHEN|THEN|ELSE|END|DISTINCT|ALL|ASC|DESC|LIKE|BETWEEN|EXISTS)$/.test(token.word)) return
+      /^(SELECT|FROM|INTO|INSERT|UPDATE|DELETE|AS|BY|AND|OR|NOT|IN|IS|NULL|TRUE|FALSE|CASE|WHEN|THEN|ELSE|END|DISTINCT|ALL|ASC|DESC|LIKE|BETWEEN|EXISTS|CREATE|TABLE|VIEW|ALTER|DROP|TRUNCATE|DESCRIBE|RECURSIVE)$/.test(token.word)) return
   const path = [token.name]
   for (let i = index; parts[i - 1]?.word === '.' && parts[i - 2]?.name; i -= 2)
     path.unshift(parts[i - 2].name!)

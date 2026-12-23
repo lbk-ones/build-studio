@@ -98,6 +98,7 @@ export const db = {
     const item = await api.DatabaseReadScript(profileId, id)
     return { ...item, sql: item.sql ?? '' }
   },
+  markScriptOpened: (item: SQLScript) => api.DatabaseMarkScriptOpened(item.profileId, item.id, item.revision),
   storeScript: async (script: Script): Promise<Script> => {
     const saved = await api.DatabaseStoreScript(script)
     return { ...saved, sql: saved.sql ?? script.sql }

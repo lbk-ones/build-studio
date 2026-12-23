@@ -32,7 +32,7 @@ final class Metadata {
             case "catalogs": adapter.catalogs().load(this); break;
             case "schemas": adapter.schemas().load(this); break;
             case "tables": adapter.tables().load(this); pageComments(); break;
-            case "objects": adapter.objects().load(new ObjectCatalog(this)); pageComments(); break;
+            case "objects": new ObjectCatalog(this).load(adapter.objects()); pageComments(); break;
             case "describe": describe(); break;
             case "ddl": return new Definition(this).load();
             default: throw new SQLException("未知元数据操作");
@@ -93,7 +93,7 @@ final class Metadata {
     // server still have to respect the byte and item limits of the frame.
     boolean addPageItem(DbObject item) throws SQLException {
         int bytes = item.jsonBytes();
-        if (db.engine.equals("doris") || db.engine.equals("starrocks")) bytes += 13; // May become MATERIALIZED VIEW.
+        if (db.hasCatalogParent()) bytes += 13; // May become MATERIALIZED VIEW.
         if (out.objects.size() >= req.limit || bytes > budget) {
             if (out.objects.isEmpty()) throw new SQLException("对象信息超过单页限制");
             out.more = true;
@@ -106,6 +106,30 @@ final class Metadata {
 
     boolean addCatalog(String name) throws SQLException {
         return add(name,"",name,"CATALOG","");
+    }
+
+    void analyticCatalogs() throws SQLException {
+        // Doris prepends CatalogId. StarRocks starts with the catalog name.
+        int column = db.engine.equals("doris") ? 2 : 1;
+        select("SHOW CATALOGS", row -> {
+            String name = row.getString(column);
+            return add("",name,name,"CATALOG","");
+        });
+    }
+
+    void analyticDatabases() throws SQLException {
+        select("SHOW DATABASES" + (schema.isEmpty() ? "" : " FROM " + db.quote(schema)), row -> {
+            String name = row.getString(1);
+            return add(name,schema,name,"DATABASE","");
+        });
+    }
+
+    // JDBC imported keys, SHOW FUNCTIONS and the optional enrichment queries
+    // have no catalog argument. Never attach internal objects to a namesake.
+    boolean localMetadata() {
+        if (!db.hasCatalogParent()) return true;
+        String internal = db.engine.equals("doris") ? "internal" : "default_catalog";
+        return schema.equals(db.schema) && (schema.isEmpty() || schema.equals(internal));
     }
 
     void jdbcCatalogs() throws SQLException {
@@ -170,19 +194,23 @@ final class Metadata {
     }
 
     void mysqlTables() throws SQLException {
-        String source = catalog.isEmpty() ? "" : " FROM " + db.quote(catalog);
-        boolean analytical = db.engine.equals("doris") || db.engine.equals("starrocks");
+        String parent = db.hasCatalogParent() ? schema : "";
+        if (!parent.isEmpty() && req.catalog.isEmpty() && !parent.equals(db.schema))
+            throw new SQLException("请先选择该 Catalog 下的数据库");
+        String source = catalog.isEmpty() ? "" : " FROM " +
+            (parent.isEmpty() ? "" : db.quote(parent) + ".") + db.quote(catalog);
+        boolean analytical = db.hasCatalogParent() && localMetadata();
         Set<String> materialized = analytical && !req.objectType.isEmpty() ? materializedViews("") : Set.of();
         try {
             select("SHOW FULL TABLES" + source, rs -> {
                 String kind = rs.getMetaData().getColumnCount() >= 2 ? rs.getString(2) : "TABLE";
                 if (materialized.contains(rs.getString(1))) kind = "MATERIALIZED VIEW";
-                return add(catalog,"",rs.getString(1),"BASE TABLE".equalsIgnoreCase(kind) ? "TABLE" : kind,"");
+                return add(catalog,parent,rs.getString(1),"BASE TABLE".equalsIgnoreCase(kind) ? "TABLE" : kind,"");
             });
         } catch (SQLException failed) {
             if (db.transaction || !out.objects.isEmpty()) throw failed;
             op.check();
-            select("SHOW TABLES" + source, rs -> add(catalog,"",rs.getString(1),"TABLE",""));
+            select("SHOW TABLES" + source, rs -> add(catalog,parent,rs.getString(1),"TABLE",""));
         }
         if (analytical && req.objectType.isEmpty()) analyticMaterializedViews();
     }
@@ -221,7 +249,7 @@ final class Metadata {
     // pagination, without changing its size or looking up each row separately.
     private void pageComments() throws SQLException {
         boolean mssql = db.engine.equals("sqlserver");
-        boolean mysql = db.mysql && !db.flight && req.action.equals("tables");
+        boolean mysql = db.mysql && !db.flight && req.action.equals("tables") && localMetadata();
         if ((!mysql && !mssql) || out.objects.isEmpty()) return;
         String owner = mssql ? schema : catalog;
         if (owner.isEmpty()) return;
@@ -369,7 +397,7 @@ final class Metadata {
     }
 
     void importedKeys() throws SQLException {
-        if (!req.objectType.toUpperCase(Locale.ROOT).contains("VIEW")
+        if (localMetadata() && !req.objectType.toUpperCase(Locale.ROOT).contains("VIEW")
                 && !db.engine.equals("clickhouse") && !db.engine.equals("hive") && !db.flight) {
             try {
                 // Optional JDBC metadata must not discard the columns and

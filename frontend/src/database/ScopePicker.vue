@@ -11,6 +11,7 @@ const props = defineProps<{
   action: 'catalogs' | 'schemas'
   label: string
   catalog?: string
+  schema?: string
   request: (req: Request) => Promise<Response>
   revision: number
   disabled: boolean
@@ -23,7 +24,8 @@ const trigger = ref<HTMLButtonElement>()
 const names = shallowRef<string[]>([])
 const draft = ref<string[]>([])
 const selected = computed(() => new Set(draft.value))
-const more = ref(false)
+const nextOffset = ref(0)
+const previous: number[] = []
 const loading = ref(false)
 const problem = ref('')
 const offset = ref(0)
@@ -48,24 +50,27 @@ function filter() {
   clearTimeout(timer)
   version++
   loading.value = true
-  timer = setTimeout(load, 220)
+  timer = setTimeout(() => load(), 220)
 }
 async function load(start = 0) {
   if (!databaseActive.value || props.disabled || !visible.value) return
   const token = ++version
   loading.value = true
   problem.value = ''
+  if (!start) previous.length = 0
+  else if (start > offset.value) previous.push(offset.value)
+  else if (start < offset.value) previous.pop()
   offset.value = start
   try {
-    const response = await props.request({ action: props.action, catalog: props.catalog,
+    const response = await props.request({ action: props.action, catalog: props.catalog, schema: props.schema,
       search: search.value.trim(), limit: pageSize, offset: start })
     if (token !== version) return
     names.value = [...new Set(response.objects.map(item => item.name))]
-    more.value = response.more
+    nextOffset.value = response.more && response.objects.length ? start + response.objects.length : 0
   } catch (error) {
     if (token !== version) return
     names.value = []
-    more.value = false
+    nextOffset.value = 0
     problem.value = errorText(error)
   } finally {
     if (token === version) loading.value = false
@@ -85,7 +90,7 @@ function toggle(name: string) {
   if (selected.value.has(name)) draft.value = draft.value.filter(value => value !== name)
   else draft.value.push(name)
 }
-watch(() => [props.revision, props.catalog, databaseActive.value, props.disabled], () => {
+watch(() => [props.revision, props.catalog, props.schema, databaseActive.value, props.disabled], () => {
   if (visible.value) popover.value?.hide()
 })
 onBeforeUnmount(cancelPending)
@@ -113,7 +118,7 @@ onBeforeUnmount(cancelPending)
       <div class="scope-options" :aria-busy="loading" role="group" :aria-label="label + '列表'">
         <div v-if="loading" class="scope-status"><LoaderCircle class="spin" :size="14" />正在加载…</div>
         <template v-else>
-          <div v-if="problem" class="scope-status" role="alert">{{ problem }}<button @click="load()">重试</button></div>
+          <div v-if="problem" class="scope-status" role="alert">{{ problem }}<button @click="load(offset)">重试</button></div>
           <div v-else-if="!names.length" class="scope-status">{{ search ? '没有匹配的' + label : '暂无可选' + label }}</div>
           <button v-for="name in names" :key="name" type="button" class="scope-option" :title="name"
             :aria-pressed="selected.has(name)" @click="toggle(name)">
@@ -129,15 +134,16 @@ onBeforeUnmount(cancelPending)
           </button>
         </template>
       </div>
-      <div v-if="!loading && (more || offset)" class="scope-controls">
-        <button type="button" :disabled="!offset" aria-label="上一页名称" @click="load(Math.max(0, offset - pageSize))"><ChevronLeft :size="14" /></button>
-        {{ offset + 1 }} – {{ offset + names.length }}
-        <button type="button" :disabled="!more" aria-label="下一页名称" @click="load(offset + pageSize)"><ChevronRight :size="14" /></button>
+      <div v-if="!loading && (nextOffset || offset)" class="scope-controls">
+        <button type="button" :disabled="!offset" aria-label="上一页名称" @click="load(previous.at(-1))"><ChevronLeft :size="14" /></button>
+        <span v-if="names.length">{{ offset + 1 }} – {{ offset + names.length }}</span>
+        <button type="button" :disabled="!nextOffset" aria-label="下一页名称" @click="load(nextOffset)"><ChevronRight :size="14" /></button>
       </div>
       <footer>
         <button type="button" class="restore" @click="apply([])">恢复默认</button>
         <button type="button" @click="close">取消</button>
-        <button v-if="multiple" type="button" class="apply" :disabled="!draft.length || disabled" @click="apply(draft)">应用</button>
+        <button v-if="multiple" type="button" class="apply" :disabled="disabled || (!modelValue.length && !draft.length)"
+          :title="draft.length ? undefined : '清空选择并恢复默认范围'" @click="apply(draft)">应用</button>
       </footer>
     </div>
   </ElPopover>

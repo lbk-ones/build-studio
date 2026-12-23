@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Copy, FileCode2, KeyRound, ListTree, PencilLine, RefreshCw, Search, Table2, TableProperties } from 'lucide-vue-next'
 import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject } from './api'
@@ -49,7 +49,16 @@ function typeHint(column: Column) {
   const length = columnLength(column)
   return typeof length === 'string' && length.includes(',') ? `${column.type}(${length})` : undefined
 }
-watch(filtered, () => { offset.value = 0 })
+const columnList = ref<HTMLElement>()
+// The requested field may be on a later page, including when opening a
+// previously cached structure. Leave the checkboxes for manual selection.
+watch([filtered, () => props.tab.focusColumn], ([rows, name]) => {
+  const index = name && !search.value ? rows.findIndex(row => row.name === name) : -1
+  offset.value = index < 0 ? 0 : Math.floor(index / pageSize) * pageSize
+  if (index >= 0) void nextTick(() => {
+    columnList.value?.querySelector('tr[aria-current="true"]')?.scrollIntoView({ block: 'center', inline: 'nearest' })
+  })
+}, { immediate: true })
 const groups = computed(() => ({
   columns: '列' + (props.tab.description ? ` (${columns.value.length})` : ''),
   indexes: '索引' + (props.tab.description ? ` (${indexes.value.length})` : ''),
@@ -113,13 +122,13 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
       <p v-if="!tab.ddl.nativeDdl || tab.ddl.message" class="ddl-note">{{ tab.ddl.message || '元数据可能不含分区、约束或引擎选项，请在使用前核对。' }}</p>
       <SqlEditor :engine="engine" :doc="ddl" readonly />
     </template>
-    <div v-else-if="tab.detail === 'columns' && tab.description" :key="offset + ':' + search" class="detail-scroll">
+    <div v-else-if="tab.detail === 'columns' && tab.description" ref="columnList" :key="offset + ':' + search" class="detail-scroll">
       <table>
         <thead><tr>
           <th><input type="checkbox" :checked="allFiltered" aria-label="勾选当前筛选全部列" @change="toggleSelected" /></th>
           <th>列名</th><th>数据类型</th><th title="精确小数显示总位数和小数位数">长度 / 精度</th><th>允许空值</th><th>生成方式</th><th>默认值</th><th>注释</th><th>操作</th>
         </tr></thead>
-        <tbody><tr v-for="column in shown" :key="column.name">
+        <tbody><tr v-for="column in shown" :key="column.name" :aria-current="column.name === tab.focusColumn || undefined">
           <td><input type="checkbox" v-model="selected" :value="column.name" :aria-label="'选择 ' + column.name" /></td>
           <td>
             <button class="db-btn name" title="复制列名" @click="copy(column.name)">
@@ -197,6 +206,8 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
 .detail-scroll th, .detail-scroll td { padding: 4px 11px; border-bottom: 1px solid var(--line); max-width: 420px; text-overflow: ellipsis; overflow: hidden; }
 .detail-scroll th { position: sticky; top: 0; z-index: 1; padding-block: 8px; color: #565f7c; background: #f6f7fc; }
 .detail-scroll tbody tr:hover { background: #f4f3ff; }
+.detail-scroll tbody tr[aria-current="true"] { background: #eeebff; box-shadow: inset 3px 0 var(--accent); }
+.detail-scroll tr[aria-current="true"] .name { color: var(--accent-dark); font-weight: 700; }
 .detail-scroll input { accent-color: var(--accent); }
 .detail-scroll .name { padding: 1px; font: 12px "Cascadia Mono", Consolas, monospace; }
 .detail-scroll .name svg { color: #b97711; }

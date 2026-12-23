@@ -27,6 +27,7 @@ final class DbSession {
     static boolean isMySQL(String engine) { return MYSQL.contains(engine); }
     static boolean isPg(String engine) { return POSTGRES.contains(engine); }
     boolean usesCatalog() { return identifiers.catalogOnly(); }
+    boolean hasCatalogParent() { return engine.equals("doris") || engine.equals("starrocks"); }
 
     @FunctionalInterface interface Lookup<T> { T get() throws SQLException; }
     static <T> T optional(Lookup<T> lookup, T fallback) {
@@ -82,7 +83,7 @@ final class DbSession {
         }
         if (className.equals("com.mysql.cj.jdbc.Driver") && engine.equals("mysql"))
             props.putIfAbsent("useCursorFetch","true");
-        if (!flight && (engine.equals("doris") || engine.equals("starrocks")))
+        if (!flight && hasCatalogParent())
             props.putIfAbsent("rewriteBatchedStatements","true");
         DriverManager.setLoginTimeout(30);
         // Instantiate exactly the class the Agent resolved, even when multiple
@@ -124,7 +125,7 @@ final class DbSession {
         out.version = optional(() -> conn.getMetaData().getDatabaseProductVersion(),"");
         // These drivers may advertise the MySQL or PostgreSQL wire protocol
         // version instead of the database release that the user connected to.
-        if (engine.equals("starrocks") || engine.equals("doris")) {
+        if (hasCatalogParent()) {
             out.product = engine.equals("doris") ? "Apache Doris" : "StarRocks";
             String build = optional(() -> {
                 try (Statement stmt = conn.createStatement();
@@ -164,7 +165,7 @@ final class DbSession {
             if (version.find()) out.version = version.group(1);
         }
         objectKinds = metadata.discover(this,candidates,out.version);
-        out.currentNamespace = currentNamespace = metadata.currentNamespace(conn);
+        out.currentNamespace = currentNamespace;
         out.objectKinds.addAll(objectKinds);
         if (engine.equals("generic") && schema.isEmpty())
             out.schemaSupported = MetadataAdapter.schemaSupported(optional(conn::getMetaData,null));
@@ -223,10 +224,16 @@ final class DbSession {
             String sql = mysql ? "SELECT DATABASE()" : "SELECT currentDatabase()";
             catalog = optional(() -> {
                 try (Statement s=conn.createStatement(); ResultSet rs=s.executeQuery(sql)) {
-                    return rs.next() ? rs.getString(1) : null;
+                    // A catalog switch can clear DATABASE(). Do not carry a
+                    // same-named database from the previous catalog forward.
+                    return rs.next() ? Objects.toString(rs.getString(1),"") : null;
                 }
             },catalog);
         }
+        // Keep JDBC's database in catalog. These engines have no independent
+        // SQL schema, so that wire slot carries the parent data catalog.
+        currentNamespace = metadata.currentNamespace(conn);
+        if (hasCatalogParent()) schema = currentNamespace;
         if (!usesCatalog() && schema.isEmpty() && Set.of("db2","oracle","dm","gbase").contains(engine))
             schema = optional(() -> conn.getMetaData().getUserName(),schema);
     }
@@ -246,6 +253,10 @@ final class DbSession {
     }
 
     String qualified(String catalog, String schema, String table) throws SQLException {
+        if (hasCatalogParent() && schema != null && !schema.isEmpty()) {
+            if (catalog == null || catalog.isEmpty()) throw new SQLException("请先选择该 Catalog 下的数据库");
+            return quote(schema) + "." + quote(catalog) + "." + quote(table);
+        }
         return identifiers.qualified(catalog,schema,table);
     }
 
@@ -269,6 +280,7 @@ final class DbSession {
                 && (req.action.equals("fetch") || req.action.equals("release")))) finishExport();
         Reply out = switch (req.action) {
             case "begin","commit","rollback" -> changeTransaction(req.action);
+            case "deleteRows" -> deleteRows(op,req);
             case "fetch","release" -> fetch(op,req);
             case "query","pooledRead","batch","explain","export","browse" -> {
                 boolean explain = req.action.equals("explain");
@@ -292,10 +304,10 @@ final class DbSession {
                 // ROW_COUNT() and similar session-specific diagnostics.
                 switch (parsed.verb()) {
                     case "USE","SET","RESET","ALTER","DISCARD","SWITCH" -> {
+                        String previous = currentNamespace;
                         refreshContext();
-                        String current = metadata.currentNamespace(conn);
-                        if (!current.equals(currentNamespace)) {
-                            result.currentNamespace = currentNamespace = current;
+                        if (!previous.equals(currentNamespace)) {
+                            result.currentNamespace = currentNamespace;
                             result.objectKinds.addAll(objectKinds);
                         }
                     }
@@ -435,6 +447,89 @@ final class DbSession {
         } finally {
             if (!held) stmt.close();
         }
+    }
+
+    // Grid deletes require exactly one match per original row. JDBC batch
+    // counts may report SUCCESS_NO_INFO, so reuse a single prepared statement
+    // and check every update before committing. Never commit the user's work.
+    private Reply deleteRows(Operation op, Request req) throws SQLException {
+        if (readOnly) throw new SQLException("当前连接为只读模式", "25006");
+        String sql = SqlText.single(req.sql,engine,compatibility,false,false,true).sql();
+        if (!sql.startsWith("DELETE FROM " + qualified(req) + " WHERE ") || req.params.length != 0 ||
+                req.batch.length < 2 || req.types.length == 0)
+            throw new SQLException("批量删除需要指定表和逐行校验参数");
+        for (String[] row : req.batch) if (row.length != req.types.length)
+            throw new SQLException("删除参数与表结构不匹配");
+        if (NO_JDBC_TX.contains(engine) || !optional(() -> conn.getMetaData().supportsTransactions(),false))
+            throw new SQLException("此连接不支持事务，无法安全批量删除","0A000");
+        if (conn.getAutoCommit() == transaction) throw new SQLException("连接事务状态已改变，请刷新后重试");
+        // A MySQL server can expose transactional and non-transactional
+        // tables through the same JDBC connection.
+        if (engine.equals("mysql") || engine.equals("mariadb")) {
+            String transactional = new Metadata(this,op,req).scalar(
+                "SELECT CASE WHEN COUNT(*)=1 THEN MAX(e.TRANSACTIONS) END FROM information_schema.TABLES t " +
+                "JOIN information_schema.ENGINES e ON t.ENGINE=e.ENGINE " +
+                "WHERE t.TABLE_SCHEMA=COALESCE(NULLIF(?,''),DATABASE()) AND t.TABLE_NAME=?",1,req.catalog,req.table);
+            if (!"YES".equalsIgnoreCase(transactional))
+                throw new SQLException("无法确认该表支持事务，未执行批量删除","0A000");
+        }
+        Savepoint mark = null;
+        if (transaction) {
+            if (!optional(() -> conn.getMetaData().supportsSavepoints(),false))
+                throw new SQLException("当前事务不支持保存点。请先处理已有事务，再批量删除","0A000");
+            mark = conn.setSavepoint();
+            if (mark == null) throw new SQLException("无法创建保存点，未执行批量删除","0A000");
+        } else {
+            conn.setAutoCommit(false);
+        }
+        Reply result = new Reply();
+        boolean committing = false, reset = false;
+        try {
+            if (conn.getAutoCommit()) throw new SQLException("驱动未关闭自动提交，未执行批量删除","0A000");
+            try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+                op.watch(stmt);
+                for (String[] row : req.batch) {
+                    op.check();
+                    SqlText.bind(stmt,row,req.types,engine);
+                    int count = stmt.executeUpdate();
+                    if (count != 1) throw new SQLException("选区第 " + (result.affected + 1) +
+                        " 条记录" + (count == 0 ? "已被更新或删除" : "的影响行数异常") + "，请刷新后核对","40001");
+                    result.affected++;
+                }
+            }
+            op.check();
+            if (!transaction) {
+                committing = true;
+                conn.commit();
+                reset = true;
+            }
+        } catch (SQLException | RuntimeException | LinkageError failed) {
+            try {
+                if (transaction) conn.rollback(mark);
+                else conn.rollback();
+                reset = true;
+            } catch (SQLException | RuntimeException | LinkageError rollback) {
+                // Re-enabling auto-commit could commit a partial delete.
+                if (!transaction) conn.close();
+                throw new SQLException("批量删除回滚失败，请核对数据和事务状态。" + failed.getMessage(),
+                    rollback instanceof SQLException e ? e.getSQLState() : null,failed);
+            }
+            SQLException cause = failed instanceof SQLException e ? e : new SQLException(failed);
+            String detail = committing ? "批量删除提交状态未知，请刷新核对。" : "已回滚本次删除。";
+            throw new SQLException(detail + failed.getMessage(),cause.getSQLState(),cause.getErrorCode(),failed);
+        } finally {
+            if (transaction) {
+                try { conn.releaseSavepoint(mark); }
+                catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) { /* Optional in JDBC. */ }
+            } else if (reset) {
+                try { conn.setAutoCommit(true); }
+                catch (SQLException failed) {
+                    conn.close();
+                    throw new SQLException("批量删除后连接状态异常，请重新连接并核对数据","08003",failed);
+                }
+            }
+        }
+        return result;
     }
 
     private Reply batch(Operation op, Request req, String sql) throws Exception {

@@ -59,6 +59,9 @@ func (s *Service) DatabaseScripts(profileID string) ([]studio.SQLScript, error) 
 func (s *Service) DatabaseReadScript(profileID, id string) (studio.SQLScript, error) {
 	return s.core.DatabaseReadScript(profileID, id)
 }
+func (s *Service) DatabaseMarkScriptOpened(ctx context.Context, profileID, id, revision string) error {
+	return s.core.DatabaseMarkScriptOpened(ctx, profileID, id, revision)
+}
 func (s *Service) DatabaseStoreScript(ctx context.Context, script studio.SQLScript) (studio.SQLScript, error) {
 	return s.core.DatabaseStoreScript(ctx, script)
 }

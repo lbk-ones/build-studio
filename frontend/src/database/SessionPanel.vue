@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, provide, ref, shallowRef, watch, watchEffect } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, provide, ref, shallowRef, watch, watchEffect } from 'vue'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu, type InputInstance } from 'element-plus'
 import {
-  AlignLeft, BadgeCheck, BookOpen, CheckCheck, CircleAlert, Columns2, Copy, CopyPlus, Database, Download, Eraser, FileCode2, FilePlus2,
+  AlignLeft, BadgeCheck, BookOpen, CheckCheck, CircleAlert, Columns2, Copy, CopyPlus, Download, Eraser, FileCode2, FilePlus2,
   FolderOpen, GitBranch, History, List, ListTree, Pencil, LoaderCircle, LockKeyhole, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Play, Plus, Save,
   PanelRightClose, PanelRightOpen, RefreshCcw, RotateCcw, Rows3, Search, Settings2, Square, Star, Table2, TableProperties, Trash2,
   Undo2, Unplug, View, X, Zap,
@@ -10,23 +10,25 @@ import {
 import Modal from '../components/Modal.vue'
 import { api, errorText, useStudio } from '../studio'
 import { db, localDatabaseID, type Column, type DBObject, type Script } from './api'
-import { analytical, baseTable, objectKey, qualified, viewKind } from './dialect'
+import { analytical, baseTable, objectKey, qualified, scopeNames, viewKind } from './dialect'
 import { parseOrder } from './gridSql'
 import SortChoice from './SortChoice.vue'
 import PageSizeSelect from './PageSizeSelect.vue'
 import StructurePreview from './StructurePreview.vue'
 import { refreshTasks } from './refreshTasks'
 import MockDialog from './MockDialog.vue'
-import TableTools from './TableTools.vue'
 import { isView, type TableAction } from './tableActions'
 import ConnectionManager from './ConnectionManager.vue'
+import ConnectionProperties from './ConnectionProperties.vue'
 import { type ConnectionMode, closeTargets, completeColumns, type CloseMode, hasDraft, objectRequest, sessionScope, useWorkspace, type Session, type Tab } from './workspace'
 import type { RunMode, Statement } from './sqlScript'
 import { resolveTable } from './sqlCompletion'
 import { templatesFor, type SQLTemplate } from './sqlTemplates'
 import { alt, shortcutTitle } from './sqlShortcuts'
 import ObjectBrowser from './ObjectBrowser.vue'
-import { scrollStrip } from './scrollStrip'
+import TabStrip from './TabStrip.vue'
+import DbEngineIcon from './DbEngineIcon.vue'
+import { profileEngine } from './engineTemplate'
 import ObjectDetails from './ObjectDetails.vue'
 import SqlEditor from './SqlEditor.vue'
 import SqlCleanupButtons from './SqlCleanupButtons.vue'
@@ -38,6 +40,7 @@ import ScriptLibrary from './ScriptLibrary.vue'
 import ScriptSidebar from './ScriptSidebar.vue'
 import ClauseInput from './ClauseInput.vue'
 
+const TableTools = defineAsyncComponent(() => import('./TableTools.vue'))
 const props = defineProps<{ session: Session, active: boolean, agent: string }>()
 const databaseActive = computed(() => props.active && !props.session.expired && !props.session.closing)
 provide('databaseActive', databaseActive)
@@ -47,6 +50,7 @@ const {
   jobs, mainBusy, currentJob, metadataLocked, metadataBlocked, pooled, parallel, transactionLost, transactionBlocked,
   inTransaction, cancelJob, stopping, checkConnections, changeMode, resetLane, contextFor,
   scripts, closedScripts, sessionScripts, forgetScript, backTarget, goBack,
+  savedScripts, hiddenScripts, availableScripts, recentScripts, scriptTab,
   issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns, runTableOperation,
   metadata, describe, loadDescription, descriptionFor, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata,
   refreshing, refreshResult, resizeResult, invalidateFolder,
@@ -56,7 +60,16 @@ const templates = computed(() => templatesFor(engine.value))
 const sqlEditor = ref<InstanceType<typeof SqlEditor>>()
 const resultPane = ref<InstanceType<typeof ResultPane>>()
 const browser = ref<InstanceType<typeof ObjectBrowser>>()
-const strip = ref<HTMLElement>()
+const strip = ref<{ reveal: (focus?: boolean) => void, show: () => void }>()
+const tabLabel = (item: Tab) => item.table ? qualified(engine.value, item.table) : item.title
+function tabDescription(item: Tab) {
+  if (item.kind === 'query') return ['SQL 脚本', item.origin].filter(Boolean).join(' · ')
+  return (item.kind === 'table' ? '表数据' : '对象结构') + ' · ' + tabLabel(item)
+}
+function matchesTab(item: Tab, needle: string) {
+  return [item.title, tabDescription(item), item.table && [...scopeNames(engine.value, item.table), item.table.name].join('.')]
+    .some(value => value?.toLowerCase().includes(needle))
+}
 const filterInput = ref<InstanceType<typeof ClauseInput>>()
 const filterColumns = computed(() => tab.value?.description?.columns ?? result.value?.pages[result.value.page]?.response.columns ?? [])
 const modal = shallowRef<{ title: string, body: string, code?: string, action: string, run: () => void }>()
@@ -82,13 +95,6 @@ const locating = ref<string[][]>()
 // Keep CodeMirror's per-document undo history alive while every script is
 // closed. Only an open editor can receive inserts from the object browser.
 const editorDocument = computed(() => editor.value ?? closedScripts.value[0])
-const savedScripts = shallowRef<Awaited<ReturnType<typeof db.scripts>>>([])
-const hiddenScripts = ref(new Set<string>())
-const availableScripts = computed(() => {
-  const known = new Set(sessionScripts.value.map(t => t.script?.id))
-  return savedScripts.value.filter(item => !known.has(item.id) && !hiddenScripts.value.has(item.id))
-})
-const recentScripts = computed(() => availableScripts.value.slice(0, 10))
 let scriptRequest = 0
 async function listScripts(visible: boolean) {
   if (!visible) return
@@ -109,9 +115,10 @@ async function loadScript(id: string) {
   finally { choosingScript.value = false }
 }
 const tableTool = shallowRef<{ kind: TableAction, table: DBObject, selected: string[] }>()
-const contextMenu = shallowRef<{ item: Tab | DBObject, x: number, y: number }>()
-const tabTarget = computed(() => contextMenu.value && 'kind' in contextMenu.value.item ? contextMenu.value.item : undefined)
-const tableTarget = computed(() => contextMenu.value && 'type' in contextMenu.value.item ? contextMenu.value.item : undefined)
+const properties = ref(false)
+const contextMenu = shallowRef<{ item: Tab | DBObject | null, x: number, y: number }>()
+const tabTarget = computed(() => contextMenu.value?.item && 'kind' in contextMenu.value.item ? contextMenu.value.item : undefined)
+const tableTarget = computed(() => contextMenu.value?.item && 'type' in contextMenu.value.item ? contextMenu.value.item : undefined)
 const viewTarget = computed(() => {
   const target = tableTarget.value ?? tabTarget.value?.table
   return isView(target) ? target : undefined
@@ -122,7 +129,7 @@ const closeModes: Record<CloseMode, string> = {
   nonScripts: '关闭所有非脚本标签', all: '关闭所有标签',
 }
 const saveError = ref('')
-const searchSide = ref(true)
+const searchSide = ref(false)
 const sidebar = ref(245)
 const split = ref(47)
 const collapse = computed(() => !!tab.value?.resultsCollapsed)
@@ -134,8 +141,7 @@ const query = computed(() => first.value && !fullscreen.value)
 const showPreview = computed(() => previewOpen.value && query.value)
 const showList = computed(() => showScripts.value && !fullscreen.value && !showPreview.value)
 const scope = computed(() => {
-  const { catalog, schema } = contextFor(tab.value)
-  return [catalog, schema].filter(Boolean).join(' / ') || sessionScope(props.session)
+  return scopeNames(engine.value, contextFor(tab.value)).join(' / ') || sessionScope(props.session)
 })
 const contextLabel = computed(() => [profile.value.name, scope.value].filter(Boolean).join(' · '))
 const differentScope = computed(() => first.value && !!tab.value?.origin && tab.value.origin !== scope.value)
@@ -209,21 +215,14 @@ async function scriptFile(save: boolean) {
 function openScript(script: Script) {
   if (gridBusy.value) return
   library.value = fullscreen.value = false
-  hiddenScripts.value.delete(script.id)
-  const existing = sessionScripts.value.find(item => item.script?.id === script.id)
-  if (existing && existing.script?.revision === script.revision) return select(existing)
-  const item = newTab('query', script.sql, undefined, script.name, script.scope)
-  item.script = script
-  focus()
+  select(scriptTab(script))
 }
 function saveScript() {
   const item = tab.value
   if (saving.value || item?.kind !== 'query') return
+  if (!item.script) return rename(item)
   if (!item.sql.trim()) { issue.value = '请输入要保存的 SQL'; return }
-  if (item.script) { void persist(item, item.script.name, item.script); return }
-  scriptName.value = item.title
-  saveError.value = ''
-  saveTarget.value = item
+  void persist(item, item.script.name, item.script)
 }
 async function persist(item: Tab, name: string, previous?: Script) {
   if (saving.value || !name.trim()) return
@@ -296,7 +295,7 @@ watch(() => props.session.connection.sessionId, () => {
   contextMenu.value = undefined
   tableTool.value = undefined
 })
-function showMenu(event: MouseEvent | KeyboardEvent, item: Tab | DBObject) {
+function showMenu(event: MouseEvent | KeyboardEvent, item: Tab | DBObject | null) {
   event.preventDefault()
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   const pointer = event instanceof MouseEvent && (event.clientX || event.clientY)
@@ -337,10 +336,7 @@ function removeClosed() {
   const items = closedScripts.value
   if (!items.length || saving.value || gridBusy.value) return
   const drafts = items.filter(hasDraft)
-  const remove = () => {
-    for (const item of items) if (item.script) hiddenScripts.value.add(item.script.id)
-    closedScripts.value = []
-  }
+  const remove = () => { closedScripts.value = [] }
   if (!drafts.length) return remove()
   modal.value = {
     title: '关闭所有已关闭脚本',
@@ -349,10 +345,7 @@ function removeClosed() {
   }
 }
 function removeRecord(item: Tab) {
-  function remove() {
-    forgetScript(item)
-    if (item.script) hiddenScripts.value.add(item.script.id)
-  }
+  const remove = () => forgetScript(item)
   if (!hasDraft(item)) return remove()
   modal.value = { title: '移除编辑记录', body: '将丢弃「' + item.title + '」未保存的修改。脚本库中的内容会保留。',
     action: '丢弃修改', run: remove }
@@ -449,7 +442,7 @@ function refresh(allFields = false) {
   }
   if (result.value?.sql) createQuery(result.value.sql)
 }
-async function showStructure(path?: string[], source: { catalog: string, schema: string } = contextFor(tab.value), action: 'editor' | 'result' | 'locate' = 'editor') {
+async function showStructure(path?: string[], source: { catalog: string, schema: string } = contextFor(tab.value), action: 'result' | 'locate' = 'result') {
   const origin = tab.value
   const entry = result.value
   const fromResult = action === 'result' ? { fullscreen: fullscreen.value } : undefined
@@ -459,7 +452,7 @@ async function showStructure(path?: string[], source: { catalog: string, schema:
       tables: () => objects.value, connection: () => source, lookup: browser.value?.lookup,
     }, path))
     if (!table || tab.value !== origin || !databaseActive.value) return
-    if (action !== 'editor' && result.value !== entry) return
+    if (result.value !== entry) return
     if (action !== 'locate') return await openObject(table, 'columns', fromResult)
     searchSide.value = true
     await nextTick()
@@ -558,11 +551,13 @@ watchEffect(cleanup => {
 })
 function key(event: KeyboardEvent) {
   if (event.isComposing || event.defaultPrevented || !(event.ctrlKey || event.metaKey) || gridBusy.value) return
-  if (event.key === 'PageUp' || event.key === 'PageDown') {
+  if (!event.shiftKey && !event.altKey && event.key.toLowerCase() === 'p' && tab.value) {
+    strip.value?.show()
+  } else if (event.key === 'PageUp' || event.key === 'PageDown') {
     if (!tab.value) return
     const index = tabs.value.indexOf(tab.value) + (event.key === 'PageDown' ? 1 : -1)
     select(tabs.value[(index + tabs.value.length) % tabs.value.length])
-    if (!first.value) void nextTick(() => strip.value?.querySelector<HTMLElement>('[aria-selected=true]')?.focus())
+    if (!first.value) void nextTick(() => strip.value?.reveal(true))
   } else if (event.altKey && event.key.toLowerCase() === 't') createQuery()
   else if (!event.altKey && event.shiftKey && event.key.toLowerCase() === 'o') void openPreview()
   else if (!event.altKey && event.key.toLowerCase() === 'o') void scriptFile(false)
@@ -576,15 +571,13 @@ function key(event: KeyboardEvent) {
 }
 function select(item: Tab) {
   if (gridBusy.value) return
+  if (item === tab.value) strip.value?.reveal()
   void activateTab(item)
   if (item.kind === 'query') focus()
 }
 watch(current, () => { fullscreen.value = false }, { flush: 'sync' })
 watch(() => result.value?.id, () => { locating.value = undefined })
-watch(current, () => {
-  sortChoice.value = undefined
-  strip.value?.querySelector('[aria-selected=true]')?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
-}, { flush: 'post' })
+watch(current, () => { sortChoice.value = undefined }, { flush: 'post' })
 onMounted(focus)
 watch(databaseActive, active => {
   if (!active) { sortChoice.value = undefined; locating.value = undefined; previewOpen.value = false }
@@ -614,30 +607,43 @@ watch(databaseActive, active => {
     </div>
     <div class="session-body" :style="{ gridTemplateColumns: searchSide ? 'min(' + sidebar + 'px, 38%) 4px minmax(0, 1fr)' : 'minmax(0, 1fr)' }">
       <ObjectBrowser ref="browser" :key="engine" v-show="searchSide" :session="session" :revision="objectsRevision" :request="metadata" :disabled="navigationBlocked" :busy="metadataBlocked"
-        :load-description="loadDescription" :description-for="descriptionFor"
+        :visible="searchSide && databaseActive" :load-description="loadDescription" :description-for="descriptionFor"
         :can-locate="!!tab?.table || !!result?.references?.length" @locate="locateResult()" @preview="openPreview"
         @refresh="resetMetadata" @update="items => objects = items" @open="openObject" @query="createQuery" @insert="insert" @error="issue = $event"
-        @table-menu="showMenu" @mock="startMock" @refresh-folder="invalidateFolder" />
+        @table-menu="showMenu" @connection-menu="showMenu($event, null)" @mock="startMock" @refresh-folder="invalidateFolder" />
       <ResizeHandle v-if="searchSide" v-model="sidebar" :min="210" :max="490" :reset="245" />
       <section class="workbench">
         <header class="tabs-head">
-          <button class="db-btn" :title="searchSide ? '收起对象浏览器' : '展开对象浏览器'" aria-label="切换对象浏览器" @click="searchSide = !searchSide">
+          <button class="db-btn" :title="searchSide ? '收起对象浏览器' : '展开对象浏览器'" aria-label="切换对象浏览器" :aria-expanded="searchSide" @click="searchSide = !searchSide">
             <PanelLeftClose v-if="searchSide" :size="15" /><PanelLeftOpen v-else :size="15" />
           </button>
-          <div ref="strip" class="tab-strip" role="tablist" aria-label="工作区标签" @wheel="scrollStrip(strip, $event)">
-            <div v-for="item in tabs" :key="item.id" role="tab" class="work-tab" :tabindex="item === tab ? 0 : -1"
-              :title="item.table ? qualified(engine, item.table) : item.title" :aria-selected="item === tab"
-              @contextmenu.prevent="showMenu($event, item)" @keydown.shift.f10.prevent="showMenu($event, item)" @dblclick.self="rename(item)"
-              @click="select(item)" @keydown.enter.self="select(item)" @auxclick.middle="askClose(item)">
-              <LoaderCircle v-if="jobs.has(item.id)" :size="14" class="db-spin" :aria-label="jobs.get(item.id)?.label" />
-              <GitBranch v-else-if="item.transaction" :size="14" class="rollback" aria-label="独立事务中" />
-              <FileCode2 v-else-if="item.kind === 'query'" :size="14" />
-              <ListTree v-else-if="item.kind === 'object'" :size="14" /><Table2 v-else :size="14" />
-              <span class="truncate" @dblclick="rename(item)">{{ item.title }}</span>
-              <span v-if="hasDraft(item)" title="有未保存的修改">●</span>
-              <button class="db-btn" :disabled="!canClose(item)" :aria-label="'关闭 ' + item.title" title="关闭标签" @dblclick.stop @click.stop="askClose(item)"><X :size="12" /></button>
-            </div>
-          </div>
+          <TabStrip ref="strip" workspace :items="tabs" :current="tab" :active="active" :disabled="gridBusy"
+            :id-of="item => item.id" :title-of="tabLabel" :matches-text="matchesTab" @select="select">
+            <template #default="{ choose, tabKey }">
+              <div v-for="(item, index) in tabs" :key="item.id" role="tab" class="work-tab" :tabindex="item === tab ? 0 : -1"
+                :title="tabLabel(item)" :aria-selected="item === tab"
+                @contextmenu.prevent="showMenu($event, item)" @keydown.shift.f10.prevent="showMenu($event, item)" @dblclick.self="rename(item)"
+                @click="choose(item)" @keydown.self="tabKey($event, index)" @auxclick.middle="askClose(item)">
+                <LoaderCircle v-if="jobs.has(item.id)" :size="14" class="db-spin" :aria-label="jobs.get(item.id)?.label" />
+                <GitBranch v-else-if="item.transaction" :size="14" class="rollback" aria-label="独立事务中" />
+                <FileCode2 v-else-if="item.kind === 'query'" :size="14" />
+                <ListTree v-else-if="item.kind === 'object'" :size="14" /><Table2 v-else :size="14" />
+                <span class="truncate" @dblclick="rename(item)">{{ item.title }}</span>
+                <span v-if="hasDraft(item)" title="有未保存的修改">●</span>
+                <button class="db-btn" :tabindex="item === tab ? 0 : -1" :disabled="!canClose(item)" :aria-label="'关闭 ' + item.title" title="关闭标签" @dblclick.stop @click.stop="askClose(item)"><X :size="12" /></button>
+              </div>
+            </template>
+            <template #option="{ item }">
+              <FileCode2 v-if="item.kind === 'query'" :size="15" />
+              <ListTree v-else-if="item.kind === 'object'" :size="15" /><Table2 v-else :size="15" />
+              <span class="identity">
+                <b class="truncate">{{ item.title }}{{ hasDraft(item) ? ' ●' : '' }}</b>
+                <small class="truncate">{{ tabDescription(item) }}</small>
+              </span>
+              <LoaderCircle v-if="jobs.has(item.id)" :size="13" class="db-spin" aria-label="执行中" />
+              <GitBranch v-else-if="item.transaction" :size="13" class="rollback" aria-label="事务中" />
+            </template>
+          </TabStrip>
           <el-dropdown v-if="active" trigger="click" placement="bottom-end" :max-height="360" :disabled="gridBusy" @visible-change="listScripts">
             <button class="db-btn" title="脚本列表" aria-label="脚本列表" :disabled="gridBusy"><List :size="16" />脚本</button>
             <template #dropdown>
@@ -719,7 +725,7 @@ watch(databaseActive, active => {
           </button>
           <button class="db-btn" :title="shortcutTitle('打开本地 SQL 文件', 'O')" aria-label="打开 SQL 文件" :disabled="choosingScript || gridBusy" @click="scriptFile(false)"><FolderOpen :size="14" /></button>
           <button class="db-btn" :title="shortcutTitle('另存为本地 SQL 文件', 'Shift', 'S')" aria-label="保存 SQL 文件" :disabled="choosingScript || gridBusy || !tab.sql.trim()" @click="scriptFile(true)"><Download :size="14" /></button>
-          <button class="db-btn" :title="shortcutTitle('保存完整脚本', 'S')" aria-label="保存脚本" :disabled="saving || !tab.sql.trim()" @click="saveScript"><Save :size="14" /><span class="label">保存脚本</span></button>
+          <button class="db-btn" :title="shortcutTitle('保存完整脚本', 'S')" aria-label="保存脚本" :disabled="saving || (!!tab.script && !tab.sql.trim())" @click="saveScript"><Save :size="14" /><span class="label">保存脚本</span></button>
           <span class="spacer" />
           <button class="db-btn" title="收藏当前 SQL 或选区" aria-label="收藏当前 SQL" @click="favorite"><Star :size="14" /></button>
           <button class="db-btn" title="收藏夹" aria-label="收藏夹" @click="notebook = 'favorites'"><BookOpen :size="14" /><span class="label">收藏</span></button>
@@ -750,8 +756,8 @@ watch(databaseActive, active => {
           gridTemplateColumns: showPreview ? 'minmax(0,1fr) 4px min(' + previewWidth + 'px, 48%)' :
             showList ? 'minmax(0,1fr) 4px min(' + scriptsWidth + 'px, 35%)' : 'minmax(0,1fr)' }">
           <SqlEditor v-if="editorDocument" v-show="query" ref="sqlEditor" :key="engine" :engine="engine" :doc="editorDocument" :split="!!editorDocument.split" :connection="contextFor(editorDocument)"
-            :tables="objects" :describe="describe" :lookup="browser?.lookup"
-            @change="changeSQL" @run="run" @save="saveScript" @structure="showStructure" @error="issue = $event"
+            :tables="objects" :describe="describe" :lookup="browser?.lookup" @focusin="strip?.reveal()" @pointerdown="strip?.reveal()"
+            @change="changeSQL" @run="run" @save="saveScript" @structure="(table, column) => openObject(table, 'columns', undefined, column)" @error="issue = $event"
             @position="(line,column,selection) => position = { line, column, selection }" />
           <ResizeHandle v-if="showPreview" class="scripts-handle" reverse v-model="previewWidth" :min="210" :max="570" :reset="320" aria-label="调整结构预览宽度" />
           <StructurePreview v-if="showPreview" ref="preview" :engine="engine" :tables="objects" :lookup="browser?.lookup"
@@ -761,7 +767,7 @@ watch(databaseActive, active => {
           <ScriptSidebar v-show="showList" :opened="scripts" :closed="closedScripts" :saved="availableScripts" :current="current"
             :disabled="gridBusy" :loading="saving || choosingScript" :close-disabled="closeBlocked"
             @select="select" @load="loadScript" @forget="removeRecord" @forget-all="removeClosed" @close="askClose" @dismiss="hiddenScripts.add($event)"
-            @hide="showScripts = false" @library="library = true" />
+            @library="library = true" />
           <ResizeHandle v-if="query && !collapse" horizontal v-model="split" :min="18" :max="80" :reset="47" />
           <div v-if="!tab" class="query-empty">
             <FileCode2 :size="32" :stroke-width="1.4" />
@@ -794,7 +800,7 @@ watch(databaseActive, active => {
       </section>
     </div>
     <footer class="db-status">
-      <Database :size="13" /><b class="truncate" :title="profile.driverId">{{ session.connection.product || profile.engine }} {{ session.connection.version }}</b>
+      <DbEngineIcon :engine="profileEngine(profile)" :size="15" /><b class="truncate" :title="profile.driverId">{{ session.connection.product || profile.engine }} {{ session.connection.version }}</b>
       <span v-if="session.connection.compatibility" :title="session.connection.compatibility === 'B' ? '标识符使用反引号，双引号表示字符串' : '数据库兼容模式'">
         {{ session.connection.compatibility }} 兼容模式
       </span>
@@ -813,8 +819,11 @@ watch(databaseActive, active => {
     </footer>
 
     <Teleport to="body">
-      <div v-if="contextMenu && active" ref="menu" class="work-menu" role="menu" :aria-label="tableTarget ? '表操作' : '标签操作'"
+      <div v-if="contextMenu && active" ref="menu" class="work-menu" role="menu" :aria-label="tableTarget ? '表操作' : tabTarget ? '标签操作' : '连接操作'"
         @keydown.esc.stop.prevent="contextMenu = undefined" @contextmenu.prevent>
+        <button v-if="!contextMenu.item" role="menuitem" @click="contextMenu = undefined; properties = true">
+          <Settings2 :size="14" />查看连接属性
+        </button>
         <template v-if="tableTarget">
           <strong class="truncate" :title="qualified(engine, tableTarget)">{{ tableTarget.name }}</strong>
           <button role="menuitem" :disabled="gridBusy" @click="openPreview(tableTarget)"><ListTree :size="14" />结构预览</button>
@@ -850,6 +859,7 @@ watch(databaseActive, active => {
         </template>
       </div>
     </Teleport>
+    <ConnectionProperties v-if="properties && active" :session="session" :agent="agent" @close="properties = false" />
     <SortChoice v-if="sortChoice && active" :names="sortChoice.fields" @cancel="sortChoice = undefined" @apply="applySort" />
     <ResultTablePicker v-if="locating && active" :paths="locating" @select="locateResult" @close="locating = undefined" />
     <TableTools v-if="tableTool && databaseActive" v-bind="tableTool" :engine="engine" :session="session"
@@ -878,7 +888,7 @@ watch(databaseActive, active => {
     <Notebook v-if="notebook && active && tab" :profile="profile" :history="history" :initial="notebook" :scope="scope" :origin="tab.origin"
       :sql="sqlEditor?.selected() || ''" @query="createQuery" @clear="history = []" @close="notebook = undefined" />
     <ScriptLibrary v-if="library && active" :profile="profile" :scope="scope" can-open @open="openScript" @close="library = false" />
-    <Modal v-if="saveTarget && active" :busy="saving" :title="(saveTarget.script ? '另存为新脚本' : '保存脚本') + ' · ' + profile.name" @close="saveTarget = undefined">
+    <Modal v-if="saveTarget && active" :busy="saving" :title="'另存为新脚本 · ' + profile.name" @close="saveTarget = undefined">
       <form @submit.prevent="persist(saveTarget, scriptName)">
         <el-input v-model="scriptName" autofocus maxlength="100" aria-label="脚本名称" placeholder="输入脚本名称" :disabled="saving" />
         <p v-if="saveError" role="alert" class="db-warning">{{ saveError }}</p>

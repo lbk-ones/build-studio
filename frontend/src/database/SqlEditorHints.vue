@@ -3,11 +3,12 @@ import { computed } from 'vue'
 import { Keyboard } from 'lucide-vue-next'
 import { mod, alt } from './sqlShortcuts'
 
-const props = defineProps<{ connected: boolean, expand: boolean, jump: boolean }>()
+const props = defineProps<{ connected: boolean, expand: boolean }>()
 const shortcuts = computed(() => [
   ...(props.connected ? [
     { label: '运行当前语句或选区', keys: [mod, 'Enter'] },
     { label: '运行整个脚本', keys: [mod, 'Shift', 'Enter'] },
+    { label: '查找工作区标签', keys: [mod, 'P'] },
     { label: '侧栏预览表结构', keys: [mod, 'Shift', 'O'] },
   ] : []),
   { label: '代码补全', keys: ['Ctrl', '空格'], alternative: [alt, '/'] },
@@ -16,7 +17,7 @@ const shortcuts = computed(() => [
   { label: '查找与替换', keys: [mod, 'F'] },
   { label: '在下方插入新行', keys: ['Shift', 'Enter'] },
   ...(props.expand ? [{ label: '在 * 旁展开字段', keys: [alt, 'Enter'] }] : []),
-  ...(props.jump ? [{ label: '查看表结构', keys: [mod, '单击表名'] }] : []),
+  { label: props.connected ? '查看结构或跳转到定义' : '跳转到定义或同名处', keys: [mod, '单击名称'] },
   { label: '调整编辑器字号', keys: [mod, '滚轮'] },
 ])
 </script>

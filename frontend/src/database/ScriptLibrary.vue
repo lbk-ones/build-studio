@@ -5,6 +5,7 @@ import Modal from '../components/Modal.vue'
 import { copyText, errorText, useStudio } from '../studio'
 import { db, type Profile, type Script } from './api'
 import { sqlEngine } from './dialect'
+import DbEngineIcon from './DbEngineIcon.vue'
 import SqlEditor from './SqlEditor.vue'
 import SqlCleanupButtons from './SqlCleanupButtons.vue'
 
@@ -76,6 +77,18 @@ async function save() {
   } catch (reason) { error.value = errorText(reason) }
   finally { busy.value = false }
 }
+async function openInQuery() {
+  const item = saved.value
+  if (!item || !props.canOpen || busy.value || dirty.value || confirm.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    // Previewing a script in the library should leave the sidebar alone.
+    await db.markScriptOpened(item)
+    emit('open', item)
+  } catch (reason) { error.value = errorText(reason) }
+  finally { busy.value = false }
+}
 function duplicate() {
   if (!draft.value) return
   saved.value = undefined
@@ -124,7 +137,7 @@ onMounted(reload)
           <el-button v-if="saved" text @click="duplicate">另存副本</el-button>
         </div>
         <SqlEditor ref="sqlEditor" :engine="sqlEngine(profile)" :doc="draft" @change="draft.sql = $event" @save="save" @error="error = $event" />
-        <small class="truncate">{{ dirty ? '未保存' : saved ? '已保存' : '新脚本' }} · {{ draft.scope || profile.name }} · 脚本正文在本机加密保存</small>
+        <small class="truncate"><DbEngineIcon :engine="sqlEngine(profile)" :size="14" /> {{ dirty ? '未保存' : saved ? '已保存' : '新脚本' }} · {{ draft.scope || profile.name }} · 脚本正文在本机加密保存</small>
       </section>
       <small v-else>{{ busy ? '正在读取脚本…' : '请重新选择脚本' }}</small>
     </div>
@@ -142,8 +155,8 @@ onMounted(reload)
         <el-button :type="dirty || !canOpen ? 'primary' : 'default'" :disabled="busy || !dirty || !draft?.name.trim() || !draft?.sql.trim()" @click="save">
           <Save :size="14" />保存
         </el-button>
-        <el-button v-if="canOpen" type="primary" :disabled="busy || dirty || !saved" title="在新查询标签打开，不会自动执行"
-          @click="saved && emit('open', saved)"><FolderOpen :size="14" />在查询中打开</el-button>
+        <el-button v-if="canOpen" type="primary" :disabled="busy || dirty || !saved" title="在查询中打开，不会自动执行"
+          @click="openInQuery"><FolderOpen :size="14" />在查询中打开</el-button>
       </div>
     </template>
   </Modal>

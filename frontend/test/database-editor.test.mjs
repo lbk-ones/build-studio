@@ -15,7 +15,8 @@ const server = await createServer({
   server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true },
 })
 after(() => server.close())
-const { identifierInfo } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
+const { identifierInfo, identifierJump, resolveTable } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
+const { sqlCharacterAt } = await server.ssrLoadModule('/src/database/sqlHover.ts')
 
 test('SQL selection leaves double-click words, single-click drags and modified gestures to CodeMirror', () => {
   const view = { posAndSideAtCoords: () => assert.fail('native gestures should not be intercepted') }
@@ -184,6 +185,82 @@ test('hovering strings, comments and function calls does not access the database
   const query = "SELECT 'title', $$title$$, /* title */ title(x) FROM books -- title"
   for (const hit of query.matchAll(/title/g)) {
     assert.equal(await identifierInfo('postgresql', { tables: () => assert.fail('unexpected lookup') }, query, hit.index), undefined)
+  }
+})
+
+test('Ctrl-click on the final half of a word hits the character, not the whitespace after it', () => {
+  const view = {
+    state: EditorState.create({ doc: 'books' }),
+    posAndSideAtCoords: () => ({ pos: 5, assoc: -1 }),
+    coordsForChar: () => ({ top: 10, bottom: 22, left: 32, right: 40 }),
+  }
+  assert.equal(sqlCharacterAt({ view, x: 39, y: 15 }).pos, 4)
+  assert.equal(sqlCharacterAt({ view, x: 41, y: 15 }), undefined)
+})
+
+test('Ctrl-click opens a real table, an alias or a unique field before considering script matches', async () => {
+  const sql = 'WITH books AS (SELECT 1 AS title) SELECT b.title, id FROM books b JOIN authors a ON b.id = a.id'
+  const jump = pos => identifierJump('postgresql', hints, sql, pos)
+  assert.equal((await jump(sql.lastIndexOf('books'))).table, book)
+  assert.equal((await jump(sql.indexOf('b.title'))).table, book)
+  const field = await jump(sql.lastIndexOf('title'))
+  assert.equal(field.table, book)
+  assert.equal(field.column, title)
+  assert.equal((await jump(sql.lastIndexOf('id'))).table, author)
+  // Ambiguous unqualified id must not pick the first table.
+  const alternate = await jump(sql.indexOf('id FROM'))
+  assert.deepEqual(alternate, { from: sql.indexOf('id ='), to: sql.indexOf('id =') + 2 })
+  const ddl = 'DROP TABLE public.books'
+  assert.equal((await identifierJump('postgresql', hints, ddl, ddl.lastIndexOf('books'))).table, book)
+  const fragment = 'SELECT books.title'
+  assert.equal((await identifierJump('postgresql', hints, fragment, fragment.indexOf('title'))).column, title)
+})
+
+test('Ctrl-click falls back to CTEs, aliases and exact editor tokens, including offline scripts', async () => {
+  const offline = { tables: () => undefined }
+  for (const [sql, word, name, language, context] of [
+    ['WITH grouped AS (SELECT 1 AS k) SELECT grouped.k FROM grouped', 'grouped', 'grouped', 'postgresql',
+      { tables: () => [], lookup: async () => { throw new Error('unavailable') } }],
+    ['SELECT id AS amount FROM books WHERE amount > 0 ORDER BY amount', 'amount', 'amount', 'postgresql', hints],
+    ['SELECT title FROM missing AS x WHERE x.title IS NOT NULL', 'x.', 'x', 'postgresql', offline],
+    ['SELECT 1 AS "Net Sales"; SELECT "net sales", "Net Sales"', 'Net Sales', '"Net Sales"', 'postgresql', offline],
+    ["SELECT 用户编号; SELECT '用户编号', 用户编号2, /* 用户编号 */ 用户编号", '用户编号', '用户编号', 'mysql', offline],
+    ['SELECT UPPER_CASE; SELECT upper_case', 'upper_case', 'UPPER_CASE', 'mysql', offline],
+  ]) {
+    const result = await identifierJump(language, context, sql, sql.lastIndexOf(word))
+    const from = sql.indexOf(name)
+    assert.deepEqual(result, { from, to: from + name.length }, sql)
+  }
+  const sql = "SELECT 'missing', missing, /* missing */ 1 -- missing"
+  assert.equal(await identifierJump('postgresql', offline, sql, sql.indexOf('missing,')), undefined)
+  for (const text of ["'missing", '/* missing', '-- missing', 'SELECT'])
+    assert.equal(identifierJump('postgresql', hints, sql, sql.indexOf(text) + text.length - 1), undefined)
+})
+
+test('Doris and StarRocks jumps isolate databases with identical names across catalogs and support legacy connections', async () => {
+  for (const engine of ['doris', 'starrocks']) {
+    const internal = { ...book, catalog: 'shop', schema: 'internal' }
+    const lake = { ...internal, schema: 'lake' }
+    const legacy = { ...internal, schema: '' }
+    const session = { tables: () => [lake, internal], connection: () => internal,
+      describe: async () => new Map([[objectKey(lake), [title]], [objectKey(internal), [key]]]) }
+    assert.equal(await resolveTable(engine, session, ['books']), internal)
+    assert.equal(await resolveTable(engine, session, ['shop', 'books']), internal)
+    assert.equal(await resolveTable(engine, session, ['lake', 'shop', 'books']), lake)
+    const sql = 'SELECT l.title FROM lake.shop.books l'
+    assert.equal((await identifierJump(engine, session, sql, sql.indexOf('title'))).column, title)
+    const legacySession = { tables: () => [legacy], connection: () => legacy }
+    assert.equal(await resolveTable(engine, legacySession, ['shop', 'books']), legacy)
+    const switched = { ...session, connection: () => ({ schema: 'shop', catalog: '' }),
+      lookup: async () => assert.fail('a catalog name is not a default database') }
+    await assert.rejects(resolveTable(engine, switched, ['books']), /未找到表/)
+    const remote = { ...session, tables: () => [lake], lookup: async (path, exact, source) => {
+      assert.deepEqual(path, ['internal', 'shop', 'books'])
+      assert.equal(exact, true)
+      assert.equal(source, internal)
+      return [internal]
+    } }
+    assert.equal(await resolveTable(engine, remote, ['shop', 'books']), internal)
   }
 })
 

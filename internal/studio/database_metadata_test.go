@@ -35,8 +35,9 @@ func TestDatabaseMetadata(t *testing.T) {
 	if catalogSQL != "" {
 		r, err := s.DatabaseRun(t.Context(), session.SessionID, p.DBRequest{Action: "query", SQL: catalogSQL})
 		if current := cellAt(r, 0, 0); err == nil && current != "" {
-			if len(md.Namespaces) != 2 || md.Namespaces[0].Kind != "CATALOG" || md.Namespaces[0].Name != current ||
-				md.Namespaces[0].Selectable || md.Namespaces[1].Kind != "DATABASE" || md.Namespaces[1].Field != "catalog" {
+			if len(md.Namespaces) != 2 || md.Namespaces[0].Kind != "CATALOG" || md.Namespaces[0].Field != "schema" ||
+				!md.Namespaces[0].Selectable || session.Schema != current || !md.Namespaces[1].Selectable ||
+				md.Namespaces[1].Kind != "DATABASE" || md.Namespaces[1].Field != "catalog" {
 				t.Fatalf("expected catalog %q above database %q, got %+v", current, session.Catalog, md.Namespaces)
 			}
 		}
@@ -56,7 +57,7 @@ func TestDatabaseMetadata(t *testing.T) {
 		if ns.Field == "schema" {
 			current = schema
 		}
-		r := d.call(session.SessionID, p.DBRequest{Action: ns.Field + "s", Catalog: catalog, Search: current})
+		r := d.call(session.SessionID, p.DBRequest{Action: ns.Field + "s", Catalog: catalog, Schema: schema, Search: current})
 		if current != "" && !slices.ContainsFunc(r.Objects, func(o p.DBObject) bool { return strings.EqualFold(o.Name, current) }) {
 			t.Errorf("%s picker missing %q", ns.Kind, current)
 		}
@@ -112,6 +113,9 @@ func TestDatabaseMetadata(t *testing.T) {
 	}
 	base := find("tables", "TABLE", table)
 	v := find("tables", "VIEW", view)
+	if catalogSQL != "" && (base.Schema != schema || v.Schema != schema || base.Catalog != catalog || v.Catalog != catalog) {
+		t.Errorf("wrong catalog or database on returned objects: %+v %+v", base, v)
+	}
 	info := d.call(session.SessionID, p.DBRequest{Action: "describe", Catalog: v.Catalog, Schema: v.Schema, Table: v.Name, ObjectType: v.Type})
 	if len(info.Columns) != 1 || !strings.EqualFold(info.Columns[0].Name, "id") {
 		t.Fatalf("unexpected view columns: %+v", info.Columns)

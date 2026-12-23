@@ -15,7 +15,11 @@ test('a single terminal NUL is accepted in MySQL ca.pem without relaxing single-
 
 test('generated SQL uses the correct namespace and escapes each identifier', () => {
   const table = { catalog: 'store.db', schema: 's]ys', name: 't`"1' }
-  for (const engine of ['hive', 'doris', 'mysql', 'mariadb', 'starrocks', 'sqlite', 'oceanbase', 'clickhouse', 'tidb']) {
+  for (const engine of ['doris', 'starrocks']) {
+    assert.equal(qualified(engine, table), '`s]ys`.`store.db`.`t``"1`')
+    assert.equal(qualified(engine, { ...table, schema: '' }), '`store.db`.`t``"1`')
+  }
+  for (const engine of ['hive', 'mysql', 'mariadb', 'sqlite', 'oceanbase', 'clickhouse', 'tidb']) {
     assert.equal(qualified(engine, table), '`store.db`.`t``"1`')
   }
   for (const engine of ['iris', 'postgresql', 'dm', 'opengauss', 'kingbase', 'db2', 'h2', 'oracle', 'shenzhou', 'gbase', 'vastbase', 'gaussdb']) {

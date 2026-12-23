@@ -3,7 +3,7 @@
 // page, so evicting or rerunning a result also releases the saved position.
 const gridViews = new WeakMap<Response, {
   top: number; left: number; anchor: Point; focus: Point; widths: number[]; hidden: Set<number>; pin: number
-  sort: GridSort[]; draft: GridSort[]
+  sort: GridSort[]; draft: GridSort[]; wholeRows?: Set<number>; wholeColumn: boolean
 }>()
 </script>
 
@@ -91,11 +91,26 @@ const focus = ref<Point>({ row: 0, col: 0 })
 const focused = computed(() => layout.value.fields[focus.value.col])
 const cell = computed(() => rows.value[focus.value.row]?.[focused.value?.index])
 const range = computed(() => rectangle(anchor.value, focus.value))
+// Whole rows can be disjoint. Keep the normal cell rectangle for dragging,
+// column selection and the keyboard, with the same row order for every action.
+const wholeRows = ref<Set<number>>()
+const wholeColumn = ref(false)
+// Keep the initial keyboard focus out of a first Ctrl-click.
+let explicitCells = false
+const selectedIndexes = computed(() => {
+  if (wholeRows.value) return [...wholeRows.value].sort((a, b) => a - b)
+  const { top, bottom } = range.value
+  return rows.value.length ? Array.from({ length: bottom - top + 1 }, (_, i) => top + i) : []
+})
+const selectedRows = computed(() => selectedIndexes.value.map(index => rows.value[index]))
+const selectedCount = computed(() => selectedIndexes.value.length)
+const rowMarked = (row: number) => wholeRows.value?.has(row) ?? (row >= range.value.top && row <= range.value.bottom)
+const cellMarked = (row: number, col: number) => wholeRows.value?.has(row) ?? inside(range.value, row, col)
 const selection = computed(() => {
-  const { top, left, bottom, right } = range.value
+  const { left, right } = range.value
   const fields = layout.value.fields.slice(left, right + 1)
   return { columns: fields.map(field => field.column.name),
-    rows: rows.value.slice(top, bottom + 1).map(row => fields.map(field => row[field.index])) }
+    rows: selectedRows.value.map(row => fields.map(field => row[field.index])) }
 })
 const layout = computed(() => gridLayout(props.result.columns, widths.value, hidden.value, pin.value, pos.width))
 const stats = computed(() => selectionStats(selection.value.rows))
@@ -112,7 +127,11 @@ const stalePage = computed(() => props.previousSession || completeColumns(props.
 const columnsNotice = computed(() => props.previousSession ? '当前页来自上次连接' : props.loadingColumns ? '正在读取列定义…'
   : stalePage.value ? '当前页与表结构不一致' : props.columnsError || '列定义不完整，暂时只读')
 const byName = computed(() => new Map(metadata.value.map(col => [col.name, col])))
-const blocked = computed(() => editBlock(engine.value, metadata.value, props.result, focus.value.row))
+const blocked = computed(() => !selectedCount.value ? '请先选择记录' :
+  editBlock(engine.value, metadata.value, props.result, focus.value.row))
+const deleteReason = computed(() => wholeColumn.value ? '请点击行号选择要删除的记录' : blocked.value)
+const deleteLabel = computed(() => selectedCount.value > 1 ? `删除选中的 ${selectedCount.value} 行` : '删除行')
+const canDelete = computed(() => ready.value && !props.busy && !props.mainBusy && !deleteReason.value)
 const hitList = computed(() => searchRows(rows.value, layout.value.fields, filter.value))
 const namedColumns = computed(() => {
   const q = columnQuery.value.trim().toLowerCase()
@@ -128,7 +147,7 @@ const jsonText = computed(() => prettyJSON(cell.value ?? ''))
 const dragging = ref(false)
 defineExpose({ focusGrid: () => viewport.value?.focus({ preventScroll: true }),
   editing: computed(() => !!(editing.value || transfer.value || inspecting.value || statsOpen.value ||
-  menu.value || insertTarget.value !== undefined || dragging.value)) })
+  menu.value || insertTarget.value !== undefined || dragging.value || (writable.value && selectedCount.value > 1 && !wholeColumn.value))) })
 let resizing: { index: number; origin: number; width: number } | undefined
 let searchTimer: ReturnType<typeof setTimeout>
 let observer: ResizeObserver | undefined
@@ -162,6 +181,7 @@ onBeforeUnmount(() => {
   gridViews.set(props.result, {
     top: pos.top, left: pos.left, anchor: anchor.value, focus: focus.value, widths: widths.value,
     hidden: hidden.value, pin: pin.value, sort: pageSort.value, draft: draftSort.value,
+    wholeRows: wholeRows.value, wholeColumn: wholeColumn.value,
   })
   clearTimeout(searchTimer)
   observer?.disconnect()
@@ -171,7 +191,10 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onOutside, true)
   window.removeEventListener('blur', stopDrag)
 })
-function place(point: Point, extend = false, reveal = false) {
+function place(point: Point, extend = false, reveal: boolean | 'row' = false) {
+  wholeRows.value = undefined
+  wholeColumn.value = false
+  if (!extend) explicitCells = false
   const row = Math.max(0, Math.min(props.result.rows.length - 1, point.row))
   const col = Math.max(0, Math.min(layout.value.fields.length - 1, point.col))
   if (!extend) anchor.value = { row, col }
@@ -179,7 +202,7 @@ function place(point: Point, extend = false, reveal = false) {
   const el = viewport.value
   if (!reveal || !el) return
   const field = layout.value.fields[col]
-  if (field && field.index !== pin.value) {
+  if (reveal !== 'row' && field && field.index !== pin.value) {
     const margin = gutter + pinWidth.value
     if (field.left < el.scrollLeft + margin) el.scrollLeft = field.left - margin
     else if (field.left + field.width > el.scrollLeft + el.clientWidth)
@@ -192,14 +215,35 @@ function place(point: Point, extend = false, reveal = false) {
 }
 function select(row: number, col: number, event?: PointerEvent) {
   if (event && event.button !== 0) return
+  if (event && (event.ctrlKey || event.metaKey || (event.shiftKey && wholeRows.value))) return selectRow(row, event)
   viewport.value?.focus({ preventScroll: true })
   place({ row, col }, event?.shiftKey)
+  explicitCells = true
   dragging.value = !!event
 }
-function whole(row = -1, col = -1) {
+function selectRow(row: number, event: MouseEvent | KeyboardEvent, reveal = false) {
+  if (!hasRows.value) return
   viewport.value?.focus({ preventScroll: true })
-  place({ row: Math.max(row, 0), col: Math.max(col, 0) })
-  place({ row: row < 0 ? props.result.rows.length - 1 : row, col: col < 0 ? layout.value.fields.length - 1 : col }, true)
+  const end = Math.max(0, Math.min(rows.value.length - 1, row))
+  const start = event.shiftKey ? anchor.value.row : end
+  const additive = event.ctrlKey || event.metaKey
+  const indexes = new Set(additive && (wholeRows.value || explicitCells) ? selectedIndexes.value : undefined)
+  let active = end
+  if (additive && !event.shiftKey && indexes.delete(end)) {
+    active = indexes.size ? [...indexes].at(-1)! : end
+  } else {
+    for (let i = Math.min(start, end); i <= Math.max(start, end); i++) indexes.add(i)
+  }
+  anchor.value = { row: event.shiftKey ? start : active, col: 0 }
+  place({ row: active, col: layout.value.fields.length - 1 }, true, reveal && 'row')
+  wholeRows.value = indexes
+}
+function whole(col = -1) {
+  viewport.value?.focus({ preventScroll: true })
+  place({ row: 0, col: Math.max(col, 0) })
+  place({ row: props.result.rows.length - 1, col: col < 0 ? layout.value.fields.length - 1 : col }, true)
+  wholeColumn.value = col >= 0
+  explicitCells = !wholeColumn.value
 }
 function fieldStyle(field: LayoutColumn) {
   return { left: (field.index === pin.value ? pos.left + gutter : field.left) + 'px', width: field.width + 'px' }
@@ -267,6 +311,11 @@ watch([() => props.result, () => props.page], ([result, page], [previous, previo
     // Periodic refresh replaces this page in place. Keep the viewport and
     // selection, clamping both ends when rows have disappeared.
     const end = focus.value
+    // Never retarget a multi-row delete at the same positions in a new page.
+    if (props.table && (wholeRows.value || range.value.top !== range.value.bottom)) {
+      place(end)
+      return
+    }
     place(anchor.value)
     place(end, true)
     return
@@ -286,11 +335,15 @@ if (savedView) {
   draftSort.value = savedView.draft
   place(savedView.anchor)
   place(savedView.focus, true)
+  wholeRows.value = savedView.wholeRows
+  wholeColumn.value = savedView.wholeColumn
 }
 async function copy(format: CopyFormat = 'value', data?: string) {
   menu.value = undefined
   try {
-    await copyText(data ?? copyRange(rows.value, layout.value.fields, range.value, format))
+    if (!data && format !== 'header' && !selectedCount.value) return
+    await copyText(data ?? copyRange(selectedRows.value, layout.value.fields,
+      { ...range.value, top: 0, bottom: selectedCount.value - 1 }, format))
     store.tell('已复制到剪贴板')
   } catch (error) { store.tell(errorText(error)) }
 }
@@ -342,7 +395,7 @@ function applyPageSort(only: boolean) {
   if (filter.value) find(0)
 }
 function openMenu(event: MouseEvent, row?: number, col?: number) {
-  if (row !== undefined && col !== undefined && !inside(range.value, row, col)) select(row, col)
+  if (row !== undefined && col !== undefined && !cellMarked(row, col)) select(row, col)
   const rect = surface.value?.getBoundingClientRect()
   if (!rect) return
   const width = Math.min(212, rect.width)
@@ -360,6 +413,7 @@ function key(e: KeyboardEvent) {
   else if (ctrl && key === 'a') whole()
   else if (ctrl && key === 'f') toggleFind()
   else if (ctrl && key === 'g') toggleColumns()
+  else if (key === 'delete' && !ctrl && !e.altKey && canDelete.value) confirmDelete()
   else if (key === 'escape') { menu.value = undefined; columnsOpen.value = false; place(target) }
   else if (key === 'enter' && !ctrl && hasRows.value) inspecting.value = true
   else if (key === 'f2' && ready.value && !blocked.value && !props.busy && !props.mainBusy) editing.value = 'update'
@@ -373,12 +427,19 @@ function key(e: KeyboardEvent) {
     else if (key === 'home') { target.col = 0; if (ctrl) target.row = 0 }
     else if (key === 'end') { target.col = layout.value.fields.length - 1; if (ctrl) target.row = props.result.rows.length - 1 }
     else return
-    place(target, e.shiftKey, true)
+    if (wholeRows.value && e.shiftKey && target.row !== focus.value.row) selectRow(target.row, e, true)
+    else place(target, e.shiftKey, true)
   }
   e.preventDefault()
   e.stopPropagation()
 }
+function confirmDelete() {
+  if (!canDelete.value) return
+  menu.value = undefined
+  editing.value = 'delete'
+}
 function saved() {
+  if (editing.value === 'delete') place(focus.value)
   editing.value = undefined
   transfer.value = undefined
   emit('refresh')
@@ -393,8 +454,7 @@ function draft(direction?: 'ASC' | 'DESC') {
   const column = focused.value.column
   const name = quote(engine.value, column.name)
   if (direction) { sortColumn(focused.value, direction); return }
-  const { top, bottom } = range.value
-  const cells = props.result.rows.slice(top, bottom + 1).map(row => row[focused.value!.index])
+  const cells = selectedRows.value.map(row => row[focused.value!.index])
   try { emit('filter', filterDraft(engine.value, name, column, cells)) }
   catch (error) { store.tell(errorText(error)) }
 }
@@ -412,8 +472,10 @@ function draft(direction?: 'ASC' | 'DESC') {
       <template v-if="writable">
         <button title="新增行" aria-label="新增行" :disabled="!ready || busy || mainBusy" @click="editing = 'insert'"><Plus :size="15" /></button>
         <button :title="blocked || '编辑行 · F2'" aria-label="编辑行" :disabled="!ready || busy || mainBusy || !!blocked" @click="editing = 'update'"><Pencil :size="14" /></button>
-        <button title="复制为新行" aria-label="复制为新行" :disabled="!ready || busy || mainBusy || !hasRows || result.truncated" @click="editing = 'duplicate'"><CopyPlus :size="15" /></button>
-        <button :title="blocked || '删除行'" aria-label="删除行" class="danger" :disabled="!ready || busy || mainBusy || !!blocked" @click="editing = 'delete'"><Trash2 :size="14" /></button>
+        <button title="复制为新行" aria-label="复制为新行" :disabled="!ready || busy || mainBusy || !selectedCount || result.truncated" @click="editing = 'duplicate'"><CopyPlus :size="15" /></button>
+        <button :title="deleteReason || deleteLabel + ' · Delete'" :aria-label="deleteLabel" class="danger" :disabled="!canDelete" @click="confirmDelete">
+          <Trash2 :size="14" /><span v-if="selectedCount > 1 && !wholeColumn">{{ selectedCount }} 行</span>
+        </button>
         <i />
       </template>
       <button title="搜索列并定位 · Ctrl+G" :class="{ active: columnsOpen }" :aria-expanded="columnsOpen" @click="toggleColumns">
@@ -436,15 +498,15 @@ function draft(direction?: 'ASC' | 'DESC') {
     </div>
     <div class="grid-body">
       <div ref="viewport" tabindex="0" role="grid" :aria-rowcount="result.rows.length" :aria-colcount="layout.fields.length"
-        aria-label="查询数据" class="viewport" @scroll="measure(); menu = undefined" @keydown="key">
+        aria-label="查询数据" aria-multiselectable="true" class="viewport" @scroll="measure(); menu = undefined" @keydown="key">
         <div class="sheet" :style="{ width: layout.width + 'px', height: headerHeight + result.rows.length * rowHeight + 'px' }">
           <div class="heads" role="row">
             <button class="gutter corner" title="选择全部 · Ctrl+A" @click="whole()"><Table2 :size="14" /></button>
             <div v-for="f in visible" :key="f.index" class="field head" role="columnheader" :aria-colindex="f.order+1"
               :aria-sort="!directionOf(f, true) ? 'none' : directionOf(f, true) === 'ASC' ? 'ascending' : 'descending'"
-              :class="{ pinned: f.index === pin, marked: f.order >= range.left && f.order <= range.right }"
+              :class="{ pinned: f.index === pin, marked: selectedCount && f.order >= range.left && f.order <= range.right }"
               :style="fieldStyle(f)" :title="[f.column.name, f.column.type, byName.get(f.column.name)?.comment].filter(Boolean).join(' · ')"
-              @click="whole(-1, f.order)" @contextmenu.prevent="whole(-1, f.order); openMenu($event)">
+              @click="whole(f.order)" @contextmenu.prevent="whole(f.order); openMenu($event)">
               <b><Pin v-if="pin === f.index" :size="11" /><KeyRound v-if="byName.get(f.column.name)?.primaryKey" class="key" :size="12" />
                 <span>{{ f.column.name }}</span>
               </b>
@@ -463,9 +525,12 @@ function draft(direction?: 'ASC' | 'DESC') {
           </div>
           <div v-for="row in rowIds" :key="row" role="row" :aria-rowindex="row+1" class="data-row"
             :style="{ top: headerHeight + row * rowHeight + 'px' }" :class="{ even: row % 2 === 1 }">
-            <button class="gutter" :class="{ marked: row >= range.top && row <= range.bottom }" @click="whole(row)">{{ row + 1 }}</button>
+            <button class="gutter" :class="{ marked: rowMarked(row) }" :aria-label="'选择第 ' + (row + 1) + ' 行'"
+              :aria-pressed="rowMarked(row) && range.left === 0 && range.right === layout.fields.length - 1"
+              title="选择整行 · Shift 连选 · Ctrl / ⌘ 加选或取消"
+              @click="selectRow(row, $event)" @contextmenu.prevent="(wholeColumn || !rowMarked(row)) && selectRow(row, $event); openMenu($event)">{{ row + 1 }}</button>
             <div v-for="f in visible" :key="f.index" role="gridcell" :aria-colindex="f.order+1" class="field value"
-              :aria-selected="inside(range, row, f.order)" :style="fieldStyle(f)"
+              :aria-selected="cellMarked(row, f.order)" :style="fieldStyle(f)"
               :class="{ pinned: f.index === pin, current: focus.row === row && focus.col === f.order, nil: rows[row][f.index] === null,
                 found: filter && (rows[row][f.index] ?? 'NULL').toLowerCase().includes(filter.toLowerCase()) }"
               @pointerdown.prevent="select(row, f.order, $event)" @pointerenter="dragging && place({ row, col: f.order }, true)"
@@ -513,8 +578,8 @@ function draft(direction?: 'ASC' | 'DESC') {
       <span v-else-if="activeSort.length" class="light" :title="table ? '按当前筛选范围在数据库中排序' : '每页单独排序，不改变查询和翻页顺序'">
         {{ table ? '全表' : '当前页' }}{{ activeSort.length > 1 ? activeSort.length + ' 列排序' : activeSort[0].direction === 'ASC' ? '升序' : '降序' }}
       </span>
-      <button v-if="hasRows" title="查看选区统计" aria-label="查看选区统计" @click="statsOpen = true">
-        <Sigma :size="13" /><span class="selection-count">{{ range.bottom - range.top + 1 }} × {{ range.right - range.left + 1 }} 已选</span>
+      <button v-if="hasRows" :disabled="!selectedCount" title="查看选区统计" aria-label="查看选区统计" @click="statsOpen = true">
+        <Sigma :size="13" /><span class="selection-count">{{ selectedCount }} × {{ range.right - range.left + 1 }} 已选</span>
       </button>
       <span v-if="result.truncated" class="warn" title="部分长字段被截断，无法完整导出或编辑">数据已截断</span>
       <template v-if="writable && !ready">
@@ -542,17 +607,20 @@ function draft(direction?: 'ASC' | 'DESC') {
           <button :disabled="busy" @click="draft('DESC')"><ChevronDown :size="13" />填入降序</button>
         </div>
       </template>
-      <button :disabled="!hasRows" @click="copy()"><Copy :size="13" />复制选区 <kbd>Ctrl+C</kbd></button>
-      <button :disabled="!hasRows" title="仅复制当前页选区，每行一条语句" @click="insert()">复制为 INSERT 语句</button>
+      <button :disabled="!selectedCount" @click="copy()"><Copy :size="13" />复制选区 <kbd>Ctrl+C</kbd></button>
+      <button :disabled="!selectedCount" title="仅复制当前页选区，每行一条语句" @click="insert()">复制为 INSERT 语句</button>
       <button @click="copy('header')">复制所选列名</button>
       <button @click="copy('header', result.columns.map(c => c.name).join(', '))">复制所有列名</button>
       <button @click="copy('tsv')">含表头复制 <kbd>Ctrl+Shift+C</kbd></button>
       <button @click="copy('csv')">复制为 CSV</button>
       <button @click="copy('json')">复制为 JSON</button>
-      <button :disabled="!hasRows" @click="statsOpen = true; menu = undefined">查看选区统计</button>
+      <button :disabled="!selectedCount" @click="statsOpen = true; menu = undefined">查看选区统计</button>
       <button v-if="table" @click="sqlForColumns">生成所选列的 SELECT</button>
       <button v-if="focused" @click="togglePin(focused.index)">{{ pin === focused.index ? '取消固定' : '固定当前列' }}</button>
       <button v-if="focused && layout.fields.length > 1" @click="toggleColumn(focused.index); menu = undefined">隐藏当前列</button>
+      <button v-if="writable" class="danger" :disabled="!canDelete" :title="deleteReason || deleteLabel" @click="confirmDelete">
+        <Trash2 :size="13" />{{ deleteLabel }}<kbd>Delete</kbd>
+      </button>
       <button v-if="table && isView(table)" class="danger" :disabled="busy || previousSession || result.readOnly || profile.readOnly"
         @click="menu = undefined; emit('dropView')"><Trash2 :size="13" />删除{{ viewKind(table) }}</button>
     </div>
@@ -603,6 +671,7 @@ function draft(direction?: 'ASC' | 'DESC') {
       </template>
     </Modal>
     <GridRowEditor v-if="editing && table && ready" :mode="editing" :result="result" :row="focus.row" :table="table"
+      :delete-rows="editing === 'delete' ? selectedIndexes : undefined" :disabled="busy || mainBusy"
       :columns="metadata" :session-id="sessionId" :profile="profile" :in-transaction="inTransaction"
       @running="emit('running', $event)" @transaction="emit('transaction', $event)" @saved="saved" @close="editing = undefined" />
     <TransferDialog v-if="transfer && (transfer === 'export' || ready)" :mode="transfer" :profile="profile" :session-id="sessionId" :result="displayed"
@@ -630,7 +699,7 @@ function draft(direction?: 'ASC' | 'DESC') {
 .db-grid button:not(.ep-button):hover:enabled, .viewer-meta button:hover, .db-grid .tools button.active {
   color: var(--accent-dark); background: #eeebff;
 }
-.db-grid .tools button.danger:hover:enabled { background: #fff0f2; color: #b02c46; }
+.db-grid button.danger:hover:enabled { background: #fff0f2; color: #b02c46; }
 .db-grid button:disabled { cursor: default; opacity: .42; }
 .grid-body { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
 .viewport { position: relative; flex: 1; min-width: 0; overflow: auto; outline: 0; user-select: none; scrollbar-width: thin; }

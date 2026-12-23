@@ -72,6 +72,9 @@ final class MetadataChecks {
         checkReported("mysql","5.1.6","EVENT",true);
         checkReported("tidb","3.0.0","SEQUENCE",false);
         checkReported("tidb","v4.0.0","SEQUENCE",true);
+        checkReported("starrocks","2.5.20","ROLE",false);
+        checkReported("starrocks","3.0.0","ROLE",true);
+        checkReported("starrocks","unknown","ROLE",true);
         checkReported("clickhouse","21.9.6.24","FUNCTION",false);
         checkReported("clickhouse","21.10.3.9","FUNCTION",true);
         checkReported("clickhouse","unknown","FUNCTION",true);

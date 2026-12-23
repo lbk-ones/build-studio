@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { h, reactive, shallowRef } from 'vue'
 import { setImmediate as settle } from 'node:timers/promises'
 import { databaseComponent, mountClient } from '../test-support/database-client.mjs'
+import { metadataTemplate } from '../src/database/engineTemplate.ts'
 
 const table = { type: 'TABLE', name: 'books', schema: 'public', catalog: 'library', comment: '' }
 const connection = (sessionId, kinds) => ({
@@ -32,7 +33,7 @@ function mockStorage(t) {
   return records
 }
 
-async function mount(t, request, props = {}) {
+async function mount(t, request, props = {}, visible = shallowRef(true)) {
   const Browser = await databaseComponent(t, 'ObjectBrowser', {
     '../studio': 'export const copyText = () => {}, errorText = e => e.message',
     './TableDesigner.vue': 'export default "table-designer"',
@@ -43,7 +44,7 @@ async function mount(t, request, props = {}) {
   })
   const session = reactive({ profile: { engine: 'postgresql', database: 'library' }, connection: connection('a', ['TABLE']) })
   const client = mountClient(t, () => h(Browser, {
-    session, request, revision: 0, disabled: false, busy: false,
+    session, request, revision: 0, disabled: false, busy: false, visible: visible.value,
     loadDescription: () => assert.fail('unexpected describe'), descriptionFor: () => undefined, ...props,
   }))
   const buttons = () => client.all().filter(el => el.type === 'button')
@@ -53,6 +54,181 @@ async function mount(t, request, props = {}) {
   await settle()
   return { ...client, button, content, folders, session }
 }
+
+test('root context actions leave the tree expanded and the right-hand refresh reloads just one folder', async t => {
+  const requests = [], events = []
+  const { find, folders, role } = await mount(t, async req => {
+    requests.push(req)
+    return { objects: [table] }
+  }, { onConnectionMenu: event => events.push(event) })
+  const root = find('connection-node')
+  const event = { preventDefault() {}, shiftKey: true, key: 'F10' }
+  root.props.onContextmenu(event)
+  for (const listener of [root.props.onKeydown].flat()) listener(event)
+  assert.deepEqual(events, [event, event])
+  assert.equal(root.props['aria-expanded'], true)
+  const refresh = find('refresh-folder')
+  assert.ok(refresh.parent === folders()[0].parent)
+  await click(refresh)
+  assert.deepEqual(requests.map(r => [r.action, r.objectType]), [['tables', 'TABLE'], ['tables', 'TABLE']])
+  assert.equal(role('treeitem').length, 1)
+})
+
+test('connection properties display session and profile without exposing secrets or editable settings', async t => {
+  const Properties = await databaseComponent(t, 'ConnectionProperties', {
+    '../components/Modal.vue': 'export default (_, { slots }) => slots.default()',
+    './api': 'export const localDatabaseID = "local"',
+  })
+  const session = reactive({
+    profile: { name: '数据集市', engine: 'starrocks', driverId: 'starrocks@1', agentId: 'remote', user: 'reader',
+      ssl: true, trustedCertificate: 'cert-contents', options: { token: 'option-secret' }, host: 'db.local', port: 9030 },
+    connection: { product: 'StarRocks', version: '3.4', schema: 'lake', catalog: 'sales', readOnly: true },
+  })
+  const { all } = mountClient(t, () => h(Properties, { session, agent: 'demo' }))
+  const text = all().map(el => el.text).join(' ')
+  for (const value of ['数据集市', 'Agent · demo', 'reader', 'db.local', '9030', '只读模式', 'lake / sales', 'StarRocks 3.4'])
+    assert.ok(text.includes(value), value)
+  assert.doesNotMatch(text, /cert-contents|option-secret/)
+  assert.equal(all().some(el => ['input', 'select', 'textarea'].includes(el.type)), false)
+})
+
+test('hidden object browser does no discovery, but SQL lookup still works before the first expansion', async t => {
+  const browser = shallowRef(), visible = shallowRef(false)
+  const calls = []
+  const { role, find } = await mount(t, async req => {
+    calls.push(req)
+    return { objects: [table] }
+  }, { ref: browser }, visible)
+  assert.deepEqual(calls, [])
+  assert.equal((await browser.value.lookup(['books'], true))[0].name, 'books')
+  assert.equal(calls[0].table, 'books')
+  assert.equal(role('treeitem').length, 0)
+  visible.value = true
+  await settle()
+  assert.equal(role('treeitem').length, 1)
+  assert.equal(find('object-list').contains(find('connection-head')), false, 'the connection row must not scroll')
+  visible.value = false
+  await settle()
+  visible.value = true
+  await settle()
+  assert.equal(calls.length, 2)
+})
+
+for (const engine of ['doris', 'starrocks']) test(engine + ' pages through catalogs, scopes the database picker and isolates names', async t => {
+  mockStorage(t)
+  const initial = engine === 'doris' ? 'internal' : 'default_catalog'
+  const other = 'lake.2'
+  const session = reactive({
+    profile: { id: 'profile', name: engine, agentId: engine === 'doris' ? 'local' : 'remote', engine },
+    connection: { sessionId: 'first', catalog: 'library', schema: initial, metadata: metadataTemplate(engine) },
+  })
+  const browser = shallowRef(), calls = []
+  let hints
+  const { all, button, find, role, folders } = await mount(t, async req => {
+    calls.push(req)
+    if (req.action === 'schemas') return {
+      objects: (req.offset ? [other, 'warehouse'] : [initial, other]).map(name => ({ name })), more: !req.offset,
+    }
+    return { objects: [{ ...table, schema: req.schema, catalog: req.catalog }] }
+  }, { session, ref: browser, onUpdate: items => { hints = items } })
+  const pickers = () => all().filter(el => el.type === 'scope-picker')
+  const picker = name => pickers().find(el => el.props.schema === name)
+  const apply = async (name, values) => {
+    picker(name).props['onUpdate:modelValue'](values)
+    await settle()
+  }
+  assert.deepEqual(calls.map(r => [r.action, r.offset]), [['schemas', 0], ['schemas', 2]])
+  assert.deepEqual(pickers().map(el => el.props.schema), [initial, other, 'warehouse'])
+  assert.ok(pickers().every(el => el.props.action === 'catalogs' && el.parent.parent.props['data-kind'] === 'DATABASE'))
+  assert.deepEqual(picker(initial).props['model-value'], ['library'])
+  assert.deepEqual(picker(other).props['model-value'], [])
+  await apply(other, ['library', 'analytics'])
+  assert.equal(find('scope-chips'), undefined)
+  assert.equal(calls.length, 2, 'opening a catalog must not scan every database')
+  await click(folders()[0])
+  assert.equal(calls.at(-1).schema, initial)
+  await browser.value.locate({ ...table, schema: other })
+  assert.deepEqual(hints.map(o => o.schema), [initial, other])
+  assert.deepEqual(role('treeitem').map(row => row.props['aria-selected']), [false, true])
+  await browser.value.lookup(['library', 'books'], true, session.connection)
+  assert.equal(calls.at(-1).schema, initial, 'SQL lookup must honor the connection, not the selected branch')
+  await browser.value.lookup([other, 'analytics', 'books'], true, session.connection)
+  assert.deepEqual([calls.at(-1).schema, calls.at(-1).catalog], [other, 'analytics'])
+  assert.equal(session.connection.schema, initial)
+  await click(button('目录 ' + other))
+  assert.equal(role('treeitem').length, 1)
+  await click(button('目录 ' + other))
+  session.connection = { ...session.connection, sessionId: 'second' }
+  await settle()
+  assert.deepEqual(picker(other).props['model-value'], ['library', 'analytics'])
+  assert.deepEqual(picker(initial).props['model-value'], ['library'])
+  await apply(initial, ['events'])
+  session.connection = { ...session.connection, sessionId: 'both-selected' }
+  await settle()
+  await browser.value.lookup(['books'], true)
+  assert.deepEqual([calls.at(-1).schema, calls.at(-1).catalog], [initial, 'events'],
+    'after reconnect the first active database belongs to the current catalog regardless of save order')
+  await apply(other, [])
+  assert.deepEqual(picker(other).props['model-value'], [])
+  assert.deepEqual(picker(initial).props['model-value'], ['events'])
+  await apply(initial, [])
+  await apply(other, ['history'])
+  session.connection = { ...session.connection, sessionId: 'third', catalog: 'changed' }
+  await settle()
+  assert.deepEqual(picker(initial).props['model-value'], ['changed'])
+  assert.deepEqual(picker(other).props['model-value'], ['history'])
+  assert.equal(all().filter(el => el.props['aria-label'] === 'Server Objects' && el.type === 'button').length, 1)
+  assert.equal(all().filter(el => el.type === 'button').at(-1).props['aria-label'], 'Server Objects')
+})
+
+test('catalog errors allow retry and a late page from a former session cannot replace the new list', async t => {
+  const old = Promise.withResolvers()
+  const session = reactive({ profile: { engine: 'doris' },
+    connection: { sessionId: 'one', catalog: '', schema: 'internal', metadata: metadataTemplate('doris') } })
+  let count = 0
+  const { button, role } = await mount(t, async req => {
+    assert.equal(req.action, 'schemas')
+    if (++count === 1) return old.promise
+    if (count === 2) throw new Error('unavailable')
+    return { objects: [{ name: 'current' }] }
+  }, { session })
+  session.connection = { ...session.connection, sessionId: 'two' }
+  await settle()
+  assert.ok(button('新建表').props.disabled)
+  assert.ok(button('目录 internal'))
+  assert.equal(role('alert').length, 1)
+  await click(button('重试'))
+  old.resolve({ objects: [{ name: 'stale' }] })
+  await settle()
+  assert.ok(button('目录 current'))
+  assert.equal(button('目录 stale'), undefined)
+  assert.equal(role('alert').length, 0)
+})
+
+test('Database Objects belong to the database and preserve each selected schema when reading routines', async t => {
+  const calls = []
+  const { all, button, folders, session, content } = await mount(t, async req => {
+    calls.push(req)
+    return { objects: [] }
+  })
+  session.connection = connection('b', ['TABLE', 'FUNCTION', 'INDEX', 'ROLE'])
+  await settle()
+  const picker = all().find(el => el.type === 'scope-picker')
+  assert.equal(picker.parent.props.class, 'connection-head')
+  picker.props['onUpdate:modelValue'](['public', 'reports'])
+  await settle()
+  const database = all().find(el => el.props['data-kind'] === 'DATABASE')
+  assert.ok(database.contains(button('Database Objects')))
+  assert.ok(!database.contains(button('Server Objects')))
+  assert.equal(all().filter(el => el.type === 'button' && el.props['aria-label'] === 'Database Objects').length, 1)
+  await click(button('模式 public'))
+  await click(button('模式 reports'))
+  await click(button('Database Objects'))
+  const functions = folders().filter(el => content(el) === '函数')
+  assert.equal(functions.length, 2)
+  await click(functions[1])
+  assert.deepEqual([calls.at(-1).action, calls.at(-1).catalog, calls.at(-1).schema], ['objects', 'library', 'reports'])
+})
 
 test('nested namespace branches keep the actual catalog, switch databases and retain collapsed pages', async t => {
   const calls = []
@@ -98,6 +274,7 @@ test('collapsing the database leaves the server and storage folders accessible',
   session.connection.metadata.globals.TABLESPACE = 'storage'
   await settle()
   await click(button('数据库 library'))
+  await click(button('Server Objects'))
   assert.deepEqual(folders().map(el => content(el)), ['角色管理', '表空间存储'])
   await click(folders()[0])
   assert.equal(role('treeitem')[0].props['aria-label'], 'reader')
@@ -131,7 +308,8 @@ test('multiple databases share one catalog but retain separate pages, hints, ref
   await click(button('下一页对象'))
   await click(button('数据库 history'))
   assert.deepEqual(role('treeitem').map(el => el.props['aria-label']), ['page_two'])
-  await click(button('history'))
+  assert.equal(button('history'), undefined)
+  await click(button('数据库 history'))
   assert.equal(calls.length, 3)
   assert.equal(await browser.value.locate({ ...table, name: 'far_away', catalog: 'history', schema: '' }), true)
   await settle()
@@ -140,7 +318,9 @@ test('multiple databases share one catalog but retain separate pages, hints, ref
   await click(button('刷新「表」'))
   assert.deepEqual(refreshed, [['TABLE', { catalog: 'sales', schema: '' }]])
   assert.ok(hints.some(o => o.catalog === 'history' && o.name === 'far_away'))
-  await click(button('移除数据库 sales'))
+  assert.equal(button('移除数据库 sales'), undefined)
+  picker.props['onUpdate:modelValue'](['history'])
+  await settle()
   assert.deepEqual(role('treeitem').map(el => el.props['aria-label']), ['far_away'])
   assert.ok(hints.every(o => o.catalog === 'history'))
   assert.equal(session.connection.catalog, 'sales')
@@ -178,7 +358,8 @@ test('reopening a saved connection loads only its selected databases, in order, 
   assert.deepEqual(reopened.selected(), ['sales.2026', '历史库'])
   assert.deepEqual(calls, [['tables', 'sales.2026'], ['tables', '历史库']])
   assert.equal(reopened.session.connection.catalog, 'main')
-  await click(reopened.button('移除数据库 sales.2026'))
+  assert.equal(reopened.button('移除数据库 sales.2026'), undefined)
+  await reopened.apply(['历史库'])
   await reopened.browser.value.locate({ ...table, catalog: 'temporary', schema: '' })
   await settle()
   assert.deepEqual(reopened.selected(), ['历史库', 'temporary'])
@@ -231,7 +412,9 @@ test('late results from a removed scope cannot repopulate its tree or completion
   const picker = all().find(el => el.type === 'scope-picker')
   picker.props['onUpdate:modelValue'](['public', 'delayed'])
   await settle()
-  await click(button('移除模式 delayed'))
+  assert.equal(button('移除模式 delayed'), undefined)
+  picker.props['onUpdate:modelValue'](['public'])
+  await settle()
   pending.resolve({ objects: [{ ...table, schema: 'delayed', name: 'stale' }] })
   await settle()
   assert.deepEqual(role('treeitem').map(el => el.props['aria-label']), ['books'])
@@ -243,7 +426,7 @@ test('SQL Server keeps each database schema selection separate and renders globa
   const calls = []
   const session = reactive({ profile: { id: 'ms', engine: 'sqlserver' }, connection: connection('s', ['TABLE', 'ROLE']) })
   session.connection.metadata.namespaces[0].selectable = true
-  const { all, folders, content } = await mount(t, async req => {
+  const { all, folders, content, button } = await mount(t, async req => {
     calls.push([req.catalog, req.schema])
     return { objects: [] }
   }, { session })
@@ -258,6 +441,7 @@ test('SQL Server keeps each database schema selection separate and renders globa
   session.connection = { ...session.connection, sessionId: 'again' }
   await settle()
   assert.deepEqual(calls, [['library', 'public'], ['archive', 'reports']])
+  await click(button('Server Objects'))
   assert.equal(folders().filter(el => content(el).includes('角色')).length, 1)
 })
 
@@ -273,9 +457,12 @@ test('the picker keeps a draft across pages and only applies confirmed selection
     }`,
   })
   const pages = [], applied = []
+  const revision = shallowRef(0)
   const { all, find } = mountClient(t, () => h(Picker, {
-    modelValue: ['sales'], multiple: true, action: 'catalogs', label: '数据库', disabled: false, revision: 0,
+    key: revision.value, modelValue: ['sales'], multiple: true, action: 'catalogs', label: '数据库', disabled: false,
+    revision: revision.value, schema: 'lake',
     request: async req => {
+      assert.equal(req.schema, 'lake')
       pages.push(req.offset)
       return { objects: (req.offset ? ['archive'] : ['sales', 'ops']).map(name => ({ name })), more: !req.offset }
     },
@@ -288,11 +475,16 @@ test('the picker keeps a draft across pages and only applies confirmed selection
   await click(byName('下一页名称'))
   await click(byName('archive'))
   await click(byName('上一页名称'))
-  assert.deepEqual(pages, [0, 150, 0])
+  assert.deepEqual(pages, [0, 2, 0])
   assert.equal(byName('ops').props['aria-pressed'], true)
   assert.deepEqual(applied, [])
   await click(find('apply'))
   assert.deepEqual(applied, [['sales', 'ops', 'archive']])
+  revision.value++
+  await settle()
+  await click(byName('sales'))
+  await click(find('apply'))
+  assert.deepEqual(applied.at(-1), [], 'the last database can be cleared from the picker')
 })
 
 test('members load on expansion, retain cached structure and refresh independently of the table page', async t => {
@@ -334,7 +526,7 @@ test('members load on expansion, retain cached structure and refresh independent
 test('reconnect rejects stale pages, renegotiates folders and hides unsupported operations', async t => {
   const old = Promise.withResolvers()
   const requests = []
-  const { session, folders, role, content } = await mount(t, req => {
+  const { session, folders, role, content, button } = await mount(t, req => {
     requests.push(req)
     if (requests.length === 1) return old.promise
     if (req.objectType === 'PROCEDURE') throw Object.assign(new Error('unsupported'), { result: { sqlState: '0A000' } })
@@ -345,6 +537,8 @@ test('reconnect rejects stale pages, renegotiates folders and hides unsupported 
   old.resolve({ objects: [{ ...table, name: 'stale' }] })
   await settle()
   assert.deepEqual(role('treeitem').map(row => row.props['aria-label']), ['books'])
+  await click(button('Database Objects'))
+  await click(button('Server Objects'))
   assert.equal(folders().length, 3)
   await click(folders().find(el => content(el).includes('存储过程')))
   assert.equal(folders().length, 2)

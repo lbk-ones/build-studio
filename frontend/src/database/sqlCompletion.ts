@@ -3,7 +3,7 @@ import { syntaxTree } from '@codemirror/language'
 import { MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLDialect, SQLite, StandardSQL, schemaCompletionSource, type SQLNamespace } from '@codemirror/lang-sql'
 import type { Column, DBObject } from './api'
 import { engineTemplate } from './engineTemplate.ts'
-import { dialect, objectKey, quote } from './dialect'
+import { dialect, hasCatalogParent, objectKey, quote } from './dialect'
 import { identifierAt, sqlContext } from './sqlScript'
 
 // Use native language tokens for both highlighting and keyword completion.
@@ -164,33 +164,40 @@ function qualifiedPrefix({ state, pos }: CompletionContext, fold: (name: string)
 export type Hints = {
   tables: () => DBObject[] | undefined
   describe?: (tables: DBObject[]) => Promise<Map<string, Column[]>>
-  lookup?: (path: string[], exact?: boolean) => Promise<DBObject[]>
+  lookup?: (path: string[], exact?: boolean, source?: { catalog: string, schema: string }) => Promise<DBObject[]>
   connection?: () => { catalog: string, schema: string } | undefined
 }
 
 function naming(engine: string) {
   const { namespace, language } = dialect(engine)
+  const catalogParent = hasCatalogParent(engine)
   const pg = language === 'postgresql' || language === 'opengauss' || language === 'opengauss-b'
   const fold = (value: string) => pg ? value.toLowerCase() : language === 'dm' ? value.toUpperCase() : value
   // splitSQL folds bare identifiers, but quoted ones remain case-sensitive.
   const comparable = (value: string) => pg || language === 'dm' ? value : value.toLowerCase()
   function pathFor(table: Pick<DBObject, 'catalog' | 'schema' | 'name'>) {
-    const parents = namespace === 'catalog' ? [table.catalog || table.schema]
+    const parents = catalogParent ? [table.schema, table.catalog]
+      : namespace === 'catalog' ? [table.catalog || table.schema]
       : namespace === 'both' ? [table.catalog, table.schema] : [table.schema]
     return [...parents.filter(Boolean), table.name]
   }
   function target(ref: string[], defaults?: { catalog: string, schema: string }) {
-    const full = ref.length === 1 && defaults ? pathFor({ ...defaults, name: ref[0] }) : ref
+    // A two-part name in Doris/StarRocks is relative to the session's
+    // current catalog. The explorer can contain the same database in many.
+    const noDatabase = catalogParent && defaults?.schema && !defaults.catalog && ref.length === 1
+    const full = noDatabase ? [] : ref.length === 2 && catalogParent && defaults?.schema ? [defaults.schema, ...ref]
+      : ref.length === 1 && defaults ? pathFor({ ...defaults, name: ref[0] }) : ref
     const path = comparable(JSON.stringify(full))
-    const same = (table: DBObject) => comparable(JSON.stringify(pathFor(table).slice(-full.length))) === path
+    const same = (table: DBObject) => full.length > 0 && comparable(JSON.stringify(pathFor(table).slice(-full.length))) === path
     return { full, same }
   }
-  return { language, fold, comparable, pathFor, target }
+  return { language, fold, comparable, pathFor, target, catalogParent }
 }
 
 export async function resolveTable(engine: string, hints: Hints, ref: string[]) {
-  const { full, same } = naming(engine).target(ref, hints.connection?.())
-  const match = hints.tables()?.find(same) ?? (await hints.lookup?.(full, true))?.find(same)
+  const source = hints.connection?.()
+  const { full, same } = naming(engine).target(ref, source)
+  const match = full.length && (hints.tables()?.find(same) ?? (await hints.lookup?.(full, true, source))?.find(same))
   if (!match) throw new Error('未找到表或视图「' + ref.join('.') + '」，请核对名称和默认范围')
   return match
 }
@@ -198,15 +205,44 @@ export async function resolveTable(engine: string, hints: Hints, ref: string[]) 
 export type IdentifierInfo = { from: number, to: number, table: DBObject, column?: Column, clickable: boolean }
 
 export async function identifierInfo(engine: string, hints: Hints, text: string, pos: number): Promise<IdentifierInfo | undefined> {
+  const token = identifierAt(text, dialect(engine).language, pos)
+  if (token) return resolveIdentifier(engine, hints, token)
+}
+
+// A synchronous miss leaves modified mouse gestures on whitespace, strings,
+// comments and operators to CodeMirror. Reuse the same scan for both targets.
+export function identifierJump(engine: string, hints: Hints, text: string, pos: number):
+  Promise<IdentifierInfo | { from: number, to: number } | undefined> | undefined {
   const { language, comparable } = naming(engine)
   const token = identifierAt(text, language, pos)
   if (!token) return
+  return resolveIdentifier(engine, hints, token, true)
+    .catch(() => undefined)
+    .then(match => match ?? token.local(comparable))
+}
+
+async function resolveIdentifier(engine: string, hints: Hints, token: NonNullable<ReturnType<typeof identifierAt>>,
+  explicit = false): Promise<IdentifierInfo | undefined> {
+  const { comparable } = naming(engine)
   const { from, to } = token
   if ('table' in token) {
     const table = await resolveTable(engine, hints, token.table)
-    return { from, to, table, clickable: token.clickable }
+    return { from, to, table, clickable: true }
   }
   const { owner, sources, column } = token
+  // Bare table names and DDL outside FROM/JOIN are worth an exact lookup
+  // on click. Do not probe the server for each word on hover.
+  if (explicit && !sources.length) {
+    const table = await resolveTable(engine, hints, column ? [...owner, column] : owner).catch(() => undefined)
+    if (table) return { from, to, table, clickable: true }
+    // With no FROM clause a two-part name can also be a table and field.
+    if (!column || !owner.length) return
+    const source = await resolveTable(engine, hints, owner)
+    const fields = (await hints.describe?.([source]))?.get(objectKey(source))
+    const field = fields?.find(item => comparable(item.name) === comparable(column))
+    if (field) return { from, to, table: source, column: field, clickable: true }
+    return
+  }
   const matches = owner.length ? sources.filter(({ ref, alias }) => {
     const parts = alias ? [alias] : ref
     return owner.length <= parts.length && owner.every((name, i) =>
@@ -214,9 +250,9 @@ export async function identifierInfo(engine: string, hints: Hints, text: string,
   }) : sources
   // Bound speculative requests. A missing table or duplicate field makes
   // inferring the owner of a bare name unsafe.
-  if (!matches.length || matches.length > 4 || (owner.length && matches.length !== 1)) return
+  if (!matches.length || (!explicit && matches.length > 4) || (owner.length && matches.length !== 1)) return
   const tables = await Promise.all(matches.map(({ ref }) => resolveTable(engine, hints, ref)))
-  if (!column) return { from, to, table: tables[0], clickable: false }
+  if (!column) return { from, to, table: tables[0], clickable: true }
   const columns = await hints.describe?.(tables)
   let match: IdentifierInfo | undefined
   for (const table of tables) {
@@ -225,7 +261,7 @@ export async function identifierInfo(engine: string, hints: Hints, text: string,
     const field = fields.find(c => comparable(c.name) === comparable(column))
     if (field) {
       if (match) return
-      match = { from, to, table, column: field, clickable: false }
+      match = { from, to, table, column: field, clickable: true }
     }
   }
   return match
@@ -252,7 +288,7 @@ export async function expandStar(engine: string, hints: Hints, text: string, pos
 
 export function metadataSource(engine: string, hints: Hints): CompletionSource {
   const parser = parserFor(engine)
-  const { language, fold, comparable, pathFor, target } = naming(engine)
+  const { language, fold, comparable, pathFor, target, catalogParent } = naming(engine)
   let cachedTables: DBObject[] | undefined
   let cachedColumns: Map<string, Column[]> | undefined
   let cachedKey = ''
@@ -268,7 +304,8 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
   }
   function namespaceFor(tables: DBObject[], columns: Map<string, Column[]>, referenced: DBObject[]) {
     const keys = new Set(referenced.map(objectKey))
-    const key = JSON.stringify([...keys])
+    const defaults = hints.connection?.()
+    const key = JSON.stringify([defaults?.catalog, defaults?.schema, ...keys])
     if (source && cachedTables === tables && cachedColumns === columns && key === cachedKey) return source
     cachedTables = tables
     cachedColumns = columns
@@ -276,7 +313,9 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
     const schema: Record<string, SQLNamespace> = Object.create(null)
     const escape = (name: string) => name.replaceAll('.', '\\.')
     const projected = new Map<string, Completion | null>()
-    for (const table of tables) {
+    // Register the statement's actual sources last so cached pages from
+    // another catalog cannot overwrite their unqualified column lists.
+    for (const table of [...tables.filter(t => !keys.has(objectKey(t))), ...referenced]) {
       const id = objectKey(table)
       const fields = (columns.get(id) || []).map(property)
       if (keys.has(id)) {
@@ -288,12 +327,12 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
             { ...field, detail: field.detail + ' · ' + table.name })
         }
       }
-      const name = escape(table.name)
-      schema[name] = { self: option(table), children: fields }
-      const parts = pathFor(table).map(escape)
-      for (let i = 0; i < parts.length - 1; i++) {
-        const path = parts.slice(i).join('.')
-        schema[path] = { self: option(table), children: fields }
+      const parts = pathFor(table)
+      const item = { self: option(table), children: fields }
+      for (let i = 0; i < parts.length; i++) {
+        const path = parts.slice(i)
+        if (i && catalogParent && !keys.has(id) && !target(path, defaults).same(table)) continue
+        schema[path.map(escape).join('.')] = item
       }
     }
     const available = [...projected.values()].filter((c): c is Completion => c !== null)
@@ -307,7 +346,7 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
     const quoted = prefix && /^["\x60\[]/.test(context.state.sliceDoc(prefix.from, prefix.from + 1))
     const codeOption = (c: Completion) => quoted ? { ...c, apply: quote(engine, c.label) } : c
     if (prefix?.table && hints.lookup) {
-      const matches = await hints.lookup(prefix.path)
+      const matches = await hints.lookup(prefix.path, false, hints.connection?.())
       if (context.aborted || tables !== hints.tables()) return null
       if (matches.length) return { from: prefix.from, to: prefix.to, filter: false,
         options: matches.map(table => codeOption(option(table))) }
@@ -330,13 +369,22 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
     const wantsColumns = condition || !!context.matchBefore(/\.\w*$/)
     const partial = context.matchBefore(/[\p{L}_][\p{L}\p{N}_]*$/u)?.text
     const defaults = hints.connection?.()
+    // A newly opened editor has no explorer pages yet. Complete table
+    // positions on demand without forcing the sidebar open or reading schemas.
+    if (!tables.length && !prefix && hints.lookup && defaults && (!catalogParent || defaults.catalog) &&
+        context.matchBefore(/\b(?:FROM|JOIN|UPDATE|INTO)\s+[\p{L}\p{N}_]*$/iu)) {
+      const matches = await hints.lookup([partial ?? ''], false, defaults)
+      if (context.aborted || tables !== hints.tables()) return null
+      if (matches.length) return { from: pos - (partial?.length ?? 0), options: matches.map(option) }
+    }
     let lookups = 0
     for (const ref of alias ? [alias.path] : refs) {
       const { full, same } = target(ref, defaults)
+      if (!full.length) continue
       let match = tables.find(same)
       if (!match && hints.lookup && lookups < 3 && (context.explicit || wantsColumns || (partial && partial === ref.at(-1) && partial.length >= 3))) {
         lookups++
-        const more = await hints.lookup(full, wantsColumns)
+        const more = await hints.lookup(full, wantsColumns, defaults)
         if (context.aborted || tables !== hints.tables()) return null
         for (const table of more) if (!seen.has(objectKey(table))) extra.set(objectKey(table), table)
         match = more.find(same)

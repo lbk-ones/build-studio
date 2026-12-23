@@ -11,9 +11,12 @@ import { maximised, toggleMaximise, windowState } from '../windowControls'
 import { db, localDatabaseID, type Profile } from '../database/api'
 import ScriptLibrary from '../database/ScriptLibrary.vue'
 import { connectionMatches, connectionEngineName } from '../database/connection'
+import DbEngineIcon from '../database/DbEngineIcon.vue'
+import { profileEngine } from '../database/engineTemplate'
 import { clearScopeSelection } from '../database/scopeSelection'
 import { canAutoReconnect, type Session } from '../database/workspace'
 import Modal from '../components/Modal.vue'
+import ClientSignature from '../components/ClientSignature.vue'
 import ConnectionDialog from '../database/ConnectionDialog.vue'
 import SessionPanel from '../database/SessionPanel.vue'
 import SessionTabs from '../database/SessionTabs.vue'
@@ -232,6 +235,7 @@ onBeforeUnmount(() => {
         <Database :size="17" />{{ local ? '本地数据库' : 'Agent 数据库' }}<span v-if="sessions.length">{{ sessions.length }}</span>
       </button>
       <SessionTabs v-model="current" :active="active" :sessions="sessions" :agent-name="agentName" @disconnect="disconnect" />
+      <ClientSignature v-if="expanded" class="db-signature" />
       <RefreshTasks v-if="active" />
       <button class="db-btn new-profile" @click="edit()"><Plus :size="15" />新建连接</button>
       <button class="db-btn" :title="expanded ? '退出全屏 (Esc)' : '全屏 (F11)'" :aria-label="expanded ? '退出全屏' : '全屏'" @click="expanded = !expanded">
@@ -272,7 +276,7 @@ onBeforeUnmount(() => {
             <h2><FolderOpen :size="15" />{{ name }}<small>{{ list.length }}</small></h2>
             <div class="profile-list">
               <article v-for="item in list" :key="item.id" class="profile" @dblclick="open(item)">
-                <span class="profile-mark" :style="{ color: item.color || '#6959d0' }"><Database :size="22" /></span>
+                <span class="profile-mark" :style="{ color: item.color || '#6959d0' }"><DbEngineIcon :engine="profileEngine(item)" :size="22" /></span>
                 <button class="profile-name" :title="item.driverId" @click="open(item)">
                   <b class="truncate">{{ item.name }} <LockKeyhole v-if="item.readOnly" :size="12" aria-label="只读" /></b>
                   <small class="truncate">{{ connectionEngineName(item) }} · {{ item.database || item.host || '默认数据库' }}</small>

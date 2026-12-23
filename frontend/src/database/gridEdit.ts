@@ -1,5 +1,5 @@
 import type { Cell, Column, DBObject, Request, Response } from './api'
-import { analytical, baseTable, dialect, qualified, quote } from './dialect'
+import { analytical, baseTable, dialect, qualified, quote } from './dialect.ts'
 
 export type EditMode = 'insert' | 'duplicate' | 'update' | 'delete'
 export type GridField = {
@@ -206,6 +206,68 @@ export function validateField(engine: string, field: GridField): string {
   return ''
 }
 
+function compareOriginal(engine: string, column: Column, bind: (type: string) => string) {
+  const key = quote(engine, column.name)
+  const type = paramType(column, engine)
+  if (engine === 'dm' && ([2004, 2005].includes(column.jdbcType) || /^(BLOB|CLOB)$/.test(baseType(column))))
+    return `DBMS_LOB.COMPARE(${key}, ${bind(type)}) = 0`
+  if (['postgresql', 'opengauss', 'opengauss-b'].includes(dialect(engine).language) && (type === 'JSON' || column.jdbcType === 2002))
+    return `CAST(${key} AS TEXT) = ${bind('VARCHAR')}`
+  if (mysql.has(engine) && /^(VAR)?CHAR|TEXT|ENUM|SET|JSON/.test(type))
+    return `CAST(${key} AS BINARY) = CAST(${bind('VARCHAR')} AS BINARY)`
+  if (engine === 'sqlserver' && /^(N?TEXT|XML)$/.test(type))
+    return `CONVERT(NVARCHAR(MAX), ${key}) = ${bind('VARCHAR')}`
+  if (engine === 'sqlserver' && baseType(column) === 'IMAGE')
+    return `CONVERT(VARBINARY(MAX), ${key}) = ${bind(type)}`
+  return key + ' = ' + bind(type)
+}
+
+export function deleteRowsPlan(edit: RowEdit, rows: number[]) {
+  const { engine, table, columns, result } = edit
+  if (edit.mode !== 'delete' || !baseTable(table)) throw new Error('仅允许删除基础表的记录')
+  if (rows.length < 2 || rows.length > 1000) throw new Error('批量删除仅支持当前页的 2 至 1000 条记录')
+  if (columns.length !== result.columns.length) throw new Error('结果列与表结构不一致，请先刷新表数据')
+  const keys = columns.flatMap((column, i) => column.primaryKey ? [i] : [])
+  const seen = new Set<string>()
+  const identities: { row: number, values: Cell[] }[] = []
+  const originals = rows.map(row => {
+    const reason = editBlock(engine, columns, result, row)
+    if (reason) throw new Error(`第 ${row + 1} 行 · ${reason}`)
+    const values = valuesFor(columns, result, row)!
+    const key = keys.map(i => values[i])
+    const encoded = JSON.stringify(key)
+    if (seen.has(encoded)) throw new Error('选区存在重复主键，请刷新表数据后重新选择')
+    seen.add(encoded)
+    identities.push({ row, values: key })
+    return values
+  })
+  const batch: Cell[][] = rows.map(() => [])
+  const paramTypes: string[] = []
+  const predicates = columns.map((column, i) => {
+    const isNull = quote(engine, column.name) + ' IS NULL'
+    if (originals.every(values => values[i] === null)) return isNull
+    const equal = compareOriginal(engine, column, type => {
+      paramTypes.push(type)
+      originals.forEach((values, j) => batch[j].push(values[i]))
+      return '?'
+    })
+    if (originals.every(values => values[i] !== null)) return equal
+    // A separate integer flag avoids an untyped "? IS NULL" on PostgreSQL.
+    // Keep a single statement shape across different null patterns.
+    paramTypes.push('INTEGER')
+    originals.forEach((values, j) => batch[j].push(values[i] === null ? '1' : '0'))
+    return `(${equal} OR (${isNull} AND ? = 1))`
+  })
+  const request: Request = {
+    action: 'deleteRows', table: table.name, catalog: table.catalog, schema: table.schema,
+    sql: `DELETE FROM ${qualified(engine, table)} WHERE ${predicates.join(' AND ')}`, batch, paramTypes,
+  }
+  if (paramTypes.length > 4096 || paramTypes.length * rows.length > 100000 ||
+      new TextEncoder().encode(JSON.stringify(request)).length > 2800 * 1024)
+    throw new Error('选区超过单次删除上限，请减少选择的行数')
+  return { request, identities, keys: keys.map(i => columns[i].name) }
+}
+
 export function editRequest(edit: RowEdit, fields: GridField[]): Request {
   const { engine, mode, table, columns, result, row } = edit
   const name = qualified(engine, table)
@@ -263,21 +325,9 @@ export function editRequest(edit: RowEdit, fields: GridField[]): Request {
     // Compare the complete original row, not just the key. Concurrent changes
     // result in zero affected rows instead of overwriting a newer value.
     const predicates = columns.map((column, i) => {
-      const key = quote(engine, column.name)
       const old = originals![i]
-      if (old === null) return key + ' IS NULL'
-      const type = paramType(column, engine)
-      if (engine === 'dm' && ([2004, 2005].includes(column.jdbcType) || /^(BLOB|CLOB)$/.test(baseType(column))))
-        return `DBMS_LOB.COMPARE(${key}, ${bind(column, old)}) = 0`
-      if (['postgresql', 'opengauss', 'opengauss-b'].includes(dialect(engine).language) && (type === 'JSON' || column.jdbcType === 2002))
-        return `CAST(${key} AS TEXT) = ${bind(column, old, 'VARCHAR')}`
-      if (mysql.has(engine) && /^(VAR)?CHAR|TEXT|ENUM|SET|JSON/.test(type))
-        return `CAST(${key} AS BINARY) = CAST(${bind(column, old, 'VARCHAR')} AS BINARY)`
-      if (engine === 'sqlserver' && /^(N?TEXT|XML)$/.test(type))
-        return `CONVERT(NVARCHAR(MAX), ${key}) = ${bind(column, old, 'VARCHAR')}`
-      if (engine === 'sqlserver' && baseType(column) === 'IMAGE')
-        return `CONVERT(VARBINARY(MAX), ${key}) = ${bind(column, old)}`
-      return key + ' = ' + bind(column, old)
+      if (old === null) return quote(engine, column.name) + ' IS NULL'
+      return compareOriginal(engine, column, type => bind(column, old, type))
     })
     sql = `${verb} WHERE ${predicates.join(' AND ')}`
   }

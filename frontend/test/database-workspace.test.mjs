@@ -1409,7 +1409,45 @@ test('sidebar distinguishes closing, discarding a session record and hiding a sa
   assert.match(html, /aria-label="移除编辑记录 未保存草稿"/)
   assert.match(html, /aria-label="关闭所有已关闭脚本"/)
   assert.match(html, /aria-label="隐藏已保存脚本 统计"/)
+  assert.match(html, /aria-label="筛选脚本"/)
+  assert.doesNotMatch(html, /隐藏脚本列表/)
   assert.doesNotMatch(html, /删除脚本/)
+})
+
+test('saved scripts include open and closed documents in first-save order until explicitly hidden', async t => {
+  const ws = open(t, () => assert.fail('opening scripts must not execute SQL'))
+  const records = Array.from({ length: 12 }, (_, i) => ({
+    id: 's' + i, revision: 'r1', name: 'script' + i, scope: '', sql: 'SELECT ' + i,
+    updatedAt: 100 - i, sidebarAt: 10 + i,
+  }))
+  const names = () => ws.availableScripts.value.map(item => item.name)
+  ws.savedScripts.value = records
+  const expected = records.map(item => item.name).reverse()
+  assert.deepEqual(names(), expected)
+  assert.equal(ws.recentScripts.value.length, 10)
+  const first = ws.scriptTab(records[0])
+  const second = ws.scriptTab(records[1])
+  ws.closeTab(first)
+  assert.deepEqual(names(), expected)
+  assert.equal(ws.recentScripts.value[0].name, records[2].name)
+  ws.forgetScript(first)
+  assert.deepEqual(names(), expected)
+  ws.hiddenScripts.value.add(records[1].id)
+  assert.deepEqual(names(), expected.filter(name => name !== second.title))
+  second.sql = 'SELECT unsaved'
+  ws.closeTab(second)
+  const reopened = { ...records[1], sidebarAt: 200 }
+  ws.savedScripts.value = records.map(item => item.id === reopened.id ? reopened : item)
+  assert.equal(ws.scriptTab(reopened), second)
+  await ws.activateTab(second)
+  assert.equal(second.sql, 'SELECT unsaved')
+  assert.equal(names()[0], second.title)
+  assert.equal(names().length, records.length)
+  const latest = { ...reopened, revision: 'r2', sql: 'SELECT updated' }
+  const other = ws.scriptTab(latest)
+  assert.notEqual(other, second)
+  assert.equal(ws.scriptTab(latest), other)
+  assert.equal(second.sql, 'SELECT unsaved')
 })
 
 test('closing a split script preserves its document and cached page without keeping a server cursor', async t => {
@@ -1893,6 +1931,23 @@ test('DM8 distinguishes unknown scale, whole seconds, microsecond TIME and nanos
   assert.match(report.errors.get(0), /第 2 行.*3 位/)
 })
 
+test('column navigation opens the correct structure page, preserves script return and clears the highlight on ordinary open', async t => {
+  const { default: Detail } = await server.ssrLoadModule('/src/database/ObjectDetails.vue')
+  const columns = Array.from({ length: 178 }, (_, i) => ({ name: 'field_' + i, type: 'INT' }))
+  const ws = open(t, async () => response({ columns }))
+  const script = ws.tab.value
+  await ws.openObject(table, 'columns', undefined, 'field_175')
+  assert.equal(ws.backTarget.value.tab, script)
+  const detail = ws.tab.value
+  const html = await renderToString(h(Detail, { engine: 'mysql', tab: detail, busy: false, readOnly: true }))
+  assert.match(html, /aria-current="true"[^>]*><td[^>]*><input[^>]*aria-label="选择 field_175"/)
+  assert.doesNotMatch(html, /aria-label="选择 field_0"/)
+  await ws.activateTab(script)
+  await ws.openObject(table, 'columns')
+  assert.equal(ws.tab.value, detail)
+  assert.equal(detail.focusColumn, undefined)
+})
+
 test('the structure page displays exact decimal scale only when known, without duplicating type dimensions', async () => {
   const { default: Detail } = await server.ssrLoadModule('/src/database/ObjectDetails.vue')
   const columns = [
@@ -2054,6 +2109,38 @@ test('changing the explorer scope does not redirect unqualified SQL metadata to 
   })
   const columns = await hints(atMark('SELECT b.| FROM books b'))
   assert.deepEqual(columns.options.map(o => o.label), ['shop_id'])
+})
+
+test('table hints work in a fresh editor before the object browser has been opened', async () => {
+  const tables = []
+  const calls = []
+  const connection = { catalog: 'shop', schema: 'internal' }
+  const source = metadataSource('doris', { tables: () => tables, connection: () => connection,
+    lookup: async (path, exact, context) => { calls.push([path, exact, context]); return [{ ...table, ...context }] } })
+  for (const text of ['SELECT * FROM |', 'SELECT * FROM bo|']) {
+    const matches = await source(atMark(text, 'doris'))
+    assert.equal(matches.options[0].apply, 'books')
+  }
+  assert.deepEqual(calls, [[[''], false, connection], [['bo'], false, connection]])
+})
+
+test('SQL completion keeps same-named tables in separate Doris and StarRocks catalogs', async () => {
+  const internal = { ...table, schema: 'internal' }
+  const lake = { ...table, schema: 'lake' }
+  const tables = [internal, lake]
+  const columns = new Map(tables.map(t => [objectKey(t), [{ name: t.schema + '_id', type: 'BIGINT' }]]))
+  for (const engine of ['doris', 'starrocks']) {
+    const source = metadataSource(engine, { tables: () => tables, connection: () => internal, describe: async () => columns })
+    for (const [sql, name] of [
+      ['SELECT books.| FROM books', 'internal_id'],
+      ['SELECT shop.books.| FROM shop.books', 'internal_id'],
+      ['SELECT lake.shop.books.| FROM lake.shop.books', 'lake_id'],
+      ['SELECT books.| FROM lake.shop.books', 'lake_id'],
+    ]) {
+      const matches = await source(atMark(sql, engine))
+      assert.deepEqual(matches.options.map(o => o.label), [name], sql)
+    }
+  }
 })
 
 test('query history records the database and transaction active before each statement', async t => {

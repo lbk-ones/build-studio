@@ -9,18 +9,18 @@ import { EditorState, EditorSelection, type Extension, type Transaction } from '
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, placeholder, rectangularSelection } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import type { Column, DBObject } from './api'
-import { dialect, viewKind } from './dialect'
+import { dialect, scopeNames, viewKind } from './dialect'
 import ResizeHandle from './ResizeHandle.vue'
 import SqlEditorHints from './SqlEditorHints.vue'
-import { useSqlHover } from './sqlHover'
+import { sqlCharacterAt, useSqlHover } from './sqlHover'
 import { sqlFontSize, zoomSqlFont } from './sqlFont'
 import { lineBelow, mirrorEdits, primaryHistory, sharedHistory } from './sqlSplit'
 import { sqlStatementSelection } from './sqlSelection'
-import { codeOnly, expandStar, irisCompletion, metadataSource, parserFor, type Hints } from './sqlCompletion'
+import { codeOnly, expandStar, identifierJump, irisCompletion, metadataSource, parserFor, type Hints } from './sqlCompletion'
 import { formatSQL } from './sqlFormat'
 import { cleanupSQL, type SQLCleanup } from './sqlCleanup'
 import { templatesFor } from './sqlTemplates'
-import { selectSQL, sqlContext, type RunMode, type Statement } from './sqlScript'
+import { selectSQL, type RunMode, type Statement } from './sqlScript'
 
 type Document = { sql: string }
 const props = defineProps<{
@@ -37,7 +37,7 @@ const emit = defineEmits<{
   change: [sql: string]
   run: [mode: RunMode, statements: Statement[]]
   save: []
-  structure: [path: string[]]
+  structure: [table: DBObject, column?: string]
   position: [line: number, column: number, selection: number]
   error: [message: string]
 }>()
@@ -77,7 +77,7 @@ function snippetSource(context: CompletionContext) {
 const hints: Hints = {
   tables: () => props.tables,
   connection: () => props.connection,
-  lookup: (path, exact) => props.lookup?.(path, exact) ?? Promise.resolve([]),
+  lookup: (path, exact, source) => props.lookup?.(path, exact, source) ?? Promise.resolve([]),
   describe: tables => props.describe?.(tables) ?? Promise.resolve(new Map()),
 }
 const metadata = metadataSource(props.engine, hints)
@@ -96,6 +96,7 @@ async function expand(target: EditorView) {
   } catch (error) { if (doc === props.doc && view === target) emit('error', (error as Error).message) }
 }
 
+let jumpRequest = 0
 const sqlMouse = EditorView.domEventHandlers({
   scroll(_, target) {
     if (target.dom.getClientRects().length) lastScroll.set(target, target.scrollSnapshot())
@@ -105,15 +106,25 @@ const sqlMouse = EditorView.domEventHandlers({
     position(target.state)
   },
   mousedown(event, target) {
+    const ticket = ++jumpRequest
     if (event.button !== 0 || !(event.target instanceof Element) || !event.target.closest('.cm-content')) return false
     view = target
-    if (!props.lookup || !(event.ctrlKey || event.metaKey) || event.detail !== 1) return false
-    const pos = target.posAtCoords({ x: event.clientX, y: event.clientY })
-    if (pos == null) return false
-    const { clicked } = sqlContext(target.state.doc.toString(), language, pos)
-    if (!clicked) return false
+    if (props.readonly || !(event.ctrlKey || event.metaKey) || event.detail !== 1 || event.shiftKey || event.altKey) return false
+    const hit = sqlCharacterAt({ view: target, x: event.clientX, y: event.clientY })
+    if (!hit) return false
+    const { doc, selection } = target.state
+    const connection = props.connection
+    const pending = identifierJump(props.engine, hints, doc.toString(), hit.pos)
+    if (!pending) return false
     event.preventDefault()
-    emit('structure', clicked)
+    void pending.then(match => {
+      if (!match || ticket !== jumpRequest || target !== view || props.connection !== connection ||
+          doc !== target.state.doc || !selection.eq(target.state.selection) || !target.dom.getClientRects().length) return
+      if ('table' in match) return emit('structure', match.table, match.column?.name)
+      const range = EditorSelection.range(match.from, match.to)
+      target.dispatch({ selection: range, effects: EditorView.scrollIntoView(range, { y: 'center' }), userEvent: 'select' })
+      target.focus()
+    })
     return true
   },
 })
@@ -261,6 +272,7 @@ onMounted(() => {
 })
 watch([() => props.doc, () => props.split], ([doc, split], [old]) => {
   if (!view) return
+  jumpRequest++
   clearHover()
   if (doc !== old) {
     if (!props.readonly) states.set(old, { left: snapshot(primary), right: secondary && snapshot(secondary),
@@ -303,18 +315,18 @@ defineExpose({ run, insert, insertTemplate, selected, format, cleanup, find, foc
   <div class="sql-editor" :style="{ '--sql-font-size': sqlFontSize + 'px', gridTemplateColumns: split ? ratio + '% 4px minmax(0,1fr)' : 'minmax(0,1fr)' }"
     @wheel.capture="zoomSqlFont" @mouseleave="clearHover">
     <div ref="host" class="sql-pane">
-      <SqlEditorHints v-if="!readonly" :connected="!!connection" :expand="!!describe" :jump="!!lookup" />
+      <SqlEditorHints v-if="!readonly" :connected="!!connection" :expand="!!describe" />
     </div>
     <ResizeHandle v-if="split" v-model="ratio" percentage :min="20" :max="80" :reset="50" aria-label="调整编辑窗口宽度" />
     <div v-show="split" ref="peerHost" class="sql-pane">
-      <SqlEditorHints v-if="split && !readonly" :connected="!!connection" :expand="!!describe" :jump="!!lookup" />
+      <SqlEditorHints v-if="split && !readonly" :connected="!!connection" :expand="!!describe" />
     </div>
     <div v-if="tip" class="sql-hover-tip" role="tooltip" :class="{ above: tip.above }" :style="{ left: tip.left + 'px', top: tip.top + 'px' }">
       <div class="tip-heading">
         <span>{{ tip.column ? '字段' : viewKind(tip.table) || '表' }}</span>
         <b>{{ tip.column?.name || tip.table.name }}</b>
       </div>
-      <div class="tip-path">{{ [tip.table.catalog, tip.table.schema, tip.table.name].filter(Boolean).join('.') }}</div>
+      <div class="tip-path">{{ [...scopeNames(engine, tip.table), tip.table.name].join('.') }}</div>
       <div v-if="tip.column" class="tip-info">
         <strong>{{ tip.column.type }}</strong>
         <span v-if="tip.column.primaryKey">主键</span>
@@ -323,7 +335,7 @@ defineExpose({ run, insert, insertTemplate, selected, format, cleanup, find, foc
         <span>{{ tip.column.nullable ? '可为空' : '非空' }}</span>
       </div>
       <p v-if="tip.column ? tip.column.comment : tip.table.comment">{{ tip.column ? tip.column.comment : tip.table.comment }}</p>
-      <small v-if="tip.clickable">单击查看结构</small>
+      <small v-if="tip.clickable">{{ tip.column ? '单击定位字段' : '单击查看结构' }}</small>
     </div>
   </div>
 </template>
