@@ -14,13 +14,14 @@ import ResizeHandle from './ResizeHandle.vue'
 import SqlEditorHints from './SqlEditorHints.vue'
 import { sqlCharacterAt, useSqlHover } from './sqlHover'
 import { sqlFontSize, zoomSqlFont } from './sqlFont'
-import { lineBelow, mirrorEdits, primaryHistory, sharedHistory } from './sqlSplit'
+import { clearScript, lineBelow, mirrorEdits, primaryHistory, sharedHistory } from './sqlSplit'
 import { sqlStatementSelection } from './sqlSelection'
 import { codeOnly, expandStar, identifierJump, irisCompletion, metadataSource, parserFor, type Hints } from './sqlCompletion'
 import { formatSQL } from './sqlFormat'
 import { cleanupSQL, type SQLCleanup } from './sqlCleanup'
 import { templatesFor } from './sqlTemplates'
 import { commandHint, nativeStatement } from './nativeCommands'
+import { nativeCommandText, nativeCompletion, nativeLanguage } from './nativeEditor'
 import { nativeEngine } from './engineTemplate'
 import { selectSQL, type RunMode, type Statement } from './sqlScript'
 
@@ -51,6 +52,7 @@ const ratio = ref(50)
 const { language } = dialect(props.engine)
 const native = nativeEngine(props.engine)
 const parser = parserFor(props.engine)
+const syntax = native ? nativeLanguage(props.engine) : parser.extension
 type Snapshot = { state: EditorState, scroll: ReturnType<EditorView['scrollSnapshot']> }
 const states = new WeakMap<Document, { left: Snapshot, right?: Snapshot, activeRight: boolean, ratio: number }>()
 // Browsers report zero scroll offsets when a result or structure tab
@@ -60,13 +62,13 @@ let primary: EditorView
 let secondary: EditorView | undefined
 // All toolbar actions and emitted positions follow the last active pane.
 let view: EditorView | undefined
-const snippets = templatesFor(props.engine).map(({ label, text, detail }) =>
+const snippets = (native ? [] : templatesFor(props.engine)).map(({ label, text, detail }) =>
   snippetCompletion(text, { label, detail, type: 'text' }))
 const theme = HighlightStyle.define([
   { tag: tags.keyword, color: '#5743c7', fontWeight: '650' },
   { tag: [tags.string, tags.regexp], color: '#107548' },
   { tag: [tags.number, tags.bool, tags.null], color: '#b55311' },
-  { tag: [tags.typeName, tags.standard(tags.name)], color: '#0c7394' },
+  { tag: [tags.typeName, tags.standard(tags.name), tags.propertyName], color: '#0c7394' },
   { tag: [tags.comment], color: '#778398', fontStyle: 'italic' },
   { tag: [tags.operator, tags.punctuation], color: '#536183' },
 ])
@@ -139,7 +141,7 @@ function run(mode: RunMode = 'statement') {
     return emit('error', '请在编辑器中单击以结束多处选择，再运行当前语句')
   const { from, to } = view.state.selection.main
   if (native) {
-    const text = selected()
+    const text = nativeCommandText(view.state)
     if (!text.trim()) return emit('error', '请输入或选中一条命令')
     try { emit('run', 'statement', [nativeStatement(props.engine, text)]) }
     catch { emit('error', '请输入有效的 JSON 命令') }
@@ -187,6 +189,10 @@ function cleanup(action: SQLCleanup) {
   return !!edit
 }
 
+function clear() {
+  if (view && !props.readonly && clearScript(view)) view.focus()
+}
+
 function insert(text: string) {
   if (!view || props.readonly) return
   view.dispatch(view.state.replaceSelection(text))
@@ -218,8 +224,9 @@ function createState(doc: string | EditorState['doc'], peer = false) {
     phrases, sqlMouse, native ? [] : EditorView.mouseSelectionStyle.of((view, event) => sqlStatementSelection(view, event, language)),
     lineNumbers(), foldGutter(),
     drawSelection(), bracketMatching(), rectangularSelection(),
-    native ? [] : parser.extension, syntaxHighlighting(theme), search({ top: true }),
-    EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': props.readonly ? '对象 DDL' : peer ? 'SQL 编辑器右侧' : 'SQL 编辑器' }),
+    syntax, syntaxHighlighting(theme), search({ top: true }),
+    EditorView.contentAttributes.of({ spellcheck: 'false', 'aria-label': props.readonly ? '对象 DDL' :
+      (native ? '命令编辑器' : 'SQL 编辑器') + (peer ? '右侧' : '') }),
     EditorView.updateListener.of(update => {
       if (update.docChanged) clearHover()
       if (update.docChanged && !props.readonly && !peer) emit('change', update.state.doc.toString())
@@ -231,8 +238,10 @@ function createState(doc: string | EditorState['doc'], peer = false) {
     !native && props.describe ? hoverEvents : [], highlightActiveLine(), highlightActiveLineGutter(),
     highlightSelectionMatches(), indentOnInput(), closeBrackets(),
     placeholder(commandHint(props.engine, props.version) || '输入 SQL，双击选词，三击选中整条语句'),
-    native ? [] : autocompletion({
-      override: [codeOnly(keywordCompletionSource(parser, true)), metadata, codeOnly(snippetSource),
+    autocompletion({
+      override: native ? [nativeCompletion(props.engine, () => ({
+        version: props.version, catalog: props.connection?.catalog, objects: props.tables,
+      }))] : [codeOnly(keywordCompletionSource(parser, true)), metadata, codeOnly(snippetSource),
         ...(language === 'iris' ? [codeOnly(irisCompletion)] : [])],
       maxRenderedOptions: 40, activateOnTypingDelay: 180, defaultKeymap: false,
     }),
@@ -321,18 +330,18 @@ watch(sqlFontSize, () => {
   secondary?.requestMeasure()
 }, { flush: 'post' })
 onBeforeUnmount(() => { secondary?.destroy(); primary?.destroy(); view = undefined })
-defineExpose({ run, insert, insertTemplate, selected, format, cleanup, find, focus })
+defineExpose({ run, insert, insertTemplate, selected, format, cleanup, clear, find, focus })
 </script>
 
 <template>
   <div class="sql-editor" :style="{ '--sql-font-size': sqlFontSize + 'px', gridTemplateColumns: split ? ratio + '% 4px minmax(0,1fr)' : 'minmax(0,1fr)' }"
     @wheel.capture="zoomSqlFont" @mouseleave="clearHover">
     <div ref="host" class="sql-pane">
-      <SqlEditorHints v-if="!readonly" :connected="!!connection" :expand="!!describe" />
+      <SqlEditorHints v-if="!readonly" :connected="!!connection" :expand="!!describe" :native="native" />
     </div>
     <ResizeHandle v-if="split" v-model="ratio" percentage :min="20" :max="80" :reset="50" aria-label="调整编辑窗口宽度" />
     <div v-show="split" ref="peerHost" class="sql-pane">
-      <SqlEditorHints v-if="split && !readonly" :connected="!!connection" :expand="!!describe" />
+      <SqlEditorHints v-if="split && !readonly" :connected="!!connection" :expand="!!describe" :native="native" />
     </div>
     <div v-if="tip" class="sql-hover-tip" role="tooltip" :class="{ above: tip.above }" :style="{ left: tip.left + 'px', top: tip.top + 'px' }">
       <div class="tip-heading">

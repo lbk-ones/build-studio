@@ -25,8 +25,8 @@ test('SQL result sort is stable, precise, reversible and limited to a single pag
 
 test('table sort quotes identifiers, includes primary key tie-breakers, and detects only applied order', () => {
   const columns = [id, { ...title, name: 'a]b' }, { ...id, name: 'key' }]
-  assert.equal(tableOrder('sqlserver', 'a]b', 'DESC', columns), '[a]]b] DESC, [id], [key]')
-  assert.equal(tableOrder('mysql', 'key', 'ASC', columns), '\x60key\x60 ASC, \x60id\x60')
+  assert.equal(tableOrder('sqlserver', 'a]b', 'DESC', columns), '[a]]b] DESC, id, [key]')
+  assert.equal(tableOrder('mysql', 'key', 'ASC', columns), '\x60key\x60 ASC, id')
   assert.equal(tableOrder('postgresql', 'a"quote', 'ASC', []), '"a""quote" ASC')
   assert.deepEqual(appliedOrder('sqlserver', 'SELECT * FROM [t]\nORDER BY [a]]b] DESC, [id], [key]', columns),
     { index: 1, direction: 'DESC' })
@@ -38,7 +38,7 @@ test('multi-column drafts preserve priority, cycle independently and only projec
   const one = updateOrder([], 1, 'ASC')
   const two = updateOrder(one, 0, 'DESC')
   const three = updateOrder(two, 1, 'DESC')
-  assert.equal(formatOrder('sqlserver', three, columns), '[book, title]]] DESC, [id] DESC')
+  assert.equal(formatOrder('sqlserver', three, columns), '[book, title]]] DESC, id DESC')
   assert.deepEqual(parseOrder('sqlserver', '[book, title]]] DESC, id desc', columns), three)
   assert.deepEqual(updateOrder(two, 0), one)
   assert.deepEqual(parseOrder('mysql', '中文, ID ASC', columns), [{index: 2, direction: 'ASC'}, {index: 0, direction: 'ASC'}])
@@ -55,10 +55,10 @@ test('multi-column drafts preserve priority, cycle independently and only projec
 test('INSERT preserves selected order, NULL, escaped text, empty strings and integer precision', () => {
   const values = [["北'京", '9023372036854775807', null], ['', '42', '0x00ff']]
   assert.equal(copyInserts('sqlserver', table, [title, id, binary], values).sql,
-    "INSERT INTO [shop].[reading].[book] ([title], [id], [payload]) VALUES (N'北''京', 9023372036854775807, NULL);\n" +
-    "INSERT INTO [shop].[reading].[book] ([title], [id], [payload]) VALUES (N'', 42, 0x00ff);")
+    "INSERT INTO shop.reading.book (title, id, payload) VALUES (N'北''京', 9023372036854775807, NULL);\n" +
+    "INSERT INTO shop.reading.book (title, id, payload) VALUES (N'', 42, 0x00ff);")
   assert.equal(copyInserts('postgresql', ['a.b', 't"1'], [title, binary], [["c:\\a", '0x12']]).sql,
-    "INSERT INTO \"a.b\".\"t\"\"1\" (\"title\", \"payload\") VALUES (E'c:\\\\a', decode('12', 'hex'));")
+    "INSERT INTO \"a.b\".\"t\"\"1\" (title, payload) VALUES (E'c:\\\\a', decode('12', 'hex'));")
   assert.match(copyInserts('mysql', ['a\x60b'], [title], [['x\\y']]).sql, /\x60a\x60\x60b\x60 .*CONVERT\(X'785c79' USING utf8mb4\)/)
   assert.match(copyInserts('sqlite', table, [title, binary], [['001', '0xAB']]).sql, /VALUES \('001', X'AB'\);$/)
   assert.match(copyInserts('postgresql', table, [{ ...id, jdbcType: 16, type: 'BOOLEAN' }], [['t']]).sql, /VALUES \(TRUE\);$/)
@@ -68,7 +68,7 @@ test('INSERT preserves selected order, NULL, escaped text, empty strings and int
 test('INSERT skips non-writable columns and refuses lossy or ambiguous cells', () => {
   const fields = [{ ...id, autoIncrement: true }, title, { ...title, generated: true }]
   assert.deepEqual(copyInserts('sqlserver', ['t'], fields, [['1', 'title', 'generated']]),
-    { sql: "INSERT INTO [t] ([title]) VALUES (N'title');", omitted: 2 })
+    { sql: "INSERT INTO t (title) VALUES (N'title');", omitted: 2 })
   assert.throws(() => copyInserts('mysql', table, [title, title], [['a', 'b']]), /重名/)
   assert.throws(() => copyInserts('generic', table, [title], [['x…[已截断]']], true), /截断/)
   assert.throws(() => copyInserts('sqlite', table, [binary], [['0x123']]), /十六进制/)

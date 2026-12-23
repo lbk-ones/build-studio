@@ -1,5 +1,6 @@
 import type { Cell, Column, DBObject, Request, Response } from './api'
 import { analytical, baseTable, dialect, qualified, quote } from './dialect.ts'
+import { columnType } from './structurePreview.ts'
 
 export type EditMode = 'insert' | 'duplicate' | 'update' | 'delete'
 export type GridField = {
@@ -25,7 +26,7 @@ const dateTime = /^(TIMESTAMP|DATETIME|DATETIME2|TIMESTAMP WITHOUT TIME ZONE)$/
 const bool = /^(BOOL|BOOLEAN|BIT)$/
 
 function baseType(column: Column) {
-  let name = column.type.trim().toUpperCase()
+  let name = columnType(column).trim().toUpperCase()
   if (name.startsWith('NULLABLE(') && name.endsWith(')')) name = name.slice(9, -1)
   return name.replace(/\([^)]*\)/g, '').trim()
 }
@@ -260,7 +261,7 @@ export function deleteRowsPlan(edit: RowEdit, rows: number[]) {
   })
   const request: Request = {
     action: 'deleteRows', table: table.name, catalog: table.catalog, schema: table.schema,
-    sql: `DELETE FROM ${qualified(engine, table)} WHERE ${predicates.join(' AND ')}`, batch, paramTypes,
+    sql: `DELETE FROM ${qualified(engine, table, true)} WHERE ${predicates.join(' AND ')}`, batch, paramTypes,
   }
   if (paramTypes.length > 4096 || paramTypes.length * rows.length > 100000 ||
       new TextEncoder().encode(JSON.stringify(request)).length > 2800 * 1024)

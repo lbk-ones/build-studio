@@ -132,6 +132,7 @@ func (h *httpAdapter) elastic(ctx context.Context, q p.DBRequest, ro bool) (p.DB
 		case "ALIAS":
 			path, key, detail = "aliases", "alias", "index"
 		case "NODE":
+			q.Catalog = ""
 			path, key, detail = "nodes", "name", "version"
 		default:
 			return res, unsupported
@@ -181,8 +182,11 @@ func (h *httpAdapter) elastic(ctx context.Context, q p.DBRequest, ro bool) (p.DB
 		return res, err
 	}
 	if doc, ok := value.(map[string]any); ok {
+		// Aggregations are siblings of hits. Preserve both in one response
+		// row, including size: 0 queries where hits.hits is empty.
+		_, aggregated := doc["aggregations"]
 		hits, _ := doc["hits"].(map[string]any)
-		if rows, ok := hits["hits"].([]any); ok {
+		if rows, ok := hits["hits"].([]any); ok && !aggregated {
 			value = rows
 		} else {
 			return documents([]map[string]any{doc}), nil

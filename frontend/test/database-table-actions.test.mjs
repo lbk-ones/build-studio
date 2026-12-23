@@ -7,21 +7,21 @@ const operation = { kind: 'copy', table, includeRows: true }
 const sql = (engine, extra) => tableCommand({ ...operation, engine, ...extra })
 
 test('copy always creates the _copy sibling, never writes an existing target', () => {
-  assert.equal(sql('postgresql'), 'CREATE TABLE "public"."order detail_copy" AS SELECT * FROM "public"."order detail"')
-  assert.equal(sql('mysql'), 'CREATE TABLE `shop`.`order detail_copy` AS SELECT * FROM `shop`.`order detail`')
-  assert.equal(sql('mariadb', { includeRows: false }), 'CREATE TABLE `shop`.`order detail_copy` LIKE `shop`.`order detail`')
+  assert.equal(sql('postgresql'), 'CREATE TABLE public."order detail_copy" AS SELECT * FROM public."order detail"')
+  assert.equal(sql('mysql'), 'CREATE TABLE shop.`order detail_copy` AS SELECT * FROM shop.`order detail`')
+  assert.equal(sql('mariadb', { includeRows: false }), 'CREATE TABLE shop.`order detail_copy` LIKE shop.`order detail`')
   assert.equal(sql('sqlserver', { includeRows: false }),
-    'SELECT * INTO [shop].[public].[order detail_copy] FROM [shop].[public].[order detail] WHERE 1 = 0')
+    'SELECT * INTO shop.[public].[order detail_copy] FROM shop.[public].[order detail] WHERE 1 = 0')
   assert.equal(sql('h2', { includeRows: false }), 'CREATE TABLE "public"."order detail_copy" AS SELECT * FROM "public"."order detail" WHERE 1 = 0')
   assert.throws(() => sql('postgresql', { table: { ...table, name: '甲'.repeat(20) } }), /63/)
 })
 
 test('destructive actions are limited to plain tables and quote each name', () => {
   assert.equal(sql('sqlserver', { kind: 'truncate', table: { ...table, name: 'a]b' } }),
-    'TRUNCATE TABLE [shop].[public].[a]]b]')
+    'TRUNCATE TABLE shop.[public].[a]]b]')
   assert.equal(sql('postgresql', { kind: 'drop', table: { ...table, name: 'a"; DROP TABLE x;--' } }),
-    'DROP TABLE "public"."a""; DROP TABLE x;--"')
-  assert.equal(sql('mysql', { kind: 'truncate', table: { ...table, name: 'a`b' } }), 'TRUNCATE TABLE `shop`.`a``b`')
+    'DROP TABLE public."a""; DROP TABLE x;--"')
+  assert.equal(sql('mysql', { kind: 'truncate', table: { ...table, name: 'a`b' } }), 'TRUNCATE TABLE shop.`a``b`')
   assert.equal(sql('db2', { kind: 'truncate' }), 'TRUNCATE TABLE "public"."order detail" IMMEDIATE')
   for (const type of ['VIEW', 'SYSTEM TABLE', 'PROCEDURE', 'FOREIGN TABLE']) {
     for (const kind of ['drop', 'truncate', 'copy'])

@@ -380,13 +380,13 @@ test('truncate re-reads the active table with applied clauses, drop closes only 
   ws.tab.value.order = 'incomplete,'
   await ws.runTableOperation(tableOp('truncate'), '我确认')
   await new Promise(resolve => setImmediate(resolve))
-  const index = calls.findIndex(c => c.sql === 'TRUNCATE TABLE `shop`.`books`')
+  const index = calls.findIndex(c => c.sql === 'TRUNCATE TABLE shop.books')
   assert.ok(index > 0)
   assert.equal(calls[index - 1].action, 'release')
   assert.equal(calls[index + 1].sql, 'SELECT * FROM `shop`.`books`')
   await ws.runTableOperation(tableOp('drop'), '我确认')
   assert.deepEqual(ws.tabs.value, [script, other])
-  assert.equal(calls.filter(r => r.sql === 'DROP TABLE `shop`.`books`').length, 1)
+  assert.equal(calls.filter(r => r.sql === 'DROP TABLE shop.books').length, 1)
   assert.equal(ws.history.value.length, 2)
 })
 
@@ -561,7 +561,7 @@ test('read projections omit implicit keys and survive page-size changes without 
   item.filter = 'id > 0'
   assert.equal(calls.length, 2)
   await ws.browse(item, item.filter, item.order, ['title'])
-  const query = 'SELECT `title` FROM `shop`.`books`\nWHERE id > 0\nORDER BY `title` DESC, `id`'
+  const query = 'SELECT `title` FROM `shop`.`books`\nWHERE id > 0\nORDER BY `title` DESC, id'
   assert.equal(calls[2].sql, query)
   assert.equal(calls[2].action, 'browse')
   assert.deepEqual(ws.result.value.appliedFields, ['title'])
@@ -697,10 +697,12 @@ test('PostgreSQL table browsing delegates paging to the Agent and keeps the exac
   tab.filter = "payload ? 'key;1' /* ; */ AND id > 0 -- bound"
   tab.order = '"name" DESC NULLS LAST -- ties'
   await ws.browse(tab)
-  const filtered = sql + '\nWHERE ' + tab.filter + '\nORDER BY ' + tab.order
+  const displaySQL = 'SELECT * FROM biz."Book""List"'
+  const suffix = '\nWHERE ' + tab.filter + '\nORDER BY ' + tab.order
+  const filtered = displaySQL + suffix
   assert.deepEqual(requests.slice(2), [
     { action: 'release', cursor: 'pg-page' },
-    { action: 'browse', ...target, sql: filtered, limit: 1000, timeout: 120 },
+    { action: 'browse', ...target, sql: sql + suffix, limit: 1000, timeout: 120 },
   ])
   assert.equal(tab.sql, filtered)
   assert.equal(ws.result.value.sql, filtered)
@@ -718,7 +720,7 @@ test('PostgreSQL table browsing delegates paging to the Agent and keeps the exac
   const plan = range => exportRequest('a', 'postgresql', books, ws.result.value.sql, ws.page.value.response,
     selection, exportOptions, range, true)
   assert.equal(plan('query').sql, filtered)
-  assert.equal(plan('table').sql, sql)
+  assert.equal(plan('table').sql, displaySQL)
   assert.deepEqual(plan('page').rows, [['3']])
   assert.equal(plan('page').sql, '')
   await ws.browse(tab)
@@ -774,7 +776,7 @@ test('transaction and expiry invalidate browse cursors while other engines also 
   assert.equal(sent.at(-1).action, 'begin')
   assert.equal(ws.page.value.response.more, false)
   await ws.browse(ws.tab.value)
-  assert.deepEqual(sent.at(-1), sent[0])
+  assert.deepEqual(sent.at(-1), { ...sent[0], sql: 'SELECT * FROM books' })
   await ws.transaction('rollback')
   assert.equal(ws.result.value.cursor, '')
   await ws.browse(ws.tab.value)
@@ -1234,12 +1236,12 @@ test('update parameterizes user text and checks full original row including NULL
   fields[4].text = '0'
   const request = editRequest(update, fields)
   assert.equal(request.action, 'query')
-  assert.equal(request.sql, 'UPDATE `shop`.`books` SET `title` = ? WHERE `tenant` = ? AND `id` = ? AND `title` IS NULL AND `total` = ? AND `rank` = ?')
+  assert.equal(request.sql, 'UPDATE shop.books SET title = ? WHERE tenant = ? AND id = ? AND title IS NULL AND total = ? AND `rank` = ?')
   assert.deepEqual(request.params, [text, '9007199254740993', '3', '90071992547409.41238533', '8'])
   assert.deepEqual(request.paramTypes, ['VARCHAR', 'BIGINT', 'INTEGER', 'DECIMAL', 'INTEGER'])
   const remove = context('delete')
   const deletion = editRequest(remove, fieldsFor(remove))
-  assert.match(deletion.sql, /^DELETE FROM `shop`\.`books` WHERE/)
+  assert.match(deletion.sql, /^DELETE FROM shop\.books WHERE/)
   assert.deepEqual(deletion.params, request.params.slice(1))
 })
 
@@ -1251,7 +1253,7 @@ test('insert and duplicate omit generated/default fields and distinguish SQL NUL
   fields[3].text = '12345.00000001'
   const request = editRequest(insert, fields)
   assert.equal(request.action, 'batch')
-  assert.equal(request.sql, 'INSERT INTO `shop`.`books` (`tenant`, `title`, `total`) VALUES (?, ?, ?)')
+  assert.equal(request.sql, 'INSERT INTO shop.books (tenant, title, total) VALUES (?, ?, ?)')
   assert.deepEqual(request.batch, [['9007199254740993', null, '12345.00000001']])
   const copy = context('duplicate')
   const copyFields = fieldsFor(copy)
@@ -1302,7 +1304,7 @@ test('whole exports require a single SELECT, preserve filters and distinguish a 
   const sql = 'select\n* FROM books WHERE id=88 LIMIT 10;'
   const build = range => exportRequest('a', 'mysql', table, sql, response(), selection, exportOptions, range, true)
   assert.equal(build('query').sql, 'SELECT * FROM books WHERE id=88 LIMIT 10')
-  assert.equal(build('table').sql, 'SELECT * FROM `shop`.`books`')
+  assert.equal(build('table').sql, 'SELECT * FROM shop.books')
   assert.deepEqual(build('table').rows, [])
   assert.deepEqual(build('query').columns, [])
   const pinned = { ...response(), lane: 'pin:7', sessionId: 'a', workerId: 'physical-1' }
@@ -1706,7 +1708,7 @@ test('reactive openGauss sessions route browsing, completion, row edits and expo
     ws.session.connection = response({ schema: 'biz', compatibility: 'B' })
     await ws.openObject(books, 'data')
     assert.equal(ws.session.profile.engine, engine)
-    assert.equal(sent.at(-1).sql, 'SELECT * FROM `biz`.`books`\nORDER BY `id`')
+    assert.equal(sent.at(-1).sql, 'SELECT * FROM `biz`.`books`\nORDER BY id')
     const page = ws.page.value.response
     const render = () => renderToString(h(ResultPane, {
       session: ws.session, tab: ws.tab.value, busy: false, gridBusy: false, fullscreen: false, collapsed: false,
@@ -1724,10 +1726,10 @@ test('reactive openGauss sessions route browsing, completion, row edits and expo
     const fields = fieldsFor(edit)
     fields[1].text = "O'Connor"
     const request = editRequest(edit, fields)
-    assert.equal(request.sql, 'UPDATE `biz`.`books` SET `name` = ? WHERE `id` = ? AND `name` = ?')
+    assert.equal(request.sql, 'UPDATE biz.books SET name = ? WHERE id = ? AND name = ?')
     assert.deepEqual(request.params, ["O'Connor", '2', 'Alice'])
     const exported = exportRequest('a', b, books, '', page, selection, exportOptions, 'table', true)
-    assert.equal(exported.sql, 'SELECT * FROM `biz`.`books`')
+    assert.equal(exported.sql, 'SELECT * FROM biz.books')
     ws.tab.value.filter = '`name` = "a;b"'
     ws.tab.value.order = '`id` DESC'
     await ws.browse(ws.tab.value)
@@ -1741,7 +1743,7 @@ test('reactive openGauss sessions route browsing, completion, row edits and expo
     assert.doesNotMatch(stale, /aria-label="编辑行"|>导入</)
     ws.tab.value.filter = ws.tab.value.order = ''
     await ws.browse(ws.tab.value)
-    assert.equal(sent.at(-1).sql, 'SELECT * FROM "biz"."books"\nORDER BY "id"')
+    assert.equal(sent.at(-1).sql, 'SELECT * FROM "biz"."books"\nORDER BY id')
     assert.match(await render(), /aria-label="编辑行"/)
   }
 })
@@ -1758,7 +1760,9 @@ test('completion distinguishes case-sensitive DM and PostgreSQL family names and
     for (const [name, expected] of [[q + 'Orders' + q, 'Orders'], [q + 'orders' + q, 'orders'],
       [q + 'ORDERS' + q, 'ORDERS'], ['OrDeRs', engine === 'dm' ? 'ORDERS' : 'orders']]) {
       const context = atMark('SELECT x.| FROM ' + (schema === 'public' ? 'PUBLIC' : 'bstest2') + '.' + name + ' AS X', engine)
-      assert.equal((await source(context)).options[0].apply, expected + '_id', engine + ' ' + name)
+      const field = expected + '_id'
+      const exact = engine === 'dm' || field !== field.toLowerCase()
+      assert.equal((await source(context)).options[0].apply, exact ? q + field + q : field, engine + ' ' + name)
     }
   }
 })
@@ -1911,7 +1915,7 @@ test('Hive is append-only with typed batch values and IRIS omits generated ident
   const added = editRequest(base, fields)
   assert.equal(added.action, 'batch')
   assert.deepEqual(added.batch, [['1', null, '5']])
-  assert.match(added.sql, /^INSERT INTO `shop`\.`books` /)
+  assert.match(added.sql, /^INSERT INTO shop\.books /)
   assert.match(editBlock('hive', base.columns, base.result, 0), /不保证唯一/)
   assert.equal(importPolicy('hive', false), 'direct')
   for (const type of ['array<int>', 'map<string,int>', 'struct<x:int>', 'uniontype<int,string>']) {
@@ -1921,7 +1925,7 @@ test('Hive is append-only with typed batch values and IRIS omits generated ident
   const iris = context('duplicate', 'iris')
   iris.table = { ...iris.table, schema: 'SQLUser' }
   const copy = editRequest(iris, fieldsFor(iris))
-  assert.match(copy.sql, /^INSERT INTO "SQLUser"\."books" \("tenant", "title", "total"\)/)
+  assert.match(copy.sql, /^INSERT INTO SQLUser\.books \(tenant, title, total\)/)
   assert.equal(importPolicy('iris', false), 'atomic')
   assert.equal(importPolicy('iris', true), 'current')
 })
@@ -1937,7 +1941,7 @@ test('DM8 default inserts, duplicates and imports never supply IDENTITY, even wh
     fields[0].kind = 'value'
     fields[0].text = '88'
     const request = editRequest(edit, fields)
-    assert.equal(request.sql, 'INSERT INTO "BSTEST2"."books" DEFAULT VALUES')
+    assert.equal(request.sql, 'INSERT INTO BSTEST2."books" DEFAULT VALUES')
     assert.deepEqual(request.params, [])
     const copy = { ...edit, mode: 'duplicate' }
     assert.equal(locked('dm', 'duplicate', id), true)
@@ -2149,8 +2153,8 @@ test('PostgreSQL row edits retain typed parameters, bit strings and text snapsho
   fields[1].text = 'b'
   fields[2].text = '00001'
   const update = editRequest(edit, fields)
-  assert.match(update.sql, /^UPDATE "app"\."books" SET "note" = \?, "flags" = \? WHERE "id" = \?/)
-  assert.match(update.sql, /CAST\("meta" AS TEXT\) = \? AND CAST\("pair" AS TEXT\) = \?/)
+  assert.match(update.sql, /^UPDATE app\.books SET note = \?, flags = \? WHERE id = \?/)
+  assert.match(update.sql, /CAST\(meta AS TEXT\) = \? AND CAST\(pair AS TEXT\) = \?/)
   assert.deepEqual(update.params, ['b', '00001', ...values])
   assert.deepEqual(update.paramTypes, ['TEXT', 'BIT', 'UUID', 'TEXT', 'BIT', 'VARCHAR', 'VARCHAR', 'JSONB', 'BINARY', 'TIMESTAMPTZ', '_INT4'])
   assert.match(validateField('postgresql', { ...fields[0], text: 'not-uuid' }), /UUID/)
@@ -2236,7 +2240,7 @@ test('query history records the database and transaction active before each stat
   assert.equal(ws.session.transaction, true)
 })
 
-test('alias completion inserts column names unchanged across supported dialect families', async () => {
+test('alias completion quotes non-ASCII column names with the dialect delimiters', async () => {
   for (const [engine, schema, name] of [
     ['postgresql', 'biz', 'sales'], ['opengauss', 'biz', 'sales'], ['kingbase', 'biz', 'sales'],
     ['oracle', 'OPS', 'SALES'], ['h2', 'PUBLIC', 'SALES'],
@@ -2251,7 +2255,8 @@ test('alias completion inserts column names unchanged across supported dialect f
     })
     const context = atMark('SELECT x.| FROM ' + name + ' x', engine)
     const columns = await completions(context)
-    assert.equal(columns?.options[0]?.apply, '客群', engine)
+    const q = dialect(engine).quote ?? '"'
+    assert.equal(columns?.options[0]?.apply, q + '客群' + (q === '[' ? ']' : q), engine)
   }
 })
 test('a slow statement stays on its original tab and rollback invalidates cursors across tabs', async t => {

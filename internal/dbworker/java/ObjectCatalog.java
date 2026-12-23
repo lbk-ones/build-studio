@@ -21,7 +21,20 @@ final class ObjectCatalog {
     // MetadataAdapter.check has already validated the kind against this
     // connection's manifest. Server objects never inherit a database or schema.
     void load(Reader local) throws SQLException {
-        if (kind.equals("ROLE") && m.db.hasCatalogParent()) {
+        if (kind.equals("BUILTIN TYPE")) {
+            // JDBC drivers can report the same type for multiple precision
+            // ranges or type codes. There is only one SQL name to insert.
+            try (ResultSet rows = m.db.conn.getMetaData().getTypeInfo()) {
+                if (rows == null) throw unsupported();
+                Set<String> seen = new HashSet<>();
+                m.eachRow(rows, row -> {
+                    String name = row.getString(1);
+                    return !seen.add(name) || m.add("","",name,kind,"");
+                });
+            } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError unavailable) {
+                throw unsupported();
+            }
+        } else if (kind.equals("ROLE") && m.db.hasCatalogParent()) {
             // Doris includes users and grants in later columns. Return names only.
             m.select("SHOW ROLES", row -> m.add("","",row.getString(1),kind,""));
         } else if (kind.equals("SERVER ROLE")) {
@@ -59,6 +72,12 @@ final class ObjectCatalog {
             case "ROLE","TABLESPACE" -> {
                 String source = kind.equals("ROLE") ? "rolname FROM pg_catalog.pg_roles" :
                     "spcname FROM pg_catalog.pg_tablespace";
+                if (!m.db.engine.equals("postgresql")) {
+                    // Oracle-compatible modes may treat an empty search
+                    // parameter as NULL. Use the common filter in those drivers.
+                    m.select("SELECT "+source+" ORDER BY 1", row -> m.add("","",row.getString(1),kind,""));
+                    return;
+                }
                 m.select("SELECT name FROM (SELECT "+source+") AS globals(name) "+
                     "WHERE pg_catalog.strpos(pg_catalog.lower(name), ?) > 0 ORDER BY name LIMIT ?::int OFFSET ?::int",
                     row -> m.addPageItem(new DbObject("","",row.getString(1),kind,"")),
@@ -84,6 +103,9 @@ final class ObjectCatalog {
 
     void duckdb() throws SQLException {
         switch (kind) {
+            case "EXTENSION" -> m.select("SELECT extension_name,loaded FROM duckdb_extensions() "+
+                "WHERE installed OR loaded ORDER BY extension_name",
+                row -> m.add("","",row.getString(1),kind,row.getBoolean(2) ? "已加载" : "已安装"));
             case "INDEX" -> m.select("SELECT index_name,table_name FROM duckdb_indexes() "+
                 "WHERE database_name=? AND schema_name=? ORDER BY index_name", this::owned,m.catalog,schema);
             case "SEQUENCE" -> m.select("SELECT sequence_name,comment FROM duckdb_sequences() "+
@@ -91,6 +113,23 @@ final class ObjectCatalog {
             case "FUNCTION" -> m.select("SELECT function_name,parameters::VARCHAR FROM duckdb_functions() "+
                 "WHERE database_name=? AND schema_name=? AND NOT internal AND macro_definition IS NOT NULL "+
                 "ORDER BY function_name,2", row -> routine(row,null),m.catalog,schema);
+            default -> throw unsupported();
+        }
+    }
+
+    void trino() throws SQLException {
+        switch (kind) {
+            case "NODE" -> m.select("SELECT node_id,node_version FROM system.runtime.nodes ORDER BY node_id",
+                row -> m.add("","",row.getString(1),kind,row.getString(2)));
+            case "FUNCTION" -> {
+                if (m.catalog.isEmpty() || schema.isEmpty()) throw new SQLException("请先选择目录和模式");
+                // SHOW FUNCTIONS without FROM would mix server built-ins into every schema.
+                m.select("SHOW FUNCTIONS FROM "+m.db.quote(m.catalog)+"."+m.db.quote(schema), row -> {
+                    String signature = "("+Objects.toString(row.getString(3),"")+")";
+                    return m.add(new DbObject(m.catalog,schema,row.getString(1),kind,
+                        signature+" → "+row.getString(2),"",signature));
+                });
+            }
             default -> throw unsupported();
         }
     }
@@ -112,12 +151,23 @@ final class ObjectCatalog {
     }
 
     void clickhouse() throws SQLException {
-        if (!kind.equals("FUNCTION")) throw unsupported();
-        m.select("SELECT name,origin FROM system.functions WHERE origin!='System' ORDER BY name",
-            row -> m.add("","",row.getString(1),kind,row.getString(2)));
+        switch (kind) {
+            case "FUNCTION" -> m.select("SELECT name,origin FROM system.functions WHERE origin!='System' ORDER BY name",
+                row -> m.add("","",row.getString(1),kind,row.getString(2)));
+            case "DISK" -> m.select("SELECT name FROM system.disks ORDER BY name",
+                row -> m.add("","",row.getString(1),kind,""));
+            case "DICTIONARY" -> m.select("SELECT name,type FROM system.dictionaries WHERE database=? ORDER BY name",
+                this::add,owner);
+            default -> throw unsupported();
+        }
     }
 
     void showFunctions() throws SQLException {
+        if (kind.equals("ROLE") && m.db.engine.equals("hive")) {
+            // SHOW ROLES needs administrator access. Current roles are visible to the session.
+            m.select("SHOW CURRENT ROLES",row -> m.add("","",row.getString(1),kind,""));
+            return;
+        }
         if (!kind.equals("FUNCTION") || !m.localMetadata()) throw unsupported();
         boolean hive = m.db.engine.equals("hive");
         String sql = hive ? "SHOW FUNCTIONS" : "SHOW FUNCTIONS FROM "+m.db.quote(owner);
@@ -199,6 +249,12 @@ final class ObjectCatalog {
 
     void db2() throws SQLException {
         switch (kind) {
+            case "DATABASE ROLE" -> m.select("SELECT rolename FROM syscat.roles ORDER BY rolename",
+                row -> m.add(m.catalog,"",row.getString(1),kind,""));
+            case "TABLESPACE" -> m.select("SELECT tbspace FROM syscat.tablespaces ORDER BY tbspace",
+                row -> m.add("","",row.getString(1),kind,""));
+            case "INDEX" -> m.select("SELECT indname,tabname,CASE WHEN tabschema=indschema THEN tabname END "+
+                "FROM syscat.indexes WHERE indschema=? ORDER BY indname",this::parent,owner);
             case "TRIGGER" -> m.select("SELECT trigname,tabname,CASE WHEN tabschema=trigschema THEN tabname END "+
                 "FROM syscat.triggers WHERE trigschema=? ORDER BY trigname",this::parent,owner);
             case "SEQUENCE" -> m.select("SELECT seqname,remarks FROM syscat.sequences WHERE seqschema=? ORDER BY seqname",this::add,owner);

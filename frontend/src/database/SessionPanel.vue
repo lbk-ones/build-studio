@@ -10,17 +10,15 @@ import {
 import Modal from '../components/Modal.vue'
 import { api, errorText, useStudio } from '../studio'
 import { db, localDatabaseID, type Column, type DBObject, type Script } from './api'
-import { analytical, baseTable, objectKey, qualified, scopeNames, viewKind } from './dialect'
+import { analytical, baseTable, objectKey, qualified, quote, scopeNames, viewKind } from './dialect'
 import { parseOrder } from './gridSql'
 import SortChoice from './SortChoice.vue'
 import PageSizeSelect from './PageSizeSelect.vue'
 import StructurePreview from './StructurePreview.vue'
 import { refreshTasks } from './refreshTasks'
-import MockDialog from './MockDialog.vue'
 import { isView, type TableAction } from './tableActions'
 import ConnectionManager from './ConnectionManager.vue'
 import TransactionButtons from './TransactionButtons.vue'
-import ConnectionProperties from './ConnectionProperties.vue'
 import { type ConnectionMode, closeTargets, completeColumns, type CloseMode, hasDraft, objectRequest, sessionScope, useWorkspace, type Session, type Tab } from './workspace'
 import type { RunMode, Statement } from './sqlScript'
 import { resolveTable } from './sqlCompletion'
@@ -37,12 +35,14 @@ import SqlCleanupButtons from './SqlCleanupButtons.vue'
 import ResultPane from './ResultPane.vue'
 import ResultTablePicker from './ResultTablePicker.vue'
 import ResizeHandle from './ResizeHandle.vue'
-import Notebook from './Notebook.vue'
 import ScriptLibrary from './ScriptLibrary.vue'
 import ScriptSidebar from './ScriptSidebar.vue'
 import ClauseInput from './ClauseInput.vue'
 
 const TableTools = defineAsyncComponent(() => import('./TableTools.vue'))
+const MockDialog = defineAsyncComponent(() => import('./MockDialog.vue'))
+const ConnectionProperties = defineAsyncComponent(() => import('./ConnectionProperties.vue'))
+const Notebook = defineAsyncComponent(() => import('./Notebook.vue'))
 const props = defineProps<{ session: Session, active: boolean, agent: string }>()
 const databaseActive = computed(() => props.active && !props.session.expired && !props.session.closing)
 provide('databaseActive', databaseActive)
@@ -66,7 +66,7 @@ function previewNative(command: string, name: string) {
   createQuery(command, name)
   run('statement', [statement])
 }
-const templates = computed(() => templatesFor(engine.value))
+const templates = computed(() => templatesFor(engine.value, props.session.connection.version, props.session.connection.catalog))
 const sqlEditor = ref<InstanceType<typeof SqlEditor>>()
 const resultPane = ref<InstanceType<typeof ResultPane>>()
 const browser = ref<InstanceType<typeof ObjectBrowser>>()
@@ -188,6 +188,17 @@ function createQuery(sql = '', title = '', origin = '') {
   newTab('query', sql, undefined, title, origin)
   focus()
 }
+function askClear() {
+  const target = tab.value
+  if (!query.value || !target?.sql) return
+  const before = target.sql
+  modal.value = {
+    title: '清空编辑器', body: '确定清空「' + target.title + '」的全部内容？可撤销，已保存的脚本和查询结果会保留。',
+    action: '清空', run: () => {
+      if (query.value && target === tab.value && target.sql === before) sqlEditor.value?.clear()
+    },
+  }
+}
 async function useTemplate(item: SQLTemplate) {
   if (gridBusy.value || !databaseActive.value) return
   // Preserve any previous query, its caret and results.
@@ -260,8 +271,9 @@ async function persist(item: Tab, name: string, previous?: Script) {
     if (renameTarget.value) selectScriptName()
   }
 }
-function insert(text: string) {
+function insert(name: string) {
   if (gridBusy.value) return
+  const text = native.value ? name : quote(engine.value, name)
   if (!editor.value) return createQuery(text)
   current.value = editor.value.id
   fullscreen.value = false
@@ -685,9 +697,9 @@ watch(databaseActive, active => {
           <span class="db-divider" />
           <button v-if="!native" class="db-btn" :disabled="busy || transactionLost || !tab.sql.trim()" title="查看执行计划" aria-label="执行计划" @click="sqlEditor?.run('explain')"><Zap :size="14" /><span class="label">计划</span></button>
           <button v-if="!native" class="db-btn" :title="shortcutTitle('格式化 SQL', 'Shift', 'F')" aria-label="格式化" @click="sqlEditor?.format()"><AlignLeft :size="15" /><span class="label">格式化</span></button>
-          <SqlCleanupButtons v-if="!native" :disabled="!query || !tab.sql.trim()" :clean="sqlEditor?.cleanup" />
-          <el-dropdown v-if="databaseActive && !native" trigger="click" placement="bottom-start" :max-height="336" :disabled="gridBusy">
-            <button class="db-btn" :disabled="gridBusy" title="SQL 模板，插入后用 Tab 依次填写" aria-label="SQL 模板">
+          <SqlCleanupButtons :native="native" :disabled="!query || !tab.sql" :clean="sqlEditor?.cleanup" @clear="askClear" />
+          <el-dropdown v-if="databaseActive && templates.length" trigger="click" placement="bottom-start" :max-height="336" :disabled="gridBusy">
+            <button class="db-btn" :disabled="gridBusy" :title="(native ? '命令' : 'SQL ') + '模板，插入后用 Tab 依次填写'" :aria-label="native ? '命令模板' : 'SQL 模板'">
               <PanelsTopLeft :size="14" /><span class="label">模板</span>
             </button>
             <template #dropdown>
@@ -870,7 +882,7 @@ watch(databaseActive, active => {
     </Modal>
     <Notebook v-if="notebook && active && tab" :profile="profile" :history="history" :initial="notebook" :scope="scope" :origin="tab.origin"
       :sql="sqlEditor?.selected() || ''" @query="createQuery" @clear="history = []" @close="notebook = undefined" />
-    <ScriptLibrary v-if="library && active" :profile="profile" :scope="scope" can-open @open="openScript" @close="library = false" />
+    <ScriptLibrary v-if="library && active" :profile="profile" :scope="scope" :version="session.connection.version" can-open @open="openScript" @close="library = false" />
     <Modal v-if="saveTarget && active" :busy="saving" :title="'另存为新脚本 · ' + profile.name" @close="saveTarget = undefined">
       <form @submit.prevent="persist(saveTarget, scriptName)">
         <el-input v-model="scriptName" autofocus maxlength="100" aria-label="脚本名称" placeholder="输入脚本名称" :disabled="saving" />

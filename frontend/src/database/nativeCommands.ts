@@ -1,5 +1,20 @@
 import type { DBObject } from './api'
+import { needsQuote } from './dialect.ts'
 import type { Statement } from './sqlScript'
+
+// Only offer commands that the native workers can execute. The same read
+// vocabulary also drives the confirmation dialog for hand-written commands.
+const redisReads = 'PING INFO DBSIZE GET MGET GETRANGE STRLEN EXISTS TYPE TTL PTTL SCAN HGET HGETALL HSCAN HMGET HLEN HKEYS HVALS LRANGE LINDEX LLEN SMEMBERS SISMEMBER SSCAN SCARD ZRANGE ZSCORE ZCARD ZSCAN XRANGE XLEN TIME'.split(' ')
+const mongoReads = 'find listIndexes count distinct collStats dbStats hello ping buildInfo serverStatus'.split(' ')
+export const redisCommands = redisReads.concat('SET MSET INCR INCRBY DECR DEL UNLINK EXPIRE PEXPIRE PERSIST HSET HDEL HINCRBY LPUSH RPUSH LPOP RPOP SADD SREM ZADD ZREM XADD XDEL RENAME'.split(' '))
+export const mongoCommands = mongoReads.concat('aggregate insert update delete create drop createIndexes dropIndexes findAndModify'.split(' '))
+export const influxWords = 'SELECT FROM WHERE AND OR GROUP BY ORDER ASC DESC LIMIT OFFSET SLIMIT SOFFSET SHOW EXPLAIN DATABASE DATABASES MEASUREMENT MEASUREMENTS FIELD TAG KEYS VALUES RETENTION POLICY POLICIES ON STATS DIAGNOSTICS COUNT SUM MEAN MIN MAX FIRST LAST TIME NOW FILL'.split(' ')
+
+// InfluxQL delimits identifiers with double quotes but escapes embedded
+// quotes with backslashes. Flux uses string literals instead.
+export function influxIdentifier(name: string) {
+  return needsQuote('influxdb', name) || influxWords.includes(name.toUpperCase()) ? JSON.stringify(name) : name
+}
 
 export function commandHint(engine: string, version = '') {
   switch (engine) {
@@ -22,13 +37,13 @@ export function nativeStatement(engine: string, sql: string): Statement {
       const command = text.replace(/^@\d+\s+/, '')
       if (command.startsWith('[')) verb = String(JSON.parse(command)?.[0] ?? '').toUpperCase()
       else verb = command.split(/\s+/, 1)[0].toUpperCase()
-      read = /^(PING|INFO|DBSIZE|GET|MGET|GETRANGE|STRLEN|EXISTS|TYPE|TTL|PTTL|SCAN|HGET|HGETALL|HSCAN|HMGET|HLEN|HKEYS|HVALS|LRANGE|LINDEX|LLEN|SMEMBERS|SISMEMBER|SSCAN|SCARD|ZRANGE|ZSCORE|ZCARD|ZSCAN|XRANGE|XLEN|TIME)$/.test(verb)
+      read = redisReads.includes(verb)
       break
     }
     case 'mongodb': {
       const obj = JSON.parse(text)
       verb = Object.keys(obj)[0]
-      read = /^(find|listIndexes|count|distinct|collStats|dbStats|hello|ping|buildInfo|serverStatus)$/.test(verb) ||
+      read = mongoReads.includes(verb) ||
         (verb === 'aggregate' && Array.isArray(obj.pipeline) && obj.pipeline.every((stage: object) => !('$out' in stage || '$merge' in stage)))
       break
     }
@@ -36,7 +51,7 @@ export function nativeStatement(engine: string, sql: string): Statement {
       read = verb === 'GET' || /^POST\s+\/(?:[^/\s]+\/)?_(?:search|count)(?:[?\s]|$)/i.test(text)
       break
     case 'influxdb':
-      read = /^from\(/.test(text) || (/^(SELECT|SHOW|EXPLAIN)$/.test(verb) && !/\bINTO\b/i.test(text))
+      read = text === 'buckets()' || /^from\(/.test(text) || (/^(SELECT|SHOW|EXPLAIN)$/.test(verb) && !/\bINTO\b/i.test(text))
       break
   }
   return { sql: text, verb, write: !read, unsafeReplay: true, references: [], from: 0, to: sql.length, end: sql.length }
@@ -59,10 +74,13 @@ export function previewCommand(item: DBObject, version: string) {
       }
       return '@' + catalog + ' ' + (Object.hasOwn(commands, comment) ? commands[comment] : 'TYPE ' + key)
     }
+    case 'INFLUX INFO':
+      if (version.startsWith('2.')) return name === 'buckets()' ? name : ''
+      return name === 'SHOW DIAGNOSTICS' || name === 'SHOW STATS' ? name : ''
     case 'MEASUREMENT':
       if (version.startsWith('2.')) return 'from(bucket: ' + JSON.stringify(catalog) + ')\n  |> range(start: -24h)\n  |> filter(fn: (r) => r._measurement == ' + JSON.stringify(name) + ')\n  |> limit(n: 100)'
-      return 'SELECT * FROM ' + JSON.stringify(catalog) + '..' + JSON.stringify(name) + ' ORDER BY time DESC LIMIT 100'
-    case 'RETENTION POLICY': return 'SHOW RETENTION POLICIES ON ' + JSON.stringify(catalog)
+      return 'SELECT * FROM ' + (catalog ? influxIdentifier(catalog) + '..' : '') + influxIdentifier(name) + ' ORDER BY time DESC LIMIT 100'
+    case 'RETENTION POLICY': return 'SHOW RETENTION POLICIES ON ' + influxIdentifier(catalog)
     default: return ''
   }
 }

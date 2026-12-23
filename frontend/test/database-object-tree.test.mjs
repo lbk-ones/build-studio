@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { h, reactive, shallowRef } from 'vue'
 import { setImmediate as settle } from 'node:timers/promises'
 import { databaseComponent, mountClient } from '../test-support/database-client.mjs'
-import { metadataTemplate } from '../src/database/engineTemplate.ts'
+import { engineNames, metadataTemplate, nativeEngine } from '../src/database/engineTemplate.ts'
+import { objectFolders } from '../src/database/objectFolders.ts'
 
 const table = { type: 'TABLE', name: 'books', schema: 'public', catalog: 'library', comment: '' }
 const connection = (sessionId, kinds) => ({
@@ -255,8 +256,38 @@ test('Database Objects belong to the database and preserve each selected schema 
   assert.deepEqual([calls.at(-1).action, calls.at(-1).catalog, calls.at(-1).schema], ['objects', 'library', 'reports'])
 })
 
-test('MongoDB views are listed as objects and opened with a scoped find command', async t => {
+test('JDBC manifests offer both object groups and honor the negotiated subset', () => {
+  for (const engine of Object.keys(engineNames).filter(name => !nativeEngine(name))) {
+    const model = metadataTemplate(engine)
+    const folders = objectFolders(engine, model)
+    assert.deepEqual(folders.map(f => f.kind), model.kinds, engine + ' has unlabeled object kinds')
+    assert.ok(folders.some(f => !f.global && !f.relation), engine + ' lacks Database Objects')
+    assert.ok(folders.some(f => f.global), engine + ' lacks Server Objects')
+    assert.deepEqual(objectFolders(engine, { ...model, kinds: [] }), [])
+  }
+})
+
+test('ClickHouse dictionaries are scoped to a database while disks belong to the connection', async t => {
+  const calls = []
+  const session = reactive({
+    profile: { engine: 'clickhouse', database: 'dev' },
+    connection: { sessionId: 'c', catalog: 'dev', schema: '', metadata: metadataTemplate('clickhouse') },
+  })
+  const { button, folders, content } = await mount(t, async req => {
+    calls.push([req.action, req.objectType, req.catalog, req.schema])
+    return { objects: [] }
+  }, { session, initiallyCollapsed: true })
+  await click(button('Database Objects'))
+  await click(button('Server Objects'))
+  assert.deepEqual(calls, [])
+  await click(folders().find(el => content(el) === '字典'))
+  await click(folders().find(el => content(el).startsWith('磁盘')))
+  assert.deepEqual(calls, [['objects', 'DICTIONARY', 'dev', ''], ['objects', 'DISK', undefined, undefined]])
+})
+
+test('MongoDB views are listed as objects, offered for completion and opened with a scoped find command', async t => {
   const calls = [], commands = []
+  let hints
   const view = { type: 'MONGO VIEW', name: 'published', catalog: 'books', schema: '', comment: '' }
   const session = reactive({
     profile: { name: 'mongo', engine: 'mongodb', database: 'books' },
@@ -267,11 +298,12 @@ test('MongoDB views are listed as objects and opened with a scoped find command'
   const { button, role, folders } = await mount(t, async req => {
     calls.push(req)
     return { objects: [view] }
-  }, { session, onCommand: text => commands.push(JSON.parse(text)) })
+  }, { session, onCommand: text => commands.push(JSON.parse(text)), onUpdate: values => { hints = values } })
   await click(button('Database Objects'))
   await click(folders()[1])
   assert.equal(calls.at(-1).action, 'objects')
   assert.equal(calls.at(-1).objectType, view.type)
+  assert.deepEqual(hints, [view])
   role('treeitem')[0].props.onDblclick({})
   assert.deepEqual(commands, [{ find: 'published', filter: {}, limit: 100, $db: 'books' }])
 })

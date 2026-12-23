@@ -1,7 +1,20 @@
-import { closeCompletion } from '@codemirror/autocomplete'
+import { clearSnippet, closeCompletion } from '@codemirror/autocomplete'
 import { history, historyKeymap, insertBlankLine, isolateHistory, redo, undo } from '@codemirror/commands'
 import { StateField, Transaction, type EditorState } from '@codemirror/state'
 import { EditorView, keymap, type KeyBinding } from '@codemirror/view'
+
+// A confirmed clear is a single undo step, even when initiated in the peer.
+export function clearScript(target: EditorView) {
+  if (target.state.readOnly || !target.state.doc.length) return false
+  closeCompletion(target)
+  clearSnippet(target)
+  target.dispatch({
+    changes: { from: 0, to: target.state.doc.length },
+    selection: { anchor: 0 }, scrollIntoView: true, userEvent: 'delete.clear',
+    annotations: isolateHistory.of('full'),
+  })
+  return true
+}
 
 // Use the pane receiving the key, including when its completion list is open.
 export const lineBelow: KeyBinding = {

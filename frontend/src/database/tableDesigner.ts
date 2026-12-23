@@ -641,9 +641,9 @@ function mysqlModify(target: ChangeTarget, ids: Identifiers, column: Column,
     edit: { type?: string; nullable?: boolean; comment?: string }): DesignResult {
   const { table, engine } = target
   const ddl = target.ddl?.ddl ?? ''
-  const quoted = ids.quote(engine, column.name)
+  const quoted = ids.quote(engine, column.name, true)
   const rows = ddl.trim().split(/\r?\n/)
-  const names = [ids.quote(engine, table.name), ids.qualified(engine, table)]
+  const names = [ids.quote(engine, table.name, true), ids.qualified(engine, table, true)]
   const matches = rows.filter(line => line.trimStart().startsWith(quoted + ' '))
   if (!names.some(name => rows[0] === 'CREATE TABLE ' + name + ' (') || matches.length !== 1)
     return invalid('无法在原生建表语句中确认该列的完整定义，请手动核对')
@@ -658,7 +658,7 @@ function mysqlModify(target: ChangeTarget, ids: Identifiers, column: Column,
   const constraint = edit.nullable == null ? parts.null ?? '' : edit.nullable ? ' NULL' : ' NOT NULL'
   const defaultSQL = edit.nullable === false && /^ DEFAULT NULL$/i.test(defaults) ? '' : defaults
   const comment = edit.comment == null ? remark : edit.comment ? ' COMMENT ' + sqlString(edit.comment) : ''
-  return statement('ALTER TABLE ' + ids.qualified(engine, table) + ' MODIFY COLUMN ' + quoted + ' ' +
+  return statement('ALTER TABLE ' + ids.qualified(engine, table) + ' MODIFY COLUMN ' + ids.quote(engine, column.name) + ' ' +
     (edit.type ?? type) + flags + constraint + defaultSQL + update + comment)
 }
 

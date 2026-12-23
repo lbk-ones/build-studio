@@ -124,6 +124,7 @@ func (r *redisAdapter) run(ctx context.Context, q p.DBRequest, ro bool) (p.DBRes
 	case "objects":
 		switch q.ObjectType {
 		case "REDIS INFO":
+			q.Catalog = ""
 			return names(q, []string{"server", "clients", "memory", "stats", "replication", "keyspace", "persistence", "cpu"}), nil
 		case "KEY":
 		default:

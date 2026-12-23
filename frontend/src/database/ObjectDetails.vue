@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { ArrowLeft, ArrowUpRight, ChevronLeft, ChevronRight, Copy, FileCode2, KeyRound, ListTree, PencilLine, RefreshCw, Search, Table2, TableProperties } from 'lucide-vue-next'
 import { copyText, errorText, useStudio } from '../studio'
 import type { Column, DBObject } from './api'
-import { definitionDraft } from './objectDefinition'
+import { definitionDraft, displayDefinition } from './objectDefinition'
 import { relationKind } from './metadata'
 import { objectKey, qualified, referencedTable, scopeNames, tableSQL } from './dialect'
 import type { Tab, Detail } from './workspace'
@@ -24,7 +24,11 @@ const emit = defineEmits<{
 }>()
 const store = useStudio()
 const search = ref('')
-const ddl = computed(() => ({ sql: props.tab.ddl?.ddl ?? '' }))
+const showOriginal = ref(false)
+watch(() => props.tab.id, () => { showOriginal.value = false })
+const original = computed(() => props.tab.ddl?.ddl ?? '')
+const simplified = computed(() => displayDefinition(props.engine, original.value))
+const ddl = computed(() => ({ sql: showOriginal.value ? original.value : simplified.value }))
 const table = computed(() => props.tab.table!)
 const relation = computed(() => !!relationKind(table.value))
 function editDefinition() {
@@ -120,6 +124,7 @@ watch([() => props.tab.id, () => props.engine, () => objectKey(table.value)], ()
       </template>
       <template v-if="tab.detail === 'ddl' && tab.ddl && !tab.error">
         <span class="ddl-source" :class="{ native: tab.ddl.nativeDdl }">{{ tab.ddl.nativeDdl ? '原生 DDL' : '依据元数据生成' }}</span>
+        <button v-if="original !== simplified" class="db-btn" :aria-pressed="showOriginal" @click="showOriginal = !showOriginal">{{ showOriginal ? '精简引号' : '查看原文' }}</button>
         <button class="db-btn" @click="copy(ddl.sql)"><Copy :size="13" />复制 DDL</button>
         <button v-if="!relation && !readOnly && tab.ddl.nativeDdl" class="db-btn" :disabled="busy" title="在新脚本中修改，核对后运行" @click="editDefinition"><PencilLine :size="14" />修改定义</button>
         <button v-else class="db-btn" @click="emit('query', ddl.sql)"><ArrowUpRight :size="14" />在编辑器打开</button>

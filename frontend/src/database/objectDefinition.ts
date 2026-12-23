@@ -1,5 +1,24 @@
 import type { DBObject } from './api'
-import { qualified } from './dialect.ts'
+import { dialect, needsQuote, qualified } from './dialect.ts'
+import { sqlIdentifierQuoteEdits } from './sqlScript.ts'
+
+// Keep server text intact for schema changes, which match the native DDL.
+// Only simplify actual identifier tokens in the display/editor copy. In
+// particular, MySQL account names and quoted string values must survive.
+export function displayDefinition(engine: string, sql: string) {
+  const { language, quote } = dialect(engine)
+  if (!sql.includes(quote)) return sql
+  const edits = sqlIdentifierQuoteEdits(sql, language, undefined, (name, from, to) =>
+    sql[from] === quote && sql[from - 1] !== '@' && sql[to] !== '@' && !needsQuote(engine, name))
+  if (!edits.length) return sql
+  const parts: string[] = []
+  let at = 0
+  for (const edit of edits) {
+    parts.push(sql.slice(at, edit.from), edit.insert)
+    at = edit.to
+  }
+  return parts.join('') + sql.slice(at)
+}
 
 // Preserve the original DDL. Only transform the editable draft for dialects
 // that have an in-place replacement statement.

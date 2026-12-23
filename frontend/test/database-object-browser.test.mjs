@@ -26,7 +26,7 @@ test('a namespace path may have fixed ancestors, selectable descendants or no le
   const pg = capabilities('postgresql').namespaces
   assert.deepEqual(lookupScope(pg, ['other', 'here', 't'], connection), { catalog: 'library', schema: 'here' })
   assert.deepEqual(capabilities('generic', { namespaces: [], kinds: ['TABLE'] }).namespaces, [])
-  assert.equal(qualified('postgresql', view), '"public"."book titles"')
+  assert.equal(qualified('postgresql', view), 'public."book titles"')
   const iris = capabilities('iris', null, 'USER').namespaces
   assert.deepEqual(namespacePath(iris, connection).map(l => l.name), ['USER', 'public'])
   assert.notEqual(catalogObject(iris, view).id, catalogObject(capabilities('iris', null, 'SYS').namespaces, view).id)
@@ -84,7 +84,7 @@ test('ownership survives regrouping, overloads and qualified names have distinct
   const groups = memberGroups('postgresql', levels, table, description)
   assert.deepEqual(groups.map(g => g.rows.length), [2, 1, 3, 2])
   assert.equal(groups[2].rows[0].target.schema, 'ref')
-  assert.equal(groups[3].rows[1].name, '"other"."parent"')
+  assert.equal(groups[3].rows[1].name, 'other.parent')
   const viewGraph = describeObject(levels, catalogObject(levels, view), {
     columns: description.columns, indexes: [], foreignKeys: [], dependencies: [source, source, { ...source, schema: 'other' }],
   })
@@ -115,19 +115,20 @@ test('result navigation chooses a relation directory and respects database and s
 })
 
 test('view deletion always uses view SQL, escaped names and the correct database scope', () => {
-  assert.equal(drop('mysql', { name: 'a`b' }), 'DROP VIEW `library`.`a``b`')
+  assert.equal(drop('mysql', { name: 'a`b' }), 'DROP VIEW library.`a``b`')
   assert.equal(drop('sqlserver', { name: 'a]b' }), 'DROP VIEW [public].[a]]b]')
   assert.throws(() => drop('sqlserver', { catalog: 'other' }), /目标数据库/)
   assert.equal(drop('postgresql', { name: 'a"; DROP TABLE x;--' }),
-    'DROP VIEW "public"."a""; DROP TABLE x;--"')
+    'DROP VIEW public."a""; DROP TABLE x;--"')
   const mv = { type: 'MATERIALIZED VIEW' }
   for (const engine of ['postgresql', 'oracle', 'opengauss'])
-    assert.equal(drop(engine, mv), 'DROP MATERIALIZED VIEW "public"."book titles"')
+    assert.equal(drop(engine, mv), engine === 'oracle' ? 'DROP MATERIALIZED VIEW "public"."book titles"' :
+      'DROP MATERIALIZED VIEW public."book titles"')
   for (const engine of ['doris', 'starrocks', 'hive'])
-    assert.equal(drop(engine, { ...mv, schema: '' }), 'DROP MATERIALIZED VIEW `library`.`book titles`')
+    assert.equal(drop(engine, { ...mv, schema: '' }), 'DROP MATERIALIZED VIEW library.`book titles`')
   for (const engine of ['doris', 'starrocks'])
-    assert.equal(drop(engine, { ...mv, schema: 'lake.A' }), 'DROP MATERIALIZED VIEW `lake.A`.`library`.`book titles`')
-  assert.equal(drop('clickhouse', mv), 'DROP VIEW `library`.`book titles`')
+    assert.equal(drop(engine, { ...mv, schema: 'lake.A' }), 'DROP MATERIALIZED VIEW `lake.A`.library.`book titles`')
+  assert.equal(drop('clickhouse', mv), 'DROP VIEW library.`book titles`')
   for (const type of ['TABLE', 'BASE TABLE', 'FOREIGN TABLE', 'SYSTEM VIEW', 'PROCEDURE', 'VIEW; DELETE']) {
     assert.equal(isView({ ...view, type }), false)
     assert.throws(() => drop('mysql', { type }), /仅可删除视图/)

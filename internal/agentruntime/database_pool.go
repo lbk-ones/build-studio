@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"build-studio/internal/agentwire"
+	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -51,6 +52,7 @@ type physicalConnection struct {
 	id, serverID, lane, label string
 	created, last             time.Time
 	tx, sticky                bool
+	sharedSQL                 bool              // arbitrary JDBC SQL can leave unobservable session state
 	cursors                   map[string]string // JDBC cursor -> originating lane
 	op                        *poolOperation
 }
@@ -83,26 +85,59 @@ func (w *physicalConnection) dead() bool {
 	}
 }
 
-// An idle auxiliary worker may give its node slot back to another profile
-// owned by the same controller. Never close a primary, pin or live cursor.
-func (h *DatabaseExecutor) reclaimSpare() {
+// Only park a primary if reopening the endpoint can reproduce its state.
+// Even a read-only JDBC statement on the shared lane may create session-local
+// state. File connections may own locks, private in-memory data or attachments.
+func (s *databaseSession) spare(w *physicalConnection) bool {
+	if w.op != nil || w.tx || w.sticky || len(w.cursors) != 0 || len(s.opening) != 0 {
+		return false
+	}
+	if w.lane != "" {
+		return !fixed(w.lane)
+	}
+	return !w.sharedSQL && !s.endpoint.Pool.DisableReconnect && !dbdrivers.FileEngine(s.endpoint.Engine) && s.endpoint.Database != ":memory:"
+}
+
+// Reclaim from this controller only. Prefer an unused auxiliary over a
+// primary, then pick the least recently used connection in that class.
+func (h *DatabaseExecutor) reclaimSpare() bool {
 	h.mu.Lock()
+	var owner *databaseSession
+	var oldest *physicalConnection
+	var last time.Time
+	var primary bool
 	for _, s := range h.sessions {
 		s.mu.Lock()
 		for _, w := range s.workers {
-			if !fixed(w.lane) && w.op == nil && !w.tx && len(w.cursors) == 0 {
-				s.jobs.Add(1)
-				s.remove(w, false)
-				s.mu.Unlock()
-				h.mu.Unlock()
-				w.close()
-				s.jobs.Done()
-				return
+			if !s.spare(w) {
+				continue
+			}
+			main := w.lane == ""
+			if oldest == nil || (primary && !main) || (primary == main && w.last.Before(last)) {
+				oldest, owner, last, primary = w, s, w.last, main
 			}
 		}
 		s.mu.Unlock()
 	}
+	if owner == nil {
+		h.mu.Unlock()
+		return false
+	}
+	// A concurrent query or sweep can reserve/remove the candidate while
+	// inspecting the other workspaces. Recheck under its own lock.
+	owner.mu.Lock()
+	retire := len(h.dbSlots) == cap(h.dbSlots) && slices.Contains(owner.workers, oldest) && owner.spare(oldest) && oldest.last == last
+	if retire {
+		owner.jobs.Add(1)
+		owner.remove(oldest, false)
+	}
+	owner.mu.Unlock()
 	h.mu.Unlock()
+	if retire {
+		oldest.close()
+		owner.jobs.Done()
+	}
+	return true // retry reservation even if someone else took the candidate
 }
 
 func (s *databaseSession) signal() {
@@ -319,8 +354,14 @@ func (s *databaseSession) run(ctx context.Context, q p.DBRequest) (p.DBResponse,
 		}
 		s.mu.Lock()
 		w.op.ctx = ctx
-		if w.lane == "" && q.Lane == "" && q.Sticky {
-			w.sticky = true
+		if w.lane == "" && q.Lane == "" {
+			w.sticky = w.sticky || q.Sticky
+			if !dbdrivers.NativeEngine(s.endpoint.Engine) {
+				switch q.Action {
+				case "query", "batch", "deleteRows":
+					w.sharedSQL = true
+				}
+			}
 		}
 		s.mu.Unlock()
 		done()
@@ -417,7 +458,8 @@ func (s *databaseSession) pick(q *p.DBRequest) (selected, retire *physicalConnec
 		return nil, nil, false, nil
 	}
 	var alt, main *physicalConnection
-	full := len(s.workers)+len(s.opening) >= s.endpoint.Pool.MaxConnections || len(s.h.dbSlots) >= cap(s.h.dbSlots)
+	poolFull := len(s.workers)+len(s.opening) >= s.endpoint.Pool.MaxConnections
+	full := poolFull || len(s.h.dbSlots) >= cap(s.h.dbSlots)
 	for _, w := range s.workers {
 		if w.lane == q.Lane && (fixed(q.Lane) || w.op != nil) {
 			if w.op != nil {
@@ -456,6 +498,12 @@ func (s *databaseSession) pick(q *p.DBRequest) (selected, retire *physicalConnec
 	if selected != nil {
 		return selected, nil, false, nil
 	}
+	// A fresh workspace shouldn't launch a second JVM merely to display
+	// its object tree or run its first ordinary read. Keep busy work and
+	// shared SQL isolated; parallel requests may still grow the pool.
+	if !fixed(q.Lane) && main != nil && !main.sharedSQL && len(main.cursors) == 0 && len(s.workers) == 1 {
+		return main, nil, false, nil
+	}
 	if !full {
 		return nil, nil, true, nil
 	}
@@ -468,7 +516,9 @@ func (s *databaseSession) pick(q *p.DBRequest) (selected, retire *physicalConnec
 			return main, nil, false, nil
 		}
 	}
-	return nil, retire, false, nil
+	// A full node can still have reclaimable connections in another
+	// workspace. reserveSlot checks the node budget again before dialing.
+	return nil, retire, !poolFull && retire == nil, nil
 }
 
 func (s *databaseSession) acquire(ctx context.Context, q *p.DBRequest) (*physicalConnection, bool, error) {
@@ -499,9 +549,20 @@ func (s *databaseSession) acquire(ctx context.Context, q *p.DBRequest) (*physica
 			w, _, err = s.h.dial(ctx, s.endpoint)
 			s.mu.Lock()
 			delete(s.opening, q.Lane)
-			s.signal()
+			// A full node did not change local availability. Waking every
+			// waiter here would make blocked lanes repeatedly wake each other.
+			if !errors.Is(err, errSlots) {
+				s.signal()
+			}
 			if err == nil {
 				w.lane = q.Lane
+				// A metadata or read request can be the first request after
+				// parking. Restore the primary role without another login.
+				if !fixed(q.Lane) && len(s.workers) == 0 && !s.opening[""] {
+					if _, lost := s.lost[""]; !lost {
+						w.lane = ""
+					}
+				}
 				s.workers = append(s.workers, w)
 			} else if !errors.Is(err, errSlots) {
 				s.mu.Unlock()

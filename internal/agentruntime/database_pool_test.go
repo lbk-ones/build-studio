@@ -1,6 +1,7 @@
 package agentruntime
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -8,6 +9,125 @@ import (
 	"build-studio/internal/agentwire"
 	p "build-studio/pkg/agentprotocol"
 )
+
+type poolProbe struct{ closed bool }
+
+func (w *poolProbe) Done() <-chan struct{} { return nil }
+func (w *poolProbe) Abort()                {}
+func (w *poolProbe) Close()                { w.closed = true }
+func (w *poolProbe) Call(context.Context, p.DBRequest) (p.DBResponse, error) {
+	return p.DBResponse{}, nil
+}
+
+func TestPoolColdWorkspaceRouting(t *testing.T) {
+	h := &DatabaseExecutor{ctx: t.Context(), dbSlots: make(chan struct{}, 3)}
+	main := newPhysical(&poolProbe{}, p.DBResponse{}, func() {})
+	s := newDatabaseSession(h, agentwire.DatabaseEndpoint{Engine: "postgresql", Pool: p.DBPoolSettings{}.Effective()}, main, false)
+	defer s.stop()
+	for _, req := range []p.DBRequest{{Action: "tables", Lane: "meta"}, {Action: "query", Lane: "read:first", SQL: "SELECT 1"}} {
+		if res, err := s.run(t.Context(), req); err != nil || res.WorkerID != main.id || res.Lane != req.Lane || !s.spare(main) || main.lane != "" {
+			t.Fatalf("idle primary not reused without changing session state: %s %v", res.WorkerID, err)
+		}
+	}
+	main.op = &poolOperation{}
+	if w, _, open, _ := s.pick(&p.DBRequest{Action: "tables", Lane: "meta"}); !open || w != nil {
+		t.Fatal("busy primary should not prevent parallel metadata")
+	}
+	main.op = nil
+	if _, err := s.run(t.Context(), p.DBRequest{Action: "query", SQL: "SELECT nextval('counter')"}); err != nil || s.spare(main) {
+		t.Fatal("shared SQL state must not be silently discarded", err)
+	}
+}
+
+func TestPoolPressureReclaimsOldestEligibleWorker(t *testing.T) {
+	h := &DatabaseExecutor{ctx: t.Context(), dbSlots: make(chan struct{}, 3), sessions: map[string]*databaseSession{}}
+	var workers []*physicalConnection
+	for i, lane := range []string{"", "meta", "read:b"} {
+		h.dbSlots <- struct{}{}
+		w := newPhysical(&poolProbe{}, p.DBResponse{}, func() { <-h.dbSlots })
+		w.lane, w.last = lane, time.Unix(int64(i), 0)
+		s := newDatabaseSession(h, agentwire.DatabaseEndpoint{Engine: "postgresql"}, w, false)
+		t.Cleanup(s.stop)
+		h.sessions[w.id] = s
+		workers = append(workers, w)
+	}
+	for _, i := range []int{1, 2, 0} {
+		if err := h.reserveSlot(t.Context()); err != nil || len(h.dbSlots) != 3 {
+			t.Fatal("slot budget changed", err)
+		}
+		if !workers[i].worker.(*poolProbe).closed || len(h.sessions[workers[i].id].workers) != 0 {
+			t.Fatalf("did not reclaim expected worker %d", i)
+		}
+	}
+	if err := h.reserveSlot(t.Context()); !errors.Is(err, errSlots) {
+		t.Fatal("physical limit was not enforced", err)
+	}
+}
+
+func TestPoolPressureProtectsState(t *testing.T) {
+	h := &DatabaseExecutor{ctx: t.Context(), dbSlots: make(chan struct{}, 1)}
+	h.dbSlots <- struct{}{}
+	w := newPhysical(&poolProbe{}, p.DBResponse{}, func() { t.Fatal("protected worker released") })
+	s := newDatabaseSession(h, agentwire.DatabaseEndpoint{Engine: "postgresql"}, w, false)
+	defer s.stop()
+	h.sessions = map[string]*databaseSession{"open": s}
+	check := func() {
+		t.Helper()
+		if err := h.reserveSlot(t.Context()); !errors.Is(err, errSlots) || w.worker.(*poolProbe).closed {
+			t.Fatal("protected connection was reclaimed", err)
+		}
+	}
+	s.opening["read:active"] = true
+	check()
+	delete(s.opening, "read:active")
+	w.sticky = true
+	check()
+	w.sticky = false
+	s.endpoint.Pool.DisableReconnect = true
+	check()
+	s.endpoint.Pool.DisableReconnect = false
+	for _, file := range []string{"h2", "sqlite", "duckdb"} {
+		s.endpoint.Engine = file
+		check()
+	}
+	s.endpoint.Engine = "postgresql"
+	w.lane = "pin:script"
+	check()
+	for _, lane := range []string{"", "meta", "read:tab"} {
+		w.lane = lane
+		w.op = &poolOperation{}
+		check()
+		w.op = nil
+		w.tx = true
+		check()
+		w.tx = false
+		w.cursors["cursor"] = lane
+		check()
+		clear(w.cursors)
+	}
+}
+
+func TestPoolRefusedOpenPreservesExistingConnection(t *testing.T) {
+	denied := errors.New("target denied")
+	h := &DatabaseExecutor{ctx: t.Context(), dbSlots: make(chan struct{}, 1),
+		target:   func(agentwire.DatabaseEndpoint) (string, error) { return "", denied },
+		sessions: make(map[string]*databaseSession)}
+	h.dbSlots <- struct{}{}
+	w := newPhysical(&poolProbe{}, p.DBResponse{}, func() { t.Fatal("existing workspace lost its slot") })
+	ep := agentwire.DatabaseEndpoint{Engine: "postgresql"}
+	s := newDatabaseSession(h, ep, w, false)
+	defer s.stop()
+	h.sessions[w.id] = s
+	if _, err := h.open(t.Context(), p.ID(), ep, false); !errors.Is(err, denied) {
+		t.Fatal("target policy not checked", err)
+	}
+	for len(h.sessions) < maxDatabaseWorkspaces {
+		h.sessions[p.ID()] = &databaseSession{}
+	}
+	if _, err := h.open(t.Context(), p.ID(), ep, false); err == nil || errors.Is(err, denied) {
+		t.Fatal("workspace limit not enforced before dialing", err)
+	}
+}
 
 func TestPoolRoutingAndLimits(t *testing.T) {
 	h := &DatabaseExecutor{ctx: t.Context(), dbSlots: make(chan struct{}, 3)}

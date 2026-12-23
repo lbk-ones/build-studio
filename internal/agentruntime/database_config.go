@@ -15,6 +15,13 @@ import (
 	p "build-studio/pkg/agentprotocol"
 )
 
+// The physical budget is shared by all workspaces on a node. A workspace
+// without a worker holds no slot, but its lifetime and count remain bounded.
+const (
+	DefaultDatabaseConnections = 12
+	maxDatabaseWorkspaces      = 32
+)
+
 // DatabaseConfig is local policy. The desktop never chooses a JDBC URL, a
 // driver path, JVM options or the directory used for embedded databases.
 type DatabaseConfig struct {
@@ -38,7 +45,7 @@ func (c *Config) ValidateDatabase() error {
 		return errors.New("database requires TLS: set tlsCertFile and tlsKeyFile")
 	}
 	if d.MaxSessions == 0 {
-		d.MaxSessions = 6
+		d.MaxSessions = DefaultDatabaseConnections
 	}
 	if d.IdleMinutes == 0 {
 		d.IdleMinutes = 30

@@ -34,13 +34,37 @@ func TestNativeReadPolicy(t *testing.T) {
 			t.Errorf("%s: %v", test.sql, err)
 		}
 	}
-	for _, bad := range []string{"import \"http\"", "from(bucket:\"a\") |> to(bucket:\"b\")", "from(bucket:\"a\") |> filter(fn: (r) => r.x) |> other()"} {
+	for _, bad := range []string{"import \"http\"", "from(bucket:\"a\") |> to(bucket:\"b\")", "from(bucket:\"a\") |> filter(fn: (r) => r.x) |> other()", "buckets() |> to(bucket:\"b\")"} {
 		if readFlux(bad) {
 			t.Fatalf("accepted invalid Flux %s", bad)
 		}
 	}
-	if !readFlux(`from(bucket:"dev") |> range(start: -1h) |> filter(fn: (r) => r._measurement == "to")`) {
+	if !readFlux("buckets()") || !readFlux(`from(bucket:"dev") |> range(start: -1h) |> filter(fn: (r) => r._measurement == "to")`) {
 		t.Fatal("rejected read pipeline")
+	}
+}
+
+func TestNativeServerObjectsIgnoreDatabaseSelection(t *testing.T) {
+	for _, tc := range []struct {
+		client adapter
+		kind   string
+		first  string
+		more   bool
+	}{
+		{&mongoAdapter{database: "default"}, "MONGO INFO", "buildInfo", true},
+		{&redisAdapter{}, "REDIS INFO", "clients", true},
+		{&httpAdapter{engine: "influxdb", database: "default"}, "INFLUX INFO", "SHOW DIAGNOSTICS", true},
+		{&httpAdapter{engine: "influxdb", database: "default", v2: true}, "INFLUX INFO", "buckets()", false},
+	} {
+		req := p.DBRequest{Action: "objects", ObjectType: tc.kind, Catalog: "other", Limit: 1}
+		page, err := tc.client.run(t.Context(), req, true)
+		if err != nil || len(page.Objects) != 1 || page.More != tc.more {
+			t.Fatalf("%s: %v %v", tc.kind, page, err)
+		}
+		o := page.Objects[0]
+		if o.Name != tc.first || o.Type != tc.kind || o.Catalog != "" || o.Schema != "" {
+			t.Errorf("%s: %+v", tc.kind, o)
+		}
 	}
 }
 
@@ -89,6 +113,28 @@ func TestElasticPagingStaysOnConfiguredServer(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatalf("unexpected HTTP requests: %d", calls.Load())
+	}
+}
+
+func TestElasticAggregationsKeepBucketsAndHits(t *testing.T) {
+	const buckets = `{"top":{"buckets":[{"doc_count":3,"key":"fiction"}]}}`
+	for size, hits := range []string{`[]`, `[{"_source":{"title":"sample"}}]`} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"hits":{"hits":%s},"aggregations":%s}`, hits, buckets)
+		}))
+		h := newHTTP(strings.TrimPrefix(server.URL, "http://"), agentwire.DatabaseEndpoint{Engine: "elasticsearch"}, nil)
+		sql := "POST /books/_search\n" + fmt.Sprintf(`{"size":%d,"aggs":{"top":{"terms":{"field":"genre"}}}}`, size)
+		page, err := h.run(t.Context(), p.DBRequest{Action: "nativeRead", SQL: sql}, true)
+		h.close()
+		server.Close()
+		if err != nil || len(page.Rows) != 1 || len(page.Columns) != 2 ||
+			page.Columns[0].Name != "aggregations" || page.Columns[1].Name != "hits" {
+			t.Fatalf("aggregation response: %+v %v", page, err)
+		}
+		row := page.Rows[0]
+		if row[0] == nil || *row[0] != buckets || row[1] == nil || *row[1] != `{"hits":`+hits+`}` {
+			t.Fatalf("lost aggregations or hits for %s", hits)
+		}
 	}
 }
 

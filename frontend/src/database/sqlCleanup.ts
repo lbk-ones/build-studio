@@ -1,6 +1,6 @@
 import { isolateHistory } from '@codemirror/commands'
 import type { EditorState } from '@codemirror/state'
-import { dialect, quote } from './dialect.ts'
+import { dialect, forceQuote } from './dialect.ts'
 import { sqlReservedWords } from './sqlCompletion.ts'
 import { sqlEscapeEdits, sqlIdentifierQuoteEdits, sqlLineCommentEdits } from './sqlScript.ts'
 
@@ -21,7 +21,7 @@ export function cleanupSQL(state: EditorState, engine: string, action: SQLCleanu
         if (language === 'postgresql' || language.startsWith('opengauss')) name = name.toLowerCase()
         if (language === 'plsql' || language === 'dm' || language === 'db2' || engine === 'h2') name = name.toUpperCase()
       }
-      return quote(engine, name)
+      return forceQuote(engine, name)
     }, sqlReservedWords(engine))
   } else {
     const edits = action === 'identifiers' ? sqlIdentifierQuoteEdits : sqlLineCommentEdits

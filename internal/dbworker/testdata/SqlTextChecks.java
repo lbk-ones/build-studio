@@ -88,7 +88,28 @@ final class SqlTextChecks {
             throw new AssertionError("unrelated SQL error was classified as a Flight connection failure");
     }
 
+    private static void characterDeclarations() {
+        for (String[] test : new String[][] {
+                {"bpchar","CHAR","1"}, {"CHARACTER","CHAR","1"}, {"CHAR(7)","CHAR(7)","1"},
+                {"NATIONAL CHARACTER(7)","NCHAR","-15"}, {"CHARACTER VARYING(7)","VARCHAR","12"},
+                {"NATIONAL CHAR VARYING","NVARCHAR","-9"}, {"VARCHAR","VARCHAR","12"},
+                {"VARCHAR2","VARCHAR2","12"}, {"Nullable(String)","Nullable(String)","12"}}) {
+            Column c = new Column();
+            c.type = test[0];
+            c.jdbcType = java.sql.Types.VARCHAR;
+            c.size = c.type.contains("(") && !c.type.startsWith("Nullable") ? 0 : 7;
+            Metadata.normalizeCharacterType(c);
+            if (!c.type.equals(test[1]) || c.jdbcType != Integer.parseInt(test[2]) || c.size != 7)
+                throw new AssertionError(test[0] + " mapped to " + c.type + " / " + c.jdbcType + " / " + c.size);
+        }
+        Column missing = new Column();
+        missing.jdbcType = java.sql.Types.CHAR;
+        Metadata.normalizeCharacterType(missing);
+        if (!"CHAR".equals(missing.type)) throw new AssertionError("JDBC CHAR lost");
+    }
+
     public static void main(String[] args) throws Exception {
+        characterDeclarations();
         flightDiagnostics();
         enterpriseBlocks();
         for (String engine : checkCatalog(args)) {

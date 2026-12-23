@@ -71,14 +71,15 @@ export function olapModifyColumn(target: ChangeTarget, layout: ReturnType<typeof
   if (keys.has(key) || protectedColumns.has(key)) return invalid('键列、分区列、分桶列和排序列需在原生 DDL 中核对')
   const { table, engine } = target
   const qualifiedTable = ids.qualified(engine, table)
-  const quotedTable = ids.quote(engine, table.name)
+  const quotedTable = ids.quote(engine, table.name, true)
+  const originalColumn = ids.quote(engine, column.name, true)
   const quotedColumn = ids.quote(engine, column.name)
   const lines = source.trim().split(/\r?\n/)
-  const rows = lines.filter(line => line.trimStart().startsWith(quotedColumn + ' '))
-  if (![quotedTable, qualifiedTable].some(id => lines[0] === 'CREATE TABLE ' + id + ' (') || rows.length !== 1)
+  const rows = lines.filter(line => line.trimStart().startsWith(originalColumn + ' '))
+  if (![quotedTable, ids.qualified(engine, table, true)].some(id => lines[0] === 'CREATE TABLE ' + id + ' (') || rows.length !== 1)
     return invalid('无法在原生 DDL 中确认表名和完整字段定义')
   if (edit.drop) return { issue: '', sql: 'ALTER TABLE ' + qualifiedTable + ' DROP COLUMN ' + quotedColumn + ';' }
-  const parts = definition.exec(rows[0].trim().slice(quotedColumn.length + 1).replace(/,$/, ''))?.groups
+  const parts = definition.exec(rows[0].trim().slice(originalColumn.length + 1).replace(/,$/, ''))?.groups
   if (!parts || (model === 'AGGREGATE') !== !!parts.agg)
     return invalid('字段包含特殊属性或未知聚合方式，无法安全保留原有定义')
   const { type, constraint, agg = '', defaults = '', comment = '' } = parts

@@ -6,7 +6,7 @@ import Modal from '../components/Modal.vue'
 import { api, errorText, formatBytes, type AgentNode } from '../studio'
 import { db, localDatabaseID, type Driver, type DriverProgress, type Profile, type Settings } from './api'
 import { certificatePem, connectionDefaults, driverOptions, engineMatches, engineNames as names, requiredJava } from './connection'
-import { poolFields, poolOverrides, poolValues } from './connectionPool'
+import { defaultDatabaseConnections, poolFields, poolOverrides, poolValues } from './connectionPool'
 import { formatJdbc, parseJdbc } from './jdbc'
 import { connectionTemplate, profileEngine } from './engineTemplate'
 import DbEngineIcon from './DbEngineIcon.vue'
@@ -41,7 +41,7 @@ const native = computed(() => template.value.protocol === 'builtin')
 const isFile = computed(() => !!template.value.file)
 const pool = reactive(poolValues(model.pool))
 const optionsPool = computed(() => poolOverrides(pool, isFile.value || native.value))
-const sharedLimit = computed(() => local.value ? 6 : policy.value?.maxSessions)
+const sharedLimit = computed(() => local.value ? defaultDatabaseConnections : policy.value?.maxSessions)
 const connectionLimit = computed(() => Math.min(pool.maxConnections || 5, sharedLimit.value || 12))
 const databasePlaceholder = computed(() => isFile.value ? (local.value ? '绝对路径、文件名或 :memory:' : '文件名或 :memory:')
   : template.value.placeholder ?? '默认连接的数据库名')
@@ -316,7 +316,7 @@ async function pickFile() {
           </div>
         </el-form-item>
         <p v-if="warning" class="warning"><CircleAlert :size="14" />{{ warning }}</p>
-        <p v-else-if="online && !local" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · 最多 {{ policy?.maxSessions }} 个会话 · 会话空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!native && !loading && versions.java"> · JDK {{ versions.java }}</template></p>
+        <p v-else-if="online && !local" class="plain"><ShieldCheck :size="14" />通过加密连接访问 Agent · 最多 {{ policy?.maxSessions }} 个物理连接 · 会话空闲 {{ policy?.idleMinutes }} 分钟断开<template v-if="!native && !loading && versions.java"> · JDK {{ versions.java }}</template></p>
         <section v-if="native" class="driver">
           <strong class="installed"><CircleCheck :size="14" />{{ template.name }} · 内置客户端</strong>
           <p v-if="!driver && !loading && !warning && !local" class="warning">当前 Agent 尚不支持此数据库，请升级 Agent。</p>
@@ -442,7 +442,8 @@ async function pickFile() {
           <p v-if="legacyAgent">当前 Agent 仅支持单连接，设置保存在本机，升级 Agent 后生效。</p>
           <p v-else-if="native">命令按顺序执行，按需获取对象和结果。</p>
           <p v-else-if="isFile">文件库仅使用一个连接。内存库断开后无法恢复原数据。</p>
-          <p v-else>每个工作区按需建立连接，空闲回收会跳过事务和分页游标。<template v-if="sharedLimit">{{ location }}所有工作区共用 {{ sharedLimit }} 个连接名额。</template></p>
+          <p v-else>并行查询时按需增加连接。回收空闲连接时保留事务、独立连接和未读完的分页结果。</p>
+          <p v-if="!legacyAgent && sharedLimit">{{ location }}所有工作区共用 {{ sharedLimit }} 个物理连接名额。<template v-if="!isFile && !pool.disableReconnect">名额不足时可释放无会话状态的空闲连接，下次使用时重新连接。</template></p>
           <div class="pool-grid">
             <template v-for="field in poolFields" :key="field.key">
               <label v-if="!(isFile || native) || (field.key !== 'maxConnections' && field.key !== 'idleMinutes')">

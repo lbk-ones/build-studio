@@ -8,6 +8,7 @@ import type { Column, DBObject } from './api'
 import type { Session } from './workspace'
 import { qualified, scopeNames } from './dialect'
 import { importPolicy } from './transfer'
+import { previewType } from './structurePreview'
 import { makeRule, rules, prompts, mockColumns, mockIssue } from './mockData'
 
 const props = defineProps<{ session: Session, engine: string, table: DBObject, columns: Column[] }>()
@@ -16,6 +17,8 @@ const active = inject('databaseActive', ref(true))
 const sessionId = props.session.connection.sessionId
 const target = qualified(props.engine, props.table)
 const fields = ref(props.columns.map(c => makeRule(props.engine, c)))
+const mergedChar = ['duckdb', 'iris', 'clickhouse'].includes(props.engine) &&
+  props.columns.some(c => /^(?:VARCHAR|STRING)\b/i.test(c.type))
 const rows = ref(1000)
 const batch = ref(500)
 const byBatch = ref(false)
@@ -128,7 +131,7 @@ function close() {
             <thead><tr><th>目标字段</th><th>生成规则</th><th>参数</th></tr></thead>
             <tbody>
               <tr v-for="f in fields" :key="f.column.name">
-                <td><b>{{ f.column.name }}</b><small>{{ f.column.type }}{{ f.required ? ' · 必填' : '' }}</small></td>
+                <td><b>{{ f.column.name }}</b><small>{{ previewType(f.column) }}{{ f.required ? ' · 必填' : '' }}</small></td>
                 <td v-if="f.locked" colspan="2" class="muted"><LockKeyhole :size="12" /> 由数据库生成</td>
                 <template v-else>
                   <td><select v-model="f.kind" :aria-label="f.column.name + ' 生成规则'" :disabled="busy" @change="f.value = ''">
@@ -141,6 +144,7 @@ function close() {
             </tbody>
           </table>
         </div>
+        <p v-if="mergedChar" class="muted">此数据库可能将 CHAR 和 VARCHAR 映射为同一类型。这里显示数据库实际返回的类型和长度。</p>
         <p class="muted">{{ notes[mode] }}</p>
       </template>
       <template v-else>

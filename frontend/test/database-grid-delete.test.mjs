@@ -23,8 +23,8 @@ test('multi-row delete aligns composite keys and guards every original value inc
   assert.deepEqual(keys, ['tenant', 'id'])
   assert.deepEqual(identities, [{ row: 0, values: ['west', '1'] }, { row: 2, values: ['east', '1'] }])
   assert.equal(request.action, 'deleteRows')
-  assert.equal(request.sql, 'DELETE FROM `sales`.`books` WHERE CAST(`tenant` AS BINARY) = CAST(? AS BINARY) AND ' +
-    '`id` = ? AND (CAST(`name` AS BINARY) = CAST(? AS BINARY) OR (`name` IS NULL AND ? = 1)) AND `extra` IS NULL')
+  assert.equal(request.sql, 'DELETE FROM `sales`.`books` WHERE CAST(tenant AS BINARY) = CAST(? AS BINARY) AND ' +
+    'id = ? AND (CAST(name AS BINARY) = CAST(? AS BINARY) OR (name IS NULL AND ? = 1)) AND extra IS NULL')
   assert.deepEqual(request.paramTypes, ['VARCHAR', 'INTEGER', 'VARCHAR', 'INTEGER'])
   assert.deepEqual(request.batch, [['west', '1', null, '1'], ['east', '1', untrusted, '0']])
 })

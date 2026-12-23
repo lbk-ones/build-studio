@@ -1,3 +1,7 @@
+<script setup lang="ts">
+import { defaultDatabaseConnections } from '../database/connectionPool'
+</script>
+
 <template>
   <dl class="agent-config-fields" aria-label="Agent 配置参数说明">
     <dt><code>listen</code></dt>
@@ -25,7 +29,9 @@
     <dt><code>database.allowedHosts</code></dt>
     <dd>限定目标，例如 <code>["db.lan:3306","127.0.0.1:5432"]</code>，空列表允许所有可达目标。<code>readOnly</code> 用于防误操作，还应使用数据库只读账号。</dd>
     <dt><code>database.fileAccess</code></dt>
-    <dd>允许 H2、SQLite 和 DuckDB，包括内存库。仅限可信控制端。默认最多 6 个数据库连接，空闲 30 分钟回收，可通过 <code>maxSessions</code> 和 <code>idleMinutes</code> 调整。</dd>
+    <dd>允许 H2、SQLite 和 DuckDB，包括内存库。仅限可信控制端。</dd>
+    <dt><code>database.maxSessions</code> / <code>database.idleMinutes</code></dt>
+    <dd>所有控制端默认共用 {{ defaultDatabaseConnections }} 个物理连接名额。名额不足时按需释放可恢复的空闲连接。工作区默认空闲 30 分钟后断开。</dd>
     <dt><code>shell.enabled</code></dt>
     <dd>一键部署默认开启，手动部署默认关闭。配置 HTTPS 并启用后，可通过加密 WebSocket 打开原生终端和文件管理。终端使用 Agent 运行账户的权限。</dd>
     <dt><code>shell.directory</code></dt>

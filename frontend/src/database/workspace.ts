@@ -612,6 +612,11 @@ export function useWorkspace(session: Session) {
           const operation: Request = { action: nativeEngine(engine.value) && !write ? 'nativeRead' : action, sql, limit, timeout: timeout.value }
           if (mode === 'statement' && item.kind === 'table' && item.table &&
               !(engine.value === 'postgresql' && inTransaction)) {
+            // The worker validates a canonical quoted projection and target.
+            // Only replace the generated prefix, never user filter/order text.
+            const prefix = tableSQL(engine.value, item.table, applied.fields)
+            if (!sql.startsWith(prefix)) throw new Error('浏览语句与当前表结构不匹配，请刷新后重试')
+            operation.sql = tableSQL(engine.value, item.table, applied.fields, true) + sql.slice(prefix.length)
             Object.assign(operation, objectRequest(item.table), { action: 'browse' })
             if (engine.value !== 'postgresql') {
               const columns = item.description?.columns ?? []

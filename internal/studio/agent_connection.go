@@ -207,7 +207,7 @@ func (s *Studio) defaultAgentConfig(id, password string) (agentruntime.Config, e
 		TLSKeyFile:             "server.key",
 		ControllerCertificates: map[string]string{id: cert},
 		Shell:                  agentruntime.ShellConfig{Allowlist: map[string][]string{}},
-		Database:               agentruntime.DatabaseConfig{MaxSessions: 6, IdleMinutes: 30, AllowedHosts: []string{}},
+		Database:               agentruntime.DatabaseConfig{MaxSessions: agentruntime.DefaultDatabaseConnections, IdleMinutes: 30, AllowedHosts: []string{}},
 		AgentID:                id,
 		Password:               password,
 		Controllers:            map[string]string{},

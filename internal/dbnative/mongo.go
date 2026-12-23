@@ -68,6 +68,7 @@ func (m *mongoAdapter) run(ctx context.Context, q p.DBRequest, ro bool) (p.DBRes
 		return names(q, list), err
 	case "objects":
 		if q.ObjectType == "MONGO INFO" {
+			q.Catalog = ""
 			return names(q, []string{"buildInfo", "hello", "serverStatus"}), nil
 		}
 		var kind any = bson.D{{Key: "$in", Value: bson.A{"collection", "timeseries"}}}

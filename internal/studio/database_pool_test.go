@@ -3,12 +3,100 @@ package studio
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"build-studio/internal/agentruntime"
 	"build-studio/internal/agentwire"
 	p "build-studio/pkg/agentprotocol"
 )
+
+// Exercise both transports without a JDK or external service. A cursor keeps
+// its worker while the remaining workspaces rotate through the node budget.
+func TestDatabaseWorkspacePressure(t *testing.T) {
+	var queries atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			io.WriteString(w, `{"version":{"number":"8.17.3"},"cluster_name":"probe"}`)
+		case "/_search":
+			queries.Add(1)
+			io.WriteString(w, `{"hits":{"hits":[{"v":1},{"v":2}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	address := server.Listener.Addr().(*net.TCPAddr)
+	s, node, _ := databaseTestAgent(t, agentruntime.DatabaseConfig{Enabled: true, MaxSessions: 2})
+	for _, target := range []string{agentruntime.LocalDatabaseID, node} {
+		t.Run(target, func(t *testing.T) {
+			queries.Store(0)
+			limit := 2
+			if target == agentruntime.LocalDatabaseID {
+				limit = agentruntime.DefaultDatabaseConnections
+			}
+			run := func(id string, q p.DBRequest) p.DBResponse {
+				t.Helper()
+				res, err := s.DatabaseRun(t.Context(), id, q)
+				if err != nil {
+					t.Fatalf("operation %s: %v", q.Action, err)
+				}
+				return res
+			}
+			var ids []string
+			var cursor p.DBResponse
+			for i := range limit + 2 {
+				profile, err := s.DatabaseSave(t.Context(), DatabaseSettings{Profile: DatabaseProfile{
+					AgentID: target, Name: fmt.Sprintf("pool %d", i), Engine: "elasticsearch", DriverID: "elasticsearch@builtin",
+					Host: address.IP.String(), Port: address.Port,
+				}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				opened, err := s.DatabaseOpen(t.Context(), profile.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id := opened.SessionID
+				defer s.DatabaseClose(t.Context(), id)
+				ids = append(ids, id)
+				if i == 0 {
+					cursor = run(id, p.DBRequest{Action: "nativeRead", SQL: "GET /_search", Limit: 1})
+					if cursor.Cursor == "" {
+						t.Fatal("missing cursor")
+					}
+				}
+			}
+			count := 0
+			var idle string
+			for _, id := range ids {
+				conns := run(id, p.DBRequest{Action: "connections"}).Connections
+				count += len(conns)
+				if len(conns) == 0 {
+					idle = id
+				}
+			}
+			if count != limit || idle == "" || idle == ids[0] {
+				t.Fatalf("physical connections = %d, expected %d with the original cursor retained", count, limit)
+			}
+			fresh := run(idle, p.DBRequest{Action: "nativeRead", SQL: "GET /_search"})
+			if len(fresh.Rows) != 2 || fresh.WorkerID == cursor.WorkerID {
+				t.Fatal("cold workspace failed to resume independently")
+			}
+			next := run(ids[0], p.DBRequest{Action: "fetch", Cursor: cursor.Cursor})
+			if next.WorkerID != cursor.WorkerID || len(next.Rows) != 1 || queries.Load() != 2 {
+				t.Fatal("pagination lost or replayed an existing query")
+			}
+		})
+	}
+}
 
 func TestDatabaseOperationCancellation(t *testing.T) {
 	ctx, sid := t.Context(), p.ID()

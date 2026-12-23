@@ -9,7 +9,7 @@ import DbEngineIcon from './DbEngineIcon.vue'
 import SqlEditor from './SqlEditor.vue'
 import SqlCleanupButtons from './SqlCleanupButtons.vue'
 
-const props = defineProps<{ profile: Profile, scope?: string, canOpen?: boolean }>()
+const props = defineProps<{ profile: Profile, scope?: string, canOpen?: boolean, version?: string }>()
 const engine = computed(() => sqlEngine(props.profile))
 const emit = defineEmits<{ close: [], open: [item: Script] }>()
 const studio = useStudio()
@@ -31,6 +31,17 @@ function change(run: () => void) {
   if (busy.value) return
   if (!dirty.value) return run()
   confirm.value = { message: '当前脚本尚未保存，确定放弃修改？', action: '放弃修改', run }
+}
+function askClear() {
+  const target = draft.value
+  if (!target?.sql || busy.value) return
+  const before = target.sql
+  confirm.value = {
+    message: '确定清空编辑器？可撤销，已保存的脚本会保留。', action: '清空',
+    run: () => {
+      if (target === draft.value && target.sql === before) sqlEditor.value?.clear()
+    },
+  }
 }
 function proceed() {
   const next = confirm.value
@@ -133,11 +144,11 @@ onMounted(reload)
       <section v-if="draft">
         <div class="name">
           <el-input v-model="draft.name" class="script-name" maxlength="100" placeholder="输入脚本名称" aria-label="脚本名称" @keyup.enter="save" />
-          <SqlCleanupButtons v-if="!nativeEngine(engine)" :disabled="!draft.sql.trim()" :clean="sqlEditor?.cleanup" />
+          <SqlCleanupButtons :native="nativeEngine(engine)" :disabled="!draft.sql" :clean="sqlEditor?.cleanup" @clear="askClear" />
           <el-button text :disabled="!draft.sql" @click="copy(draft.sql)"><Copy :size="14" />复制</el-button>
           <el-button v-if="saved" text @click="duplicate">另存副本</el-button>
         </div>
-        <SqlEditor ref="sqlEditor" :engine="engine" :doc="draft" @change="draft.sql = $event" @save="save" @error="error = $event" />
+        <SqlEditor ref="sqlEditor" :engine="engine" :version="version" :doc="draft" @change="draft.sql = $event" @save="save" @error="error = $event" />
         <small class="truncate"><DbEngineIcon :engine="engine" :size="14" /> {{ dirty ? '未保存' : saved ? '已保存' : '新脚本' }} · {{ draft.scope || profile.name }} · 脚本正文在本机加密保存</small>
       </section>
       <small v-else>{{ busy ? '正在读取脚本…' : '请重新选择脚本' }}</small>

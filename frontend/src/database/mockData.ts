@@ -15,7 +15,7 @@ export const prompts: Partial<Record<Kind, string>> = {
 }
 
 function infer(engine: string, col: Column): Kind {
-  if (col.type.trim().toUpperCase() === 'UUID') return 'uuid'
+  if (col.type?.trim().toUpperCase() === 'UUID') return 'uuid'
   const type = paramType(col, engine)
   if (/^(UUID|UNIQUEIDENTIFIER)$/.test(type)) return 'uuid'
   if (/^(BOOL|BOOLEAN|BIT)$/.test(type) || col.jdbcType === 16) return 'boolean'

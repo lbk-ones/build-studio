@@ -39,13 +39,13 @@ function setup(engine, version = '', selected = []) {
 
 for (const engine of ['opengauss-b', 'gaussdb-b']) test(engine + ' add, index and rename target the current schema and guard unsupported names', () => {
   const { change, sql, invalid } = setup(engine, '7.0', ['owner'])
-  assert.equal(sql(), 'ALTER TABLE `app`.`orders` ADD COLUMN `memo` VARCHAR(128);')
+  assert.equal(sql(), 'ALTER TABLE app.orders ADD COLUMN memo VARCHAR(128);')
   change.kind = 'index'
   change.index.name = 'owner_idx'
-  assert.equal(sql(), 'CREATE INDEX `owner_idx` ON `app`.`orders` (`owner`);')
+  assert.equal(sql(), 'CREATE INDEX owner_idx ON app.orders (owner);')
   change.kind = 'rename'
   change.rename.to = 'assignee'
-  assert.equal(sql(), 'ALTER TABLE `app`.`orders` RENAME COLUMN `owner` TO `assignee`;')
+  assert.equal(sql(), 'ALTER TABLE app.orders RENAME COLUMN owner TO assignee;')
   change.rename.to = 'new`column'
   invalid(/反引号/)
 })
@@ -55,7 +55,8 @@ test('DM8 and GaussDB rename the original quoted column without requiring a new 
     const { change, sql } = setup(engine, '', ['owner'])
     change.kind = 'rename'
     change.rename.to = 'assignee'
-    assert.equal(sql(), 'ALTER TABLE "app"."orders" RENAME COLUMN "owner" TO "assignee";')
+    assert.equal(sql(), engine === 'dm' ? 'ALTER TABLE "app"."orders" RENAME COLUMN "owner" TO "assignee";' :
+      'ALTER TABLE app.orders RENAME COLUMN owner TO assignee;')
   }
 })
 
@@ -67,10 +68,10 @@ test('only an explicit standard template enables generic DDL preview, with metad
     target.standardTemplate = needsStandardTemplate(engine)
     change.kind = 'tableName'
     change.tableName = 'archive'
-    assert.match(sql(), /RENAME TO "archive";$/)
+    assert.match(sql(), /RENAME TO archive;$/)
     change.kind = 'rename'
     change.rename.to = 'buyer'
-    assert.match(sql(), /RENAME COLUMN "owner" TO "buyer";$/)
+    assert.match(sql(), /RENAME COLUMN owner TO buyer;$/)
     target.description.truncated = true
     invalid(/刷新/)
     target.readOnly = true
@@ -134,7 +135,7 @@ test('column types, numeric constraints, duplicate identifiers and defaults shar
   invalid(/非空/)
   f.mode = 'literal'
   f.value = "O'Brien"
-  assert.equal(sql(), "ALTER TABLE `store`.`orders` ADD COLUMN `memo` VARCHAR(32) NOT NULL DEFAULT 'O''Brien';")
+  assert.equal(sql(), "ALTER TABLE store.orders ADD COLUMN memo VARCHAR(32) NOT NULL DEFAULT 'O''Brien';")
   f.key = true
   invalid(/不支持/)
   f.key = false
@@ -144,11 +145,11 @@ test('column types, numeric constraints, duplicate identifiers and defaults shar
 
 test('Hive adds columns using ADD COLUMNS and excludes generic indices, IRIS qualifies by SQL schema', () => {
   const hive = setup('hive')
-  assert.equal(hive.sql(), 'ALTER TABLE `store`.`orders` ADD COLUMNS (`memo` STRING);')
+  assert.equal(hive.sql(), 'ALTER TABLE store.orders ADD COLUMNS (memo STRING);')
   hive.change.kind = 'index'
   hive.invalid(/索引/)
   const iris = setup('iris')
-  assert.equal(iris.sql(), 'ALTER TABLE "app"."orders" ADD COLUMN "memo" VARCHAR(128);')
+  assert.equal(iris.sql(), 'ALTER TABLE app.orders ADD COLUMN memo VARCHAR(128);')
 })
 
 test('dialect-specific ADD ordering, identifiers and values are deterministic', () => {
@@ -159,17 +160,17 @@ test('dialect-specific ADD ordering, identifiers and values are deterministic', 
   const mssql = setup('sqlserver')
   mssql.target.table.name = 'table]'
   Object.assign(mssql.change.field, { name: 'memo]', nullable: false, mode: 'literal', value: '测试' })
-  assert.equal(mssql.sql(), "ALTER TABLE [store].[app].[table]]] ADD [memo]]] NVARCHAR(128) NOT NULL DEFAULT N'测试';")
+  assert.equal(mssql.sql(), "ALTER TABLE store.app.[table]]] ADD [memo]]] NVARCHAR(128) NOT NULL DEFAULT N'测试';")
   const db2 = setup('db2')
   Object.assign(db2.change.field, { nullable: false, mode: 'literal', value: 'ok' })
   assert.equal(db2.sql(), `ALTER TABLE "app"."orders" ADD COLUMN "memo" VARCHAR(128) NOT NULL WITH DEFAULT 'ok';`)
-  assert.equal(setup('clickhouse').sql(), 'ALTER TABLE `store`.`orders` ADD COLUMN `memo` Nullable(String);')
+  assert.equal(setup('clickhouse').sql(), 'ALTER TABLE store.orders ADD COLUMN memo Nullable(String);')
   for (const engine of ['doris', 'starrocks']) {
     const { target, change, sql, invalid } = setup(engine)
     change.field.size = '120'
-    assert.equal(sql(), 'ALTER TABLE `app`.`store`.`orders` ADD COLUMN `memo` VARCHAR(120) NULL;')
+    assert.equal(sql(), 'ALTER TABLE app.store.orders ADD COLUMN memo VARCHAR(120) NULL;')
     target.table.schema = ''
-    assert.equal(sql(), 'ALTER TABLE `store`.`orders` ADD COLUMN `memo` VARCHAR(120) NULL;')
+    assert.equal(sql(), 'ALTER TABLE store.orders ADD COLUMN memo VARCHAR(120) NULL;')
     target.description.columns[0].primaryKey = false
     invalid(/原生 DDL/)
     target.ddl = { nativeDdl: true, ddl: 'AGGREGATE KEY (`id`)' }
@@ -178,7 +179,7 @@ test('dialect-specific ADD ordering, identifiers and values are deterministic', 
     assert.equal(changeIssue(target), '')
     change.kind = 'index'
     Object.assign(change.index, { name: 'idx_id', columns: ['id'] })
-    assert.equal(sql(), 'CREATE INDEX `idx_id` ON `store`.`orders` (`id`) USING ' + (engine === 'doris' ? 'INVERTED' : 'BITMAP') + ';')
+    assert.equal(sql(), 'CREATE INDEX idx_id ON store.orders (id) USING ' + (engine === 'doris' ? 'INVERTED' : 'BITMAP') + ';')
   }
 })
 
@@ -188,11 +189,11 @@ test('ordered index keys use only real eligible columns and cannot inject expres
   change.kind = 'index'
   const index = change.index
   index.name = 'ix"owners'
-  assert.equal(sql(), 'CREATE INDEX "ix""owners" ON "app"."orders" ("owner", "id");')
+  assert.equal(sql(), 'CREATE INDEX "ix""owners" ON app.orders (owner, id);')
   index.unique = true
   index.columns.reverse()
   assert.deepEqual(initial, ['owner', 'id'])
-  assert.equal(sql(), 'CREATE UNIQUE INDEX "ix""owners" ON "app"."orders" ("id", "owner");')
+  assert.equal(sql(), 'CREATE UNIQUE INDEX "ix""owners" ON app.orders (id, owner);')
   index.name = 'IDX_OWNER'
   invalid(/同名/)
   index.name = 'ix_owners'
@@ -213,7 +214,7 @@ test('ordered index keys use only real eligible columns and cannot inject expres
   target.description.columns[1].type = 'NVARCHAR(MAX)'
   invalid(/普通索引/)
   target.description.columns[1].type = 'NVARCHAR(128)'
-  assert.equal(sql(), 'CREATE UNIQUE INDEX [ix_owners] ON [store].[app].[orders] ([owner]);')
+  assert.equal(sql(), 'CREATE UNIQUE INDEX ix_owners ON store.app.orders (owner);')
 })
 
 test('rename checks server capabilities and validates source names against live metadata', () => {
@@ -261,19 +262,19 @@ for (const engine of ['doris', 'starrocks']) {
     assert.equal(changeIssue(target), '')
     change.kind = 'tableName'
     change.tableName = 'renamed'
-    assert.equal(sql(), 'ALTER TABLE `store`.`orders` RENAME `renamed`;')
+    assert.equal(sql(), 'ALTER TABLE store.orders RENAME renamed;')
     change.kind = 'tableComment'
     change.tableComment = "a'; DROP TABLE orders; --"
-    assert.equal(sql(), 'ALTER TABLE `store`.`orders` ' + (engine === 'doris' ? 'MODIFY COMMENT' : 'COMMENT =') +
+    assert.equal(sql(), 'ALTER TABLE store.orders ' + (engine === 'doris' ? 'MODIFY COMMENT' : 'COMMENT =') +
       " 'a''; DROP TABLE orders; --';")
     change.kind = 'comment'
     change.comment = "O'Brien"
-    assert.equal(sql(), "ALTER TABLE `store`.`orders` MODIFY COLUMN `owner` COMMENT 'O''Brien';")
+    assert.equal(sql(), "ALTER TABLE store.orders MODIFY COLUMN owner COMMENT 'O''Brien';")
     change.comment = ''
-    assert.equal(sql(), "ALTER TABLE `store`.`orders` MODIFY COLUMN `owner` COMMENT '';")
+    assert.equal(sql(), "ALTER TABLE store.orders MODIFY COLUMN owner COMMENT '';")
     change.kind = 'rename'
     change.rename.to = 'account'
-    assert.equal(sql(), 'ALTER TABLE `store`.`orders` RENAME COLUMN `owner` `account`;')
+    assert.equal(sql(), 'ALTER TABLE store.orders RENAME COLUMN owner account;')
     change.kind = 'type'
     invalid(/原生 DDL/)
     change.kind = 'add'
@@ -287,7 +288,7 @@ for (const engine of ['doris', 'starrocks']) {
     assert.equal(change.modify.size, '32')
     change.kind = 'type'
     change.modify.size = '80'
-    const prefix = 'ALTER TABLE `store`.`orders` MODIFY COLUMN `owner` '
+    const prefix = 'ALTER TABLE store.orders MODIFY COLUMN owner '
     assert.equal(sql(), prefix + 'VARCHAR(80) NOT NULL DEFAULT "A" COMMENT \'Owner\';')
     change.modify.size = '12'
     invalid(/扩大/)
@@ -320,9 +321,9 @@ for (const engine of ['doris', 'starrocks']) {
     invalid(/改为非空/)
     change.kind = 'type'
     change.modify.type = 'BIGINT'
-    assert.equal(sql(), 'ALTER TABLE `store`.`orders` MODIFY COLUMN `n` BIGINT NULL;')
+    assert.equal(sql(), 'ALTER TABLE store.orders MODIFY COLUMN n BIGINT NULL;')
     change.kind = 'drop'
-    assert.equal(sql(), 'ALTER TABLE `store`.`orders` DROP COLUMN `n`;')
+    assert.equal(sql(), 'ALTER TABLE store.orders DROP COLUMN n;')
     change.rename.from = 'id'
     invalid(/键列/)
     change.rename.from = 'n'
@@ -332,7 +333,7 @@ for (const engine of ['doris', 'starrocks']) {
     invalid(/分区/)
     target.ddl.ddl = original.replace('DUPLICATE KEY', 'AGGREGATE KEY').replace('`n` INT NULL', '`n` INT SUM NULL')
     change.kind = 'type'
-    assert.equal(sql(), 'ALTER TABLE `store`.`orders` MODIFY COLUMN `n` BIGINT SUM NULL;')
+    assert.equal(sql(), 'ALTER TABLE store.orders MODIFY COLUMN n BIGINT SUM NULL;')
     change.kind = 'add'
     invalid(/聚合/)
     change.kind = 'tableComment'
@@ -344,7 +345,7 @@ for (const engine of ['doris', 'starrocks']) {
     const { target, change, sql, invalid } = olapTarget(engine)
     change.kind = 'index'
     change.index.name = 'idx_owner'
-    const expected = 'CREATE INDEX `idx_owner` ON `store`.`orders` (`owner`) USING ' + (engine === 'doris' ? 'INVERTED' : 'BITMAP') + ';'
+    const expected = 'CREATE INDEX idx_owner ON store.orders (owner) USING ' + (engine === 'doris' ? 'INVERTED' : 'BITMAP') + ';'
     assert.equal(sql(), expected)
     change.index.unique = true
     invalid(/唯一/)
@@ -370,7 +371,7 @@ for (const engine of ['doris', 'starrocks']) {
     target.ddl.ddl = target.ddl.ddl.replace('UNIQUE KEY', 'AGGREGATE KEY')
     invalid(/键列/)
     change.index.columns = ['id']
-    assert.ok(sql().includes('(`id`) USING '))
+    assert.ok(sql().includes('(id) USING '))
   })
 }
 
@@ -428,26 +429,26 @@ test('PostgreSQL modifies one attribute at a time and quotes comments independen
   change.kind = 'type'
   invalid(/尚未更改/)
   change.modify.size = '120'
-  assert.equal(sql(), 'ALTER TABLE "app"."orders" ALTER COLUMN "owner" SET DATA TYPE VARCHAR(120);')
+  assert.equal(sql(), 'ALTER TABLE app.orders ALTER COLUMN owner SET DATA TYPE VARCHAR(120);')
   change.kind = 'nullable'
   invalid(/尚未更改/)
   change.modify.nullable = false
-  assert.equal(sql(), 'ALTER TABLE "app"."orders" ALTER COLUMN "owner" SET NOT NULL;')
+  assert.equal(sql(), 'ALTER TABLE app.orders ALTER COLUMN owner SET NOT NULL;')
   change.kind = 'default'
   Object.assign(change.modify, { mode: 'literal', value: "O'Brien" })
-  assert.equal(sql(), "ALTER TABLE \"app\".\"orders\" ALTER COLUMN \"owner\" SET DEFAULT 'O''Brien';")
+  assert.equal(sql(), "ALTER TABLE app.orders ALTER COLUMN owner SET DEFAULT 'O''Brien';")
   change.kind = 'comment'
-  assert.equal(sql(), 'COMMENT ON COLUMN "app"."orders"."owner" IS NULL;')
+  assert.equal(sql(), 'COMMENT ON COLUMN app.orders.owner IS NULL;')
   change.comment = "x'; DROP TABLE public.orders; --"
-  assert.equal(sql(), "COMMENT ON COLUMN \"app\".\"orders\".\"owner\" IS 'x''; DROP TABLE public.orders; --';")
+  assert.equal(sql(), "COMMENT ON COLUMN app.orders.owner IS 'x''; DROP TABLE public.orders; --';")
   target.description.message = '已省略全部字段注释'
   invalid(/未加载/)
   change.kind = 'tableComment'
   change.tableComment = '订单'
-  assert.equal(sql(), 'COMMENT ON TABLE "app"."orders" IS \'订单\';')
+  assert.equal(sql(), 'COMMENT ON TABLE app.orders IS \'订单\';')
   change.kind = 'tableName'
   change.tableName = 'new"orders'
-  assert.equal(sql(), 'ALTER TABLE "app"."orders" RENAME TO "new""orders";')
+  assert.equal(sql(), 'ALTER TABLE app.orders RENAME TO "new""orders";')
 })
 
 test('SQL Server switches between adding, updating and dropping extended properties and binds the procedure to the right catalog', () => {
@@ -455,13 +456,13 @@ test('SQL Server switches between adding, updating and dropping extended propert
   target.table.name = "O'Brien]"
   change.kind = 'rename'
   change.rename.to = '负责人'
-  assert.equal(sql(), "EXEC [store].sys.sp_rename @objname=N'[app].[O''Brien]]].[owner]', @newname=N'负责人', @objtype=N'COLUMN';")
+  assert.equal(sql(), "EXEC store.sys.sp_rename @objname=N'app.[O''Brien]]].owner', @newname=N'负责人', @objtype=N'COLUMN';")
   change.kind = 'tableName'
   change.tableName = 'new table'
-  assert.equal(sql(), "EXEC [store].sys.sp_rename @objname=N'[app].[O''Brien]]]', @newname=N'new table', @objtype=N'OBJECT';")
+  assert.equal(sql(), "EXEC store.sys.sp_rename @objname=N'app.[O''Brien]]]', @newname=N'new table', @objtype=N'OBJECT';")
   change.kind = 'tableComment'
   change.tableComment = '订单'
-  assert.match(sql(), /^EXEC \[store\]\.sys\.sp_addextendedproperty @name=N'MS_Description', @value=N'订单'/)
+  assert.match(sql(), /^EXEC store\.sys\.sp_addextendedproperty @name=N'MS_Description', @value=N'订单'/)
   assert.doesNotMatch(sql(), /level2/)
   change.kind = 'comment'
   const owner = Object.assign(target.description.columns[1], { type: 'nvarchar', size: 120, nullable: true, comment: 'previous' })
@@ -474,7 +475,7 @@ test('SQL Server switches between adding, updating and dropping extended propert
   change.kind = 'nullable'
   change.modify = fieldForChange('sqlserver', owner)
   change.modify.nullable = false
-  assert.match(sql(), /ALTER COLUMN \[owner\] NVARCHAR\(120\) NOT NULL;/)
+  assert.match(sql(), /ALTER COLUMN owner NVARCHAR\(120\) NOT NULL;/)
   owner.type = 'customType'
   invalid(/完整还原/)
   target.table.schema = ''

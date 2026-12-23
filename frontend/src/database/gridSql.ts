@@ -1,5 +1,5 @@
 import type { Cell, Column, DBObject } from './api'
-import { dialect, qualified, quote } from './dialect.ts'
+import { dialect, forceQuote, qualified, quote } from './dialect.ts'
 import { numericColumn, type GridSort, type SortDirection } from './grid.ts'
 
 // Only offer a SELECT list for unambiguous column names. Expressions remain
@@ -12,7 +12,7 @@ export function parseOrder(engine: string, clause: string, columns: Column[]): G
     if (!part) return
     const token = part[1]
     const raw = /^[\p{L}_$]/u.test(token)
-    let index = columns.findIndex(c => (raw ? c.name : quote(engine, c.name)) === token)
+    let index = columns.findIndex(c => (raw ? c.name : forceQuote(engine, c.name)) === token)
     if (raw && index < 0) {
       const matches = columns.flatMap((c, i) => c.name.toLowerCase() === token.toLowerCase() ? [i] : [])
       if (matches.length === 1) index = matches[0]
@@ -48,7 +48,7 @@ export function appliedOrder(engine: string, sql: string, columns: Column[]) {
   if (at < 0) return
   const clause = sql.slice(at + marker.length)
   for (let index = 0; index < columns.length; index++) {
-    const name = quote(engine, columns[index].name)
+    const name = /^["`\[]/.test(clause) ? forceQuote(engine, columns[index].name) : columns[index].name
     if (!clause.startsWith(name)) continue
     const match = /^\s+(ASC|DESC)(?:\s*,|$)/i.exec(clause.slice(name.length))
     if (match) return { index, direction: match[1].toUpperCase() as SortDirection }

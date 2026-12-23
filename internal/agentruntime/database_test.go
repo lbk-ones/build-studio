@@ -17,7 +17,7 @@ func TestDatabaseConfiguration(t *testing.T) {
 		t.Fatal("missing TLS accepted")
 	}
 	cfg.TLSCertFile, cfg.TLSKeyFile = "cert", "key"
-	if err := cfg.ValidateDatabase(); err != nil || cfg.Database.IdleMinutes != 30 || cfg.Database.MaxSessions != 6 {
+	if err := cfg.ValidateDatabase(); err != nil || cfg.Database.IdleMinutes != 30 || cfg.Database.MaxSessions != 12 {
 		t.Fatal(cfg.Database, err)
 	}
 	for _, db := range []DatabaseConfig{

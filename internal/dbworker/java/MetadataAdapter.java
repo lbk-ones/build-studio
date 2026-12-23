@@ -27,6 +27,7 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
                 objects = ObjectCatalog::postgres;
                 dependencies = Postgres::viewDependencies;
             }
+            case "opengauss","gaussdb","kingbase","vastbase" -> objects = ObjectCatalog::postgres;
             case "sqlite" -> {
                 catalogs = m -> m.select("PRAGMA database_list", row -> m.addCatalog(row.getString(2)));
                 tables = Metadata::sqliteTables;
@@ -48,7 +49,7 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
                     if (m.catalog.isEmpty() || m.schema.isEmpty()) throw new SQLException("请先选择目录和模式");
                     m.jdbcTables();
                 };
-                if (engine.equals("duckdb")) objects = ObjectCatalog::duckdb;
+                objects = engine.equals("duckdb") ? ObjectCatalog::duckdb : ObjectCatalog::trino;
             }
             case "oracle","dm" -> objects = ObjectCatalog::oracle;
             case "iris" -> {
@@ -134,7 +135,60 @@ record MetadataAdapter(String engine, Reader catalogs, Reader schemas, Reader ta
                 }
             }
         }
+        if (db.conn != null) filterOptional(db.conn,kinds);
         return kinds;
+    }
+
+    // Check version-dependent catalog sources with bounded probes. No
+    // database, schema, role or node list is fetched at connection time.
+    private void filterOptional(Connection conn, Set<String> kinds) {
+        if (kinds.contains("BUILTIN TYPE") && !DbSession.optional(() -> {
+            DatabaseMetaData driver = conn.getMetaData();
+            if (driver == null) return false;
+            try (ResultSet rows = driver.getTypeInfo()) {
+                return rows != null && rows.next();
+            }
+        },false)) kinds.remove("BUILTIN TYPE");
+        switch (engine) {
+            case "trino" -> {
+                // SHOW FUNCTIONS existed before the scoped FROM form.
+                if (!supports(conn,"SHOW FUNCTIONS FROM system.jdbc LIKE 'BuildStudioMetadataProbe'"))
+                    kinds.remove("FUNCTION");
+                if (!supports(conn,"SELECT node_id,node_version FROM system.runtime.nodes WHERE false"))
+                    kinds.remove("NODE");
+            }
+            case "clickhouse" -> {
+                if (!supports(conn,"SELECT name,type,database FROM system.dictionaries WHERE 0"))
+                    kinds.remove("DICTIONARY");
+                if (!supports(conn,"SELECT name FROM system.disks WHERE 0")) kinds.remove("DISK");
+            }
+            case "opengauss","gaussdb","kingbase","vastbase" -> {
+                // Check the three sources in one round trip. A missing view
+                // must not suppress other, independently readable catalogs.
+                Set<String> readable = new HashSet<>();
+                try (Statement stmt = conn.createStatement(); ResultSet rows = stmt.executeQuery("""
+                    SELECT c.relname FROM pg_catalog.pg_class c
+                      JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                     WHERE n.nspname='pg_catalog' AND c.relname IN ('pg_roles','pg_tablespace','pg_indexes')
+                       AND pg_catalog.has_table_privilege(c.oid,'SELECT')
+                    """)) {
+                    while (rows.next()) readable.add(rows.getString(1));
+                } catch (SQLException | UnsupportedOperationException unavailable) {
+                    readable.clear();
+                }
+                if (!readable.contains("pg_roles")) kinds.remove("ROLE");
+                if (!readable.contains("pg_tablespace")) kinds.remove("TABLESPACE");
+                if (!readable.contains("pg_indexes")) kinds.remove("INDEX");
+            }
+        }
+    }
+
+    private static boolean supports(Connection conn, String sql) {
+        return DbSession.optional(() -> {
+            try (Statement stmt = conn.createStatement(); ResultSet result = stmt.executeQuery(sql)) {
+                return result != null;
+            }
+        },false);
     }
 
     void filterVersion(Set<String> kinds, int major, int minor) {

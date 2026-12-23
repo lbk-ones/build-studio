@@ -1,4 +1,5 @@
 import { engineTemplate } from './engineTemplate.ts'
+import { nativeTemplates } from './nativeTemplates.ts'
 
 // The toolbar and completion popup use the same CodeMirror snippets. The
 // first placeholder is selected after insertion. Tab advances to the next one.
@@ -173,9 +174,9 @@ const native: Record<string, SQLTemplate[]> = {
   gbase: [{ label: 'firstrows', detail: '查询前 100 行', text: 'SELECT FIRST 100 * FROM ${table_name};' }],
   shenzhou: [{ label: 'allrows', detail: '按字段排序', text: 'SELECT * FROM ${table_name} ORDER BY ${id} DESC;' }],
 }
-export function templatesFor(engine: string) {
+export function templatesFor(engine: string, version = '', catalog = '') {
   const { snippets, omitUpdate, protocol } = engineTemplate(engine)
-  if (protocol === 'builtin') return []
+  if (protocol === 'builtin') return nativeTemplates(engine, version, catalog)
   const general = omitUpdate ? common.filter(t => t.label !== 'upd') : common
   return [...(native[snippets] ?? []), ...general]
 }

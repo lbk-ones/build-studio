@@ -3,27 +3,28 @@ import { computed } from 'vue'
 import { Keyboard } from 'lucide-vue-next'
 import { mod, alt } from './sqlShortcuts'
 
-const props = defineProps<{ connected: boolean, expand: boolean }>()
+const props = defineProps<{ connected: boolean, expand: boolean, native?: boolean }>()
 const shortcuts = computed(() => [
   ...(props.connected ? [
-    { label: '运行当前语句或选区', keys: [mod, 'Enter'] },
-    { label: '运行整个脚本', keys: [mod, 'Shift', 'Enter'] },
+    { label: props.native ? '运行命令或选区' : '运行当前语句或选区', keys: [mod, 'Enter'] },
+    ...(!props.native ? [{ label: '运行整个脚本', keys: [mod, 'Shift', 'Enter'] },
+      { label: '侧栏预览表结构', keys: [mod, 'Shift', 'O'] }] : []),
     { label: '查找工作区标签', keys: [mod, 'P'] },
-    { label: '侧栏预览表结构', keys: [mod, 'Shift', 'O'] },
   ] : []),
   { label: '代码补全', keys: ['Ctrl', '空格'], alternative: [alt, '/'] },
-  { label: '格式化选区或脚本', keys: [mod, 'Shift', 'F'] },
+  { label: '填写下一个模板参数', keys: ['Tab'] },
+  ...(!props.native ? [{ label: '格式化选区或脚本', keys: [mod, 'Shift', 'F'] }] : []),
   { label: '保存脚本', keys: [mod, 'S'] },
   { label: '查找与替换', keys: [mod, 'F'] },
   { label: '在下方插入新行', keys: ['Shift', 'Enter'] },
-  ...(props.expand ? [{ label: '在 * 旁展开字段', keys: [alt, 'Enter'] }] : []),
-  { label: props.connected ? '查看结构或跳转到定义' : '跳转到定义或同名处', keys: [mod, '单击名称'] },
+  ...(props.expand && !props.native ? [{ label: '在 * 旁展开字段', keys: [alt, 'Enter'] }] : []),
+  ...(!props.native ? [{ label: props.connected ? '查看结构或跳转到定义' : '跳转到定义或同名处', keys: [mod, '单击名称'] }] : []),
   { label: '调整编辑器字号', keys: [mod, '滚轮'] },
 ])
 </script>
 
 <template>
-  <aside class="sql-hints" aria-label="SQL 编辑器快捷键">
+  <aside class="sql-hints" :aria-label="native ? '命令编辑器快捷键' : 'SQL 编辑器快捷键'">
     <div class="guide">
       <div class="caption"><Keyboard :size="15" />常用快捷键</div>
       <div class="shortcuts">

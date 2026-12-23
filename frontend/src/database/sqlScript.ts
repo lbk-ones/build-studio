@@ -404,7 +404,8 @@ export function sqlEscapeEdits(text: string, language: EditorLanguage, ranges: r
   return edits
 }
 
-export function sqlIdentifierQuoteEdits(text: string, language: EditorLanguage, ranges?: readonly Span[]): Edit[] {
+export function sqlIdentifierQuoteEdits(text: string, language: EditorLanguage, ranges?: readonly Span[],
+    allow?: (name: string, from: number, to: number) => boolean): Edit[] {
   const edits: Edit[] = []
   if (!/["`\[]/.test(text) || ranges?.length === 0) return edits
   const selected = containingRange(text, ranges)
@@ -412,7 +413,8 @@ export function sqlIdentifierQuoteEdits(text: string, language: EditorLanguage, 
     ? /^(?:##?)?[\p{L}_][\p{L}\p{M}\p{N}_$#]*$/u : /^[\p{L}_][\p{L}\p{M}\p{N}_$]*$/u
   scanSQL(text, language, undefined, { quotedName(from, to) {
     // Leave names with whitespace, embedded delimiters or dots quoted.
-    if (!selected(from, to) || !plain.test(text.slice(from + 1, to - 1))) return
+    const name = text.slice(from + 1, to - 1)
+    if (!selected(from, to) || !plain.test(name) || (allow && !allow(name, from, to))) return
     // Edit only the delimiters so a caret inside a name stays on that letter.
     // Keep adjacent tokens separate in compact SQL such as SELECT[id]FROM[t].
     edits.push({ from, to: from + 1, insert: namePart.test(text[from - 1] ?? '') ? ' ' : '' },

@@ -1,5 +1,9 @@
 import type { ConnectionInfo, PoolSettings, Request } from './api'
 
+// Matches the local executor and a newly configured Agent. Connected nodes
+// advertise their actual physical budget through the database policy.
+export const defaultDatabaseConnections = 12
+
 export const poolFields = [
   { key: 'maxConnections', label: '最大连接数', unit: '个', initial: 5, max: 12 },
   { key: 'idleMinutes', label: '空闲回收', unit: '分钟', initial: 5, max: 60 },

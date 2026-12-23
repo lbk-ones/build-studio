@@ -50,7 +50,7 @@ test('SQL Server always stays in the current database, and identifier punctuatio
   assert.ok(sql.includes('NULL AS [a]]b]'))
   assert.doesNotMatch(sql, /\[shop\]|\bGO\b|\bUSE\b/i)
   assert.equal(splitSQL(sql, 'transactsql').length, 1)
-  assert.ok(buildViewDDL('mysql', table, fields, 'v\x60x').sql.includes('CREATE VIEW \x60shop\x60.\x60v\x60\x60x\x60 AS'))
+  assert.ok(buildViewDDL('mysql', table, fields, 'v\x60x').sql.includes('CREATE VIEW shop.\x60v\x60\x60x\x60 AS'))
 })
 
 test('invalid data cannot yield partial DDL and generated names respect identifier limits', () => {

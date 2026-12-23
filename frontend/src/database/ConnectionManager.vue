@@ -16,6 +16,7 @@ const failure = ref('')
 const notice = ref('')
 const workers = shallowRef<ConnectionInfo[]>([])
 const limit = ref(0)
+const resetRequired = ref(false)
 const pending = shallowRef<{ action: PoolAction; item: ConnectionInfo }>()
 const command = computed(() => pending.value && !failure.value &&
   poolCommand(pending.value.action, pending.value.item, workers.value))
@@ -48,6 +49,7 @@ async function refresh() {
     if (rev !== revision) return
     workers.value = result.connections ?? []
     limit.value = result.maxConnections ?? 0
+    resetRequired.value = !!result.lostLanes?.length
     failure.value = ''
   } catch (error) {
     if (rev === revision) failure.value = errorText(error)
@@ -60,6 +62,7 @@ watch(open, (visible, _, cleanup) => {
   workers.value = []
   pending.value = undefined
   limit.value = 0
+  resetRequired.value = false
   notice.value = failure.value = ''
   loading.value = applying.value = false
   if (!visible) return
@@ -111,7 +114,11 @@ async function apply() {
       </header>
       <p v-if="failure" role="alert">{{ failure }}</p>
       <p v-if="notice" role="status">{{ notice }}</p>
-      <div v-if="!workers.length && !failure" class="empty">{{ loading ? '正在读取连接信息…' : '暂无物理连接' }}</div>
+      <div v-if="!workers.length && !failure" class="empty">
+        <template v-if="loading && !limit">正在读取连接信息…</template>
+        <template v-else-if="resetRequired">连接已中断，请核对事务和执行结果后重置连接。</template>
+        <template v-else>工作区已保留，当前未占用物理连接。下次操作时按需建立连接。</template>
+      </div>
       <section v-else class="rows" aria-label="当前工作区连接">
         <article v-for="item in workers" :key="item.workerId" :class="{ selected: pending?.item.workerId === item.workerId }">
           <div class="identity">

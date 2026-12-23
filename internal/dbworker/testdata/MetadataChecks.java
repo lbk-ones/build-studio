@@ -36,12 +36,41 @@ final class MetadataChecks {
                     });
                 default -> throw new SQLFeatureNotSupportedException();
             });
-        Set<String> kinds = new LinkedHashSet<>(List.of("TABLE","VIEW","FUNCTION","PROCEDURE"));
-        ObjectCatalog.filterJDBC(driver,kinds);
+        DbSession db = new DbSession();
+        db.conn = (Connection) Proxy.newProxyInstance(loader, new Class<?>[]{Connection.class},
+            (proxy,method,args) -> {
+                if (method.getName().equals("getMetaData")) return driver;
+                throw new SQLFeatureNotSupportedException();
+            });
+        String[] candidates = {"TABLE","VIEW","FUNCTION","PROCEDURE","BUILTIN TYPE"};
+        Set<String> kinds = MetadataAdapter.forEngine("generic").discover(db,candidates,"");
         if (!kinds.equals(Set.of("TABLE","PROCEDURE")))
             throw new AssertionError("partial JDBC catalog: "+kinds);
         if (MetadataAdapter.schemaSupported(driver))
             throw new AssertionError("schema-less JDBC driver advertised schemas");
+    }
+
+    // A missing catalog should affect only its own folder. Zero rows still
+    // indicate a valid source when the probe succeeds.
+    private static void optionalCatalogs() {
+        var loader = MetadataChecks.class.getClassLoader();
+        DbSession db = new DbSession();
+        db.conn = (Connection) Proxy.newProxyInstance(loader, new Class<?>[]{Connection.class},
+            (proxy,method,args) -> {
+                if (!method.getName().equals("createStatement")) throw new SQLFeatureNotSupportedException();
+                return Proxy.newProxyInstance(loader, new Class<?>[]{Statement.class}, (stmt,operation,params) -> {
+                    if (operation.getName().equals("close")) return null;
+                    if (!operation.getName().equals("executeQuery") || !params[0].toString().contains("system.disks"))
+                        throw new SQLException("access denied");
+                    return Proxy.newProxyInstance(loader, new Class<?>[]{ResultSet.class},
+                        (rows,op,values) -> op.getName().equals("next") ? false : null);
+                });
+            });
+        String[] candidates = {"TABLE","DICTIONARY","FUNCTION","DISK"};
+        Set<String> kinds = MetadataAdapter.forEngine("clickhouse").discover(db,candidates,"21.9.4");
+        if (!kinds.equals(Set.of("TABLE","DISK"))) throw new AssertionError("optional catalogs: "+kinds);
+        kinds = MetadataAdapter.forEngine("trino").discover(db,new String[]{"TABLE","NODE","FUNCTION"},"");
+        if (!kinds.equals(Set.of("TABLE"))) throw new AssertionError("denied catalogs: "+kinds);
     }
 
     private static void relationKinds() {
@@ -85,6 +114,7 @@ final class MetadataChecks {
         check("hive",2,3,"MATERIALIZED VIEW",false);
         check("hive",3,0,"MATERIALIZED VIEW",true);
         partialDriver();
+        optionalCatalogs();
         relationKinds();
     }
 }

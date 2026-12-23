@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import {
   Check, ChevronLeft, ChevronRight, Copy, DatabaseZap, FileCode2, Folder, FolderOpen, ListTree, LoaderCircle, Code2,
   FoldVertical, Info, LocateFixed, MousePointer2, RefreshCw, Search, Server, SquareSigma, Table2, TableProperties, View, X,
@@ -19,8 +19,8 @@ import ScopePicker from './ScopePicker.vue'
 import DbEngineIcon from './DbEngineIcon.vue'
 import { browserLevels, scopeSelection } from './scopeSelection'
 import { createFolders, listCatalogs, objectTree, scopePath, type Branch, type FolderState } from './objectTree'
-import TableDesigner from './TableDesigner.vue'
 
+const TableDesigner = defineAsyncComponent(() => import('./TableDesigner.vue'))
 const props = withDefaults(defineProps<{
   visible?: boolean
   initiallyCollapsed?: boolean
@@ -214,7 +214,7 @@ async function load(folder: FolderState, start = 0) {
     const objects = folder.relation ? response.objects.filter(item => directory(item) === folder.kind) : response.objects
     folder.entries = objects.map(item => catalogObject(levels.value, item, catalog.value.globalCategory(item.type)))
     folder.loaded = true
-    if (folder.relation && folder.owner) publishHints(folder.owner, objects)
+    if (folder.owner && (folder.relation || native)) publishHints(folder.owner, objects)
   } catch (error) {
     if (!current()) return
     // Older Agents may only discover an unsupported JDBC method when used.
@@ -285,10 +285,10 @@ async function reloadFolder(folder: FolderState) {
   const revision = serial
   hover.value = undefined
   folder.open = true
-  if (folder.relation) {
+  if (folder.relation || (native && folder.owner)) {
     completions.clear()
     for (const [key, hint] of hints) {
-      if (hint.owner === folder.owner && directory(hint.table) === folder.kind) hints.delete(key)
+      if (hint.owner === folder.owner && (native ? hint.table.type : directory(hint.table)) === folder.kind) hints.delete(key)
     }
     sendHints()
   }

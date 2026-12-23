@@ -6,6 +6,7 @@ import { agentConfigJSON, agentHTTPSAddress, agentPort, agentTags, databaseSetup
 import { api, copyText, errorText, useStudio, type AgentCertificate, type AgentDeployResult, type Credential } from '../studio'
 import Modal from './Modal.vue'
 import AgentConfigHelp from './AgentConfigHelp.vue'
+import { defaultDatabaseConnections } from '../database/connectionPool'
 
 const emit = defineEmits<{ close: [addedID: string] }>()
 const store = useStudio()
@@ -29,7 +30,7 @@ const shellEnabled = ref(true)
 const databaseEnabled = ref(false)
 const databaseFileAccess = ref(false)
 const databaseReadOnly = ref(false)
-const databaseMaxSessions = ref(6)
+const databaseMaxSessions = ref(defaultDatabaseConnections)
 const databaseIdleMinutes = ref(30)
 const databaseHosts = ref('')
 const database = computed(() => ({
@@ -231,7 +232,7 @@ async function retryTest() {
           <el-input v-model="databaseHosts" :disabled="!!busy || !!addedID" aria-label="允许的数据库目标"
             placeholder="限制目标，如 db:3306, pg:5432" clearable />
           <div class="form-grid">
-            <label>连接上限 <el-input-number v-model="databaseMaxSessions" :min="1" :max="32" :precision="0" :disabled="!!busy || !!addedID" size="small" /></label>
+            <label>物理连接上限 <el-input-number v-model="databaseMaxSessions" :min="1" :max="32" :precision="0" :disabled="!!busy || !!addedID" size="small" /></label>
             <label>空闲分钟 <el-input-number v-model="databaseIdleMinutes" :min="1" :max="1440" :precision="0" :disabled="!!busy || !!addedID" size="small" /></label>
           </div>
           <small v-if="databaseIssue" class="warning" role="alert">{{ databaseIssue }}</small>

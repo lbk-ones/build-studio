@@ -355,6 +355,7 @@ final class Metadata {
     }
 
     void addColumn(Column col) throws SQLException {
+        normalizeCharacterType(col);
         if (commentsOmitted) col.comment = null;
         int bytes = col.jsonBytes();
         if (bytes > budget && !commentsOmitted) {
@@ -756,6 +757,36 @@ final class Metadata {
     }
 
     private static final Pattern SIZE = Pattern.compile("\\(\\s*([0-9]{1,9})\\s*(?:,\\s*([0-9]{1,9})\\s*)?\\)");
+    private static final Pattern CHARACTER = Pattern.compile(
+        "(BPCHAR|CHAR|CHARACTER|NCHAR|NATIONAL CHAR(?:ACTER)?|N?VARCHAR|(?:NATIONAL )?CHAR(?:ACTER)? VARYING)" +
+        "(?:\\s*\\(\\s*([0-9]{1,9})\\s*\\))?", Pattern.CASE_INSENSITIVE);
+
+    // Some drivers (notably SQLite) return VARCHAR as the JDBC code for
+    // a declared CHAR. Prefer a specific declaration. Never infer fixed
+    // length from the width of a VARCHAR or from its current row values.
+    static void normalizeCharacterType(Column col) {
+        if (col.type == null || col.type.isBlank()) {
+            col.type = switch (col.jdbcType) {
+                case Types.CHAR -> "CHAR";
+                case Types.NCHAR -> "NCHAR";
+                case Types.VARCHAR -> "VARCHAR";
+                case Types.NVARCHAR -> "NVARCHAR";
+                default -> col.type;
+            };
+            return;
+        }
+        Matcher match = CHARACTER.matcher(col.type.strip());
+        if (!match.matches()) return;
+        String base = match.group(1).toUpperCase(Locale.ROOT);
+        boolean national = base.startsWith("N");
+        boolean varying = base.contains("VAR");
+        col.jdbcType = national ? (varying ? Types.NVARCHAR : Types.NCHAR)
+                                : (varying ? Types.VARCHAR : Types.CHAR);
+        if (match.group(2) != null) col.size = Integer.parseInt(match.group(2));
+        if (base.equals("BPCHAR") || base.contains("CHARACTER") || base.contains(" ")) {
+            col.type = JDBCType.valueOf(col.jdbcType).getName();
+        }
+    }
 
     static void readType(Column col) {
         String base = col.type == null ? "" : SqlText.baseType(col.type);
@@ -782,7 +813,7 @@ final class Metadata {
         };
         if (col.type == null || col.type.indexOf('(') < 0) return;
         switch (col.jdbcType) {
-            case Types.CHAR, Types.VARCHAR, Types.BINARY, Types.VARBINARY, Types.DECIMAL, Types.NUMERIC -> {
+            case Types.CHAR, Types.NCHAR, Types.VARCHAR, Types.NVARCHAR, Types.BINARY, Types.VARBINARY, Types.DECIMAL, Types.NUMERIC -> {
                 Matcher size = SIZE.matcher(col.type);
                 if (size.find()) {
                     col.size = Integer.parseInt(size.group(1));

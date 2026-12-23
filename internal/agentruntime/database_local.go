@@ -19,7 +19,7 @@ func NewLocalDatabase(ctx context.Context, root string, java func() (string, err
 	if err != nil {
 		return nil, err
 	}
-	policy := DatabaseConfig{Enabled: true, FileAccess: true, MaxSessions: 6, IdleMinutes: 30}
+	policy := DatabaseConfig{Enabled: true, FileAccess: true, MaxSessions: DefaultDatabaseConnections, IdleMinutes: 30}
 	return &DatabaseExecutor{
 		ctx: ctx, owner: LocalDatabaseID, root: root, drivers: drivers, policy: policy,
 		dbSlots: make(chan struct{}, policy.MaxSessions), dbDownloads: make(chan struct{}, 2),

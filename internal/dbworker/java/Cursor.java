@@ -46,6 +46,7 @@ final class Cursor implements PageSource {
             } catch (SQLException | UnsupportedOperationException ignored) {
                 column.nullable = true;
             }
+            Metadata.normalizeCharacterType(column);
             budget -= column.jsonBytes();
             if (budget <= 0) throw new SQLException("结果列信息过大，请缩小字段范围");
             columns.add(column);

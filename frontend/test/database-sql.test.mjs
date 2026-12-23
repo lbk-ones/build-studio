@@ -33,7 +33,7 @@ test('generated SQL uses the correct namespace and escapes each identifier', () 
     assert.equal(qualified(engine, table), '"s]ys"."t`""1"')
   }
   assert.equal(quote('sqlserver', 'a]b.c'), '[a]]b.c]')
-  assert.equal(tableSQL('sqlserver', table, ['name', 'count']), 'SELECT [name], [count] FROM [store.db].[s]]ys].[t`"1]')
+  assert.equal(tableSQL('sqlserver', table, ['name', 'count']), 'SELECT name, count FROM [store.db].[s]]ys].[t`"1]')
   assert.equal(qualified('sqlserver', { ...table, schema: '' }), '[store.db]..[t`"1]')
   assert.equal(dialect('openGauss').language, 'opengauss')
   assert.equal(dialect('postgresql').language, 'postgresql')
@@ -78,10 +78,10 @@ test('openGauss Dolphin sessions use schema-qualified backticks, two string deli
   for (const engine of ['opengauss', 'gaussdb']) {
     const b = sqlEngine(engine, 'B')
     assert.equal(b, engine + '-b')
-    assert.equal(tableSQL(b, table, ['name']), 'SELECT `name` FROM `biz`.`orders`')
+    assert.equal(tableSQL(b, table, ['name']), 'SELECT name FROM biz.orders')
     for (const mode of ['A', 'PG', '', undefined]) {
       assert.equal(sqlEngine(engine, mode), engine)
-      assert.equal(qualified(sqlEngine(engine, mode), table), '"biz"."orders"')
+      assert.equal(qualified(sqlEngine(engine, mode), table), 'biz.orders')
     }
     const language = dialect(b).language
     const input = statements.join(';\n') + ';'
@@ -206,12 +206,12 @@ test('comments, quotes and dollar-quoted functions stay intact', () => {
 test('foreign key navigation keeps the source namespace unless JDBC supplies a referenced one', () => {
   const table = { catalog: 'sales', schema: 'shop', name: 'orders' }
   const same = referencedTable(table, { table: 'users', catalog: '', schema: '' })
-  assert.equal(qualified('opengauss', same), '"shop"."users"')
-  assert.equal(qualified('sqlite', same), '`sales`.`users`')
+  assert.equal(qualified('opengauss', same), 'shop.users')
+  assert.equal(qualified('sqlite', same), 'sales.users')
   const other = referencedTable(table, { table: 'names', catalog: 'shared', schema: 'dbo' })
-  assert.equal(qualified('sqlserver', other), '[shared].[dbo].[names]')
+  assert.equal(qualified('sqlserver', other), 'shared.dbo.names')
   const noSchema = referencedTable(table, { table: 'names', catalog: 'shared', schema: '' })
-  assert.equal(qualified('sqlserver', noSchema), '[shared]..[names]')
+  assert.equal(qualified('sqlserver', noSchema), 'shared..names')
 })
 
 test('MySQL delimiter, executable comments and escaped quotes', () => {

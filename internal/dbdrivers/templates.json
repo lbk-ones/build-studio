@@ -182,26 +182,30 @@
   },
   "folders": {
     "relations": [],
-    "duckdb": ["INDEX", "SEQUENCE", "FUNCTION"],
-    "generic": ["FUNCTION", "PROCEDURE"],
-    "routines": ["FUNCTION", "PROCEDURE", "TRIGGER"],
-    "pg": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
+    "duckdb": ["INDEX", "SEQUENCE", "FUNCTION", "EXTENSION"],
+    "trino": ["FUNCTION", "NODE"],
+    "generic": ["FUNCTION", "PROCEDURE", "BUILTIN TYPE"],
+    "routines": ["FUNCTION", "PROCEDURE", "TRIGGER", "BUILTIN TYPE"],
+    "pg": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "ROLE", "TABLESPACE"],
     "postgresql": ["FOREIGN TABLE", "MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "TYPE", "EXTENSION", "ROLE", "TABLESPACE"],
     "mysql": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "INDEX", "CHARACTER SET", "COLLATION"],
     "mariadb": ["FUNCTION", "PROCEDURE", "TRIGGER", "EVENT", "SEQUENCE", "INDEX", "CHARACTER SET", "COLLATION"],
     "tidb": ["SEQUENCE", "CHARACTER SET", "COLLATION"],
+    "oceanbase": ["FUNCTION", "PROCEDURE", "TRIGGER", "INDEX", "CHARACTER SET", "COLLATION"],
     "sqlite": ["INDEX", "TRIGGER", "COLLATION"],
     "h2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "ROLE"],
-    "dm": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "SEQUENCE", "SYNONYM", "TYPE", "INDEX"],
+    "dm": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "SEQUENCE", "SYNONYM", "TYPE", "INDEX", "USER", "ROLE", "TABLESPACE"],
     "oracle": ["MATERIALIZED VIEW", "FUNCTION", "PROCEDURE", "TRIGGER", "PACKAGE", "PACKAGE BODY", "SEQUENCE", "SYNONYM", "TYPE", "INDEX", "DATABASE LINK", "USER", "ROLE", "TABLESPACE"],
     "sqlserver": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "SYNONYM", "INDEX", "DATABASE ROLE", "SERVER ROLE"],
-    "db2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE"],
-    "analytical": ["MATERIALIZED VIEW", "FUNCTION"],
+    "db2": ["FUNCTION", "PROCEDURE", "TRIGGER", "SEQUENCE", "INDEX", "DATABASE ROLE", "TABLESPACE"],
+    "clickhouse": ["MATERIALIZED VIEW", "DICTIONARY", "FUNCTION", "DISK"],
+    "hive": ["MATERIALIZED VIEW", "FUNCTION", "ROLE"],
     "catalogDatabase": ["MATERIALIZED VIEW", "FUNCTION", "ROLE"]
   },
   "engines": [
     {
       "id": "generic",
+      "globals": { "BUILTIN TYPE": "server" },
       "scope": "catalogSchema",
       "name": "标准通用 JDBC",
       "aliases": "通用数据库 standard ansi universal custom 自定义",
@@ -282,6 +286,7 @@
     },
     {
       "id": "duckdb",
+      "globals": { "EXTENSION": "server" },
       "scope": "catalogs",
       "name": "DuckDB",
       "protocol": "duckdb",
@@ -305,13 +310,14 @@
     },
     {
       "id": "trino",
+      "globals": { "NODE": "server" },
       "scope": "catalogs",
       "name": "Trino",
       "protocol": "trino",
       "dialect": "trino",
       "keywords": "CATALOGS SCHEMAS UNNEST ORDINALITY TRY_CAST APPROX_DISTINCT",
       "types": "ARRAY MAP ROW IPADDRESS JSON UUID VARBINARY",
-      "folders": "relations",
+      "folders": "trino",
       "snippets": "trino",
       "analytical": true,
       "label": "目录 / 模式",
@@ -448,6 +454,7 @@
     },
     {
       "id": "db2",
+      "globals": { "DATABASE ROLE": "database", "TABLESPACE": "storage" },
       "scope": "databaseSchema",
       "name": "IBM Db2",
       "protocol": "db2",
@@ -550,6 +557,7 @@
     },
     {
       "id": "opengauss",
+      "globals": { "ROLE": "server", "TABLESPACE": "storage" },
       "scope": "databaseSchema",
       "name": "openGauss",
       "aliases": "openguass",
@@ -580,11 +588,11 @@
     {
       "id": "clickhouse",
       "scope": "database",
-      "globals": { "FUNCTION": "server" },
+      "globals": { "FUNCTION": "server", "DISK": "storage" },
       "name": "ClickHouse",
       "protocol": "clickhouse",
       "dialect": "clickhouse",
-      "folders": "analytical",
+      "folders": "clickhouse",
       "snippets": "clickhouse",
       "analytical": true,
       "omitUpdate": true,
@@ -603,12 +611,13 @@
     },
     {
       "id": "hive",
+      "globals": { "ROLE": "server" },
       "scope": "database",
       "name": "Apache Hive",
       "aliases": "hiveserver2 hs2",
       "protocol": "hive",
       "dialect": "hive",
-      "folders": "analytical",
+      "folders": "hive",
       "snippets": "hive",
       "analytical": true,
       "omitUpdate": true,
@@ -632,6 +641,7 @@
     },
     {
       "id": "iris",
+      "globals": { "BUILTIN TYPE": "server" },
       "scope": "container",
       "name": "InterSystems IRIS",
       "aliases": "intersystems irisdb",
@@ -657,6 +667,7 @@
     },
     {
       "id": "dm",
+      "globals": { "USER": "server", "ROLE": "server", "TABLESPACE": "storage" },
       "scope": "schema",
       "name": "达梦 DM",
       "protocol": "dm",
@@ -678,6 +689,7 @@
     },
     {
       "id": "kingbase",
+      "globals": { "ROLE": "server", "TABLESPACE": "storage" },
       "scope": "databaseSchema",
       "name": "人大金仓",
       "aliases": "kingbasees",
@@ -700,6 +712,7 @@
     },
     {
       "id": "gbase",
+      "globals": { "BUILTIN TYPE": "server" },
       "scope": "databaseSchema",
       "name": "南大通用 GBase 8s",
       "protocol": "gbase",
@@ -721,6 +734,7 @@
     },
     {
       "id": "shenzhou",
+      "globals": { "BUILTIN TYPE": "server" },
       "scope": "databaseSchema",
       "name": "神舟通用 Oscar",
       "aliases": "神通 shentong",
@@ -743,6 +757,7 @@
     },
     {
       "id": "vastbase",
+      "globals": { "ROLE": "server", "TABLESPACE": "storage" },
       "scope": "databaseSchema",
       "name": "海量 Vastbase",
       "aliases": "海量数据",
@@ -765,11 +780,12 @@
     },
     {
       "id": "oceanbase",
+      "globals": { "CHARACTER SET": "server", "COLLATION": "server" },
       "scope": "database",
       "name": "OceanBase",
       "protocol": "oceanbase",
       "dialect": "mysql",
-      "folders": "routines",
+      "folders": "oceanbase",
       "snippets": "mysql",
       "drivers": [
         {
@@ -786,6 +802,7 @@
     },
     {
       "id": "gaussdb",
+      "globals": { "ROLE": "server", "TABLESPACE": "storage" },
       "scope": "databaseSchema",
       "name": "GaussDB",
       "protocol": "postgresql",

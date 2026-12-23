@@ -23,7 +23,8 @@ func (h *httpAdapter) openInflux(ctx context.Context) (p.DBResponse, error) {
 		return p.DBResponse{}, errors.New("此连接支持 InfluxDB 1.x 和 2.x")
 	}
 	h.v2 = strings.HasPrefix(version, "2.")
-	res := information("InfluxDB", version, h.database, "MEASUREMENT")
+	res := information("InfluxDB", version, h.database, "MEASUREMENT", "INFLUX INFO")
+	res.Metadata.Globals = map[string]string{"INFLUX INFO": "server"}
 	if h.v2 {
 		res.Metadata.Namespaces[0].Kind = "BUCKET"
 		if h.user == "" || h.password == "" {
@@ -40,6 +41,13 @@ func (h *httpAdapter) openInflux(ctx context.Context) (p.DBResponse, error) {
 
 func (h *httpAdapter) influx(ctx context.Context, q p.DBRequest, ro bool) (p.DBResponse, error) {
 	var res p.DBResponse
+	if q.Action == "objects" && q.ObjectType == "INFLUX INFO" {
+		q.Catalog = ""
+		if h.v2 {
+			return names(q, []string{"buckets()"}), nil
+		}
+		return names(q, []string{"SHOW DIAGNOSTICS", "SHOW STATS"}), nil
+	}
 	if q.Catalog == "" {
 		q.Catalog = h.database
 	}
@@ -99,7 +107,7 @@ func (h *httpAdapter) influx(ctx context.Context, q p.DBRequest, ro bool) (p.DBR
 	}
 	if h.v2 {
 		if !readFlux(sql) {
-			return res, errors.New("请使用 from 开头的只读 Flux 管道，或 WRITE 加行协议数据")
+			return res, errors.New("请使用 buckets()、from 开头的只读 Flux 管道，或 WRITE 加行协议数据")
 		}
 		return h.flux(ctx, q)
 	}
@@ -113,6 +121,9 @@ var fluxString = regexp.MustCompile("\"([^\"\\\\]|\\\\.)*\"")
 var fluxUnsafe = regexp.MustCompile(`\b(to|import|option|die|experimental|http)\b`)
 
 func readFlux(sql string) bool {
+	if sql == "buckets()" {
+		return true
+	}
 	if !strings.HasPrefix(sql, "from(") || strings.Contains(sql, "${") {
 		return false
 	}

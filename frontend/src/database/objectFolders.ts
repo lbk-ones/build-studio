@@ -5,7 +5,8 @@ import { previewType } from './structurePreview.ts'
 export { relationKind as relationFolder } from './metadata.ts'
 
 const labels = {
-  COLLECTION: '集合', 'MONGO VIEW': '视图', 'MONGO INFO': '实例信息', KEY: '键', 'REDIS INFO': '运行信息',
+  COLLECTION: '集合', 'MONGO VIEW': '视图', 'MONGO INFO': '实例信息', KEY: '键', 'REDIS INFO': '运行信息', 'INFLUX INFO': '实例信息',
+  'BUILTIN TYPE': '内置数据类型', DICTIONARY: '字典', DISK: '磁盘',
   'ES INDEX': '索引', ALIAS: '别名', NODE: '节点', MEASUREMENT: '测量', 'RETENTION POLICY': '保留策略',
   TABLE: '表', VIEW: '视图', 'MATERIALIZED VIEW': '物化视图', 'FOREIGN TABLE': '外部表',
   FUNCTION: '函数', PROCEDURE: '存储过程', TRIGGER: '触发器', SEQUENCE: '序列',

@@ -20,7 +20,16 @@ export function previewTables(local: DBObject[], remote: DBObject[], text: strin
   return groups.flat()
 }
 
-export function previewType({ type, size, scale }: Column) {
+// Older Agents can return the JDBC code alone or the vendor's alias.
+export function columnType({ type, jdbcType }: Pick<Column, 'type' | 'jdbcType'>) {
+  if (!type?.trim()) return ({ 1: 'CHAR', '-15': 'NCHAR', 12: 'VARCHAR', '-9': 'NVARCHAR' } as Record<number, string>)[jdbcType] || ''
+  return type.replace(/^(BPCHAR|CHARACTER|NATIONAL CHAR(?:ACTER)?)( VARYING)?(?=\s*\(|$)/i,
+    (_, base, varying) => (/^N/i.test(base) ? 'N' : '') + (varying ? 'VARCHAR' : 'CHAR'))
+}
+
+export function previewType(column: Column) {
+  const { size, scale } = column
+  const type = columnType(column)
   if (size > 0 && Number.isInteger(size)) {
     if (/^(DECIMAL(?:V[23])?|NUMERIC|NUMBER|DEC|FIXED)$/i.test(type) && scale != null &&
         Number.isInteger(scale) && scale >= 0 && scale <= size) return `${type}(${size},${scale})`

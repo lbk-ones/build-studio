@@ -26,8 +26,7 @@ test('every shared template has valid editor, driver, snippet and folder referen
       assert.deepEqual(groups.map(g => g.kind), kinds, key)
       assert.ok(groups.every(g => g.label && !(g.global && g.relation)), key)
       assert.ok(objectFolders(key).every(f => f.label), key)
-      if (preset.protocol === 'builtin') assert.deepEqual(templatesFor(key), [], key)
-      else assert.ok(templatesFor(key).length > 5, key)
+      assert.ok(templatesFor(key).length > 5, key)
     }
   }
   for (const d of known) {
@@ -52,7 +51,7 @@ test('DuckDB and Trino retain qualified catalogs, schemas and JDBC connection mo
     const address = parseJdbc(url, catalog)
     assert.equal(address.database, expected)
     assert.equal(formatJdbc(address, address.driver), url)
-    assert.equal(qualified(address.driver.engine, { catalog: 'tpch', schema: 'tiny', name: 'orders' }), '"tpch"."tiny"."orders"')
+    assert.equal(qualified(address.driver.engine, { catalog: 'tpch', schema: 'tiny', name: 'orders' }), 'tpch.tiny.orders')
   }
   for (const url of ['jdbc:duckdb:http://host/file', 'jdbc:trino://host/a/b/c', 'jdbc:trino://host/../b',
     'jdbc:trino://host/a?SSL=true&SSLVerification=NONE']) assert.throws(() => parseJdbc(url, catalog))
@@ -69,7 +68,7 @@ test('generic chooser recognizes registered protocols and keeps a fixed selectio
   assert.equal(formatJdbc(fields, fields.driver), 'jdbc:demo://host:1234/store')
   assert.equal(connectionTemplate('generic', custom).tls, undefined)
   assert.deepEqual(objectFolders('generic').map(x => x.kind), ['TABLE','VIEW','FUNCTION','PROCEDURE'])
-  assert.equal(qualified('generic', { catalog: 'db', schema: 'Data', name: 'Book"s' }), '"Data"."Book""s"')
+  assert.equal(qualified('generic', { catalog: 'db', schema: 'Data', name: 'Book"s' }), 'Data."Book""s"')
   for (const address of ['jdbc:demo://db/x?password=foo', 'jdbc:demo://db/x?ssl=true', 'jdbc:demo://db/a/b', 'jdbc:demo://db/x;INIT=anything', 'jdbc:other://db/x'])
     assert.throws(() => parseJdbc(address, catalog))
 })
@@ -79,7 +78,7 @@ test('generic connections preserve protocol-specific options, quoting, compatibi
   const profile = { engine: 'generic', driverId: sqlserver.driver.id }
   assert.equal(sqlserver.database, 'demo_schema')
   assert.equal(dialect(sqlEngine(profile)).language, 'transactsql')
-  assert.equal(qualified(sqlEngine(profile), { catalog: 'a', schema: 'dbo', name: 'event' }), '[a].[dbo].[event]')
+  assert.equal(qualified(sqlEngine(profile), { catalog: 'a', schema: 'dbo', name: 'event' }), 'a.dbo.event')
   assert.equal(connectionMatches(profile, 'mssql'), true)
   assert.match(connectionEngineName(profile), /SQL Server/)
   assert.equal(sqlEngine({ ...profile, driverId: 'gaussdb@custom' }, 'B'), 'gaussdb-b')

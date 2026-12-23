@@ -205,7 +205,25 @@ func (h *DatabaseExecutor) install(ctx context.Context, driverID string, progres
 	return err
 }
 
-var errSlots = errors.New("数据库物理连接已达上限，请释放空闲连接")
+var errSlots = errors.New("数据库物理连接已达上限")
+
+// All dials, including reactivation and pinned sessions, share the same
+// physical budget. A competing request may claim a released slot first.
+func (h *DatabaseExecutor) reserveSlot(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		select {
+		case h.dbSlots <- struct{}{}:
+			return nil
+		default:
+		}
+		if !h.reclaimSpare() && len(h.dbSlots) == cap(h.dbSlots) {
+			return fmt.Errorf("%w（%d 个），暂无可回收的空闲连接，请关闭不用的结果页、独立连接或工作区", errSlots, cap(h.dbSlots))
+		}
+	}
+}
 
 // dial revalidates the endpoint, JARs, and local file policy on every new
 // physical connection, including replacements after a worker exits.
@@ -214,26 +232,8 @@ func (h *DatabaseExecutor) dial(ctx context.Context, e agentwire.DatabaseEndpoin
 	if len(e.User) > 512 || len(e.Password) > 8192 || strings.ContainsRune(e.User, 0) || len(e.Database) > 1024 {
 		return nil, empty, errors.New("数据库、账号或密码格式无效")
 	}
-	select {
-	case h.dbSlots <- struct{}{}:
-	default:
-		return nil, empty, errSlots
-	}
-	retained := false
-	defer func() {
-		if !retained {
-			<-h.dbSlots
-		}
-	}()
 	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-	driver, err := h.drivers.Resolve(ctx, e.DriverID)
-	if err != nil {
-		return nil, empty, err
-	}
-	if driver.Engine != e.Engine {
-		return nil, empty, errors.New("驱动与数据库类型不匹配")
-	}
 	cert, err := agentwire.DatabaseCertificate(e.TrustedCertificate, e.SSL, e.Host)
 	if err != nil {
 		return nil, empty, err
@@ -242,6 +242,24 @@ func (h *DatabaseExecutor) dial(ctx context.Context, e agentwire.DatabaseEndpoin
 	database, err := h.target(e)
 	if err != nil {
 		return nil, empty, err
+	}
+	// Reject denied targets before eviction. Take a slot before hashing
+	// driver JARs so queued requests never repeat that work on every poll.
+	if err := h.reserveSlot(ctx); err != nil {
+		return nil, empty, err
+	}
+	retained := false
+	defer func() {
+		if !retained {
+			<-h.dbSlots
+		}
+	}()
+	driver, err := h.drivers.Resolve(ctx, e.DriverID)
+	if err != nil {
+		return nil, empty, err
+	}
+	if driver.Engine != e.Engine {
+		return nil, empty, errors.New("驱动与数据库类型不匹配")
 	}
 	readOnly := h.policy.ReadOnly || e.ReadOnly
 	if driver.Kind == "builtin" && dbdrivers.NativeEngine(e.Engine) {
@@ -308,11 +326,15 @@ func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.Data
 	if dbdrivers.FileEngine(e.Engine) || dbdrivers.NativeEngine(e.Engine) {
 		e.Pool.MaxConnections = 1
 	}
-	w, res, err := h.dial(ctx, e)
-	if errors.Is(err, errSlots) && ctx.Err() == nil {
-		h.reclaimSpare()
-		w, res, err = h.dial(ctx, e)
+	if !test {
+		h.mu.Lock()
+		full := len(h.sessions) >= maxDatabaseWorkspaces
+		h.mu.Unlock()
+		if full {
+			return p.DBResponse{}, fmt.Errorf("已打开 %d 个数据库工作区，请先关闭不用的工作区", maxDatabaseWorkspaces)
+		}
 	}
+	w, res, err := h.dial(ctx, e)
 	if err != nil {
 		return res, err
 	}
@@ -324,11 +346,11 @@ func (h *DatabaseExecutor) open(ctx context.Context, id string, e agentwire.Data
 	res.MaxConnections = e.Pool.MaxConnections
 	s := newDatabaseSession(h, e, w, res.ReadOnly)
 	h.mu.Lock()
-	if h.sessions[id] != nil || len(h.sessions) >= cap(h.dbSlots) || h.ctx.Err() != nil || ctx.Err() != nil {
+	if h.sessions[id] != nil || len(h.sessions) >= maxDatabaseWorkspaces || h.ctx.Err() != nil || ctx.Err() != nil {
 		h.mu.Unlock()
 		s.stop()
 		w.close()
-		return p.DBResponse{}, fmt.Errorf("数据库会话已关闭、重复或已达 %d 个上限", cap(h.dbSlots))
+		return p.DBResponse{}, fmt.Errorf("数据库会话已关闭、重复或已达 %d 个工作区上限", maxDatabaseWorkspaces)
 	}
 	h.sessions[id] = s
 	h.mu.Unlock()

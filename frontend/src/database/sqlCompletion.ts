@@ -3,7 +3,7 @@ import { syntaxTree } from '@codemirror/language'
 import { MariaSQL, MSSQL, MySQL, PLSQL, PostgreSQL, SQLDialect, SQLite, StandardSQL, schemaCompletionSource, type SQLNamespace } from '@codemirror/lang-sql'
 import type { Column, DBObject } from './api'
 import { engineTemplate } from './engineTemplate.ts'
-import { dialect, hasCatalogParent, objectKey, quote } from './dialect.ts'
+import { dialect, forceQuote, hasCatalogParent, objectKey, quote } from './dialect.ts'
 import { identifierAt, sqlContext } from './sqlScript.ts'
 
 // Use native language tokens for both highlighting and keyword completion.
@@ -167,7 +167,15 @@ function qualifiedPrefix({ state, pos }: CompletionContext, fold: (name: string)
       from = node.from
     }
   }
-  if (names.length) return { table, path: names.concat(current), from, to: Math.max(pos, token.to) }
+  // An unfinished quote can make the parser consume the rest of the script.
+  // Only absorb a closing delimiter directly after the caret in this case.
+  const to = token.name === 'QuotedIdentifier' ? quotedEnd(state, pos, token.from) : Math.max(pos, token.to)
+  if (names.length) return { table, path: names.concat(current), from, to }
+}
+
+function quotedEnd(state: CompletionContext['state'], pos: number, from: number) {
+  const open = state.sliceDoc(from, from + 1)
+  return pos + (state.sliceDoc(pos, pos + 1) === (open === '[' ? ']' : open) ? 1 : 0)
 }
 
 export type Hints = {
@@ -289,8 +297,8 @@ export async function expandStar(engine: string, hints: Hints, text: string, pos
   const fields = tables.flatMap((table, i) => {
     const list = columns?.get(objectKey(table))
     if (!list?.length) throw new Error('未能读取「' + table.name + '」的字段，请在连接空闲时重试')
-    const prefix = star.qualifier || (tables.length > 1 ? (alias(sources[i]) ?? table.name) + '.' : '')
-    return list.map(c => prefix + c.name)
+    const prefix = star.qualifier || (tables.length > 1 ? quote(engine, alias(sources[i]) ?? table.name) + '.' : '')
+    return list.map(c => prefix + quote(engine, c.name))
   })
   return { from: star.from - star.qualifier.length, to: star.from + 1, insert: fields.join(', ') }
 }
@@ -305,10 +313,10 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
 
   function option(table: DBObject): Completion {
     return { label: table.name, type: 'class', detail: table.type,
-      apply: table.name, info: table.comment || undefined, boost: 12 }
+      apply: quote(engine, table.name), info: table.comment || undefined, boost: 12 }
   }
   function property(col: Column): Completion {
-    return { label: col.name, apply: col.name, type: 'property',
+    return { label: col.name, apply: quote(engine, col.name), type: 'property',
       detail: col.type, info: col.comment || undefined, boost: 20 }
   }
   function namespaceFor(tables: DBObject[], columns: Map<string, Column[]>, referenced: DBObject[]) {
@@ -351,9 +359,10 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
     const tables = hints.tables()
     if (!tables) return null
     const prefix = qualifiedPrefix(context, fold)
-    // Only preserve quoting when the user already started a quoted identifier.
-    const quoted = prefix && /^["\x60\[]/.test(context.state.sliceDoc(prefix.from, prefix.from + 1))
-    const codeOption = (c: Completion) => quoted ? { ...c, apply: quote(engine, c.label) } : c
+    // Preserve an explicitly opened identifier even for simple names.
+    const token = syntaxTree(context.state).resolveInner(context.pos, -1)
+    const quoted = token.name === 'QuotedIdentifier'
+    const codeOption = (c: Completion) => quoted ? { ...c, apply: forceQuote(engine, c.label) } : c
     if (prefix?.table && hints.lookup) {
       const matches = await hints.lookup(prefix.path, false, hints.connection?.())
       if (context.aborted || tables !== hints.tables()) return null
@@ -419,12 +428,24 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
         const counts = new Map<string, number>()
         for (const { key } of fields) counts.set(key, (counts.get(key) ?? 0) + 1)
         const options = fields.map(({ col, name, key }) => {
-          const label = counts.get(key)! > 1 ? name + '.' + col.name : col.name
-          return { ...property(col), label, apply: label, detail: col.type + ' · ' + name, boost: 99 }
+          const qualified = counts.get(key)! > 1
+          const label = qualified ? name + '.' + col.name : col.name
+          const apply = (qualified ? quote(engine, name) + '.' : '') + (quoted ? forceQuote : quote)(engine, col.name)
+          return { ...property(col), label, apply, detail: col.type + ' · ' + name, boost: 99 }
         })
+        if (quoted) {
+          const part = unquote(context.state.sliceDoc(token.from, pos)).toLowerCase()
+          return { from: token.from, to: quotedEnd(context.state, pos, token.from), filter: false,
+            options: options.filter(item => item.label.toLowerCase().includes(part)) }
+        }
         return { from: pos - (partial?.length ?? 0), options, validFor: /^[\p{L}\p{N}_$]*$/u }
       }
     }
-    return namespaceFor(extra.size ? tables.concat([...extra.values()]) : tables, columns, referenced)(context)
+    const result = await namespaceFor(extra.size ? tables.concat([...extra.values()]) : tables, columns, referenced)(context)
+    if (!quoted || !result) return result
+    // CodeMirror wraps the label but does not escape delimiters inside it.
+    return { ...result, options: result.options.map(item => ({
+      ...item, apply: forceQuote(engine, item.label.slice(1, -1)),
+    })) }
   })
 }
