@@ -114,6 +114,7 @@ final class Wire {
         write(out, result.compatibility);
         write(out, result.cursor);
         out.writeBoolean(result.more);
+        out.writeBoolean(result.streaming);
         out.writeBoolean(result.truncated);
         write(out, result.ddl);
         out.writeBoolean(result.nativeDDL);
@@ -234,7 +235,7 @@ final class Reply {
     String error, sqlState, message, product, version, catalog, schema, compatibility, cursor, ddl;
     int errorCode;
     long affected;
-    boolean more, truncated, nativeDDL, inTransaction, disconnected;
+    boolean more, streaming, truncated, nativeDDL, inTransaction, disconnected;
     String serverId;
     final List<Column> columns = new ArrayList<>();
     final List<String[]> rows = new ArrayList<>();

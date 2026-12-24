@@ -68,8 +68,7 @@ final class TableBrowse implements PageSource {
         String query = pageSQL(db.engine,sql,ordered,consumed,limit+1);
         try (Statement stmt = db.conn.createStatement()) {
             op.watch(stmt);
-            try { stmt.setFetchSize(Math.min(50,limit)); }
-            catch (SQLException | UnsupportedOperationException ignored) {}
+            DbSession.fetchSize(stmt,Math.min(50,limit),db.dorisFE);
             op.check();
             try (ResultSet rows = op.execute(() -> stmt.executeQuery(query))) {
                 Reply page = new Cursor(stmt,rows,db.sqlite).page(op,limit);

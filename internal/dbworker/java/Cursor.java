@@ -7,11 +7,10 @@ import java.util.*;
 // per-session limit, cancellation and release protocol.
 interface PageSource extends AutoCloseable {
     Reply page(Operation op, int limit) throws Exception;
-    @Override void close();
+    @Override void close() throws SQLException;
 }
 
-// Forward-only JDBC cursor. Keep at most one pending row across a byte boundary,
-// so a second page never re-runs SQL or loses the first row of the next page.
+// Forward-only JDBC cursor. Never re-run SQL or lose a row at a byte boundary.
 final class Cursor implements PageSource {
     private static final int CELL_BYTES = 64 << 10;
     static final String CUT = "…[已截断]";
@@ -20,13 +19,19 @@ final class Cursor implements PageSource {
     private final boolean sqlite;
     private final List<Column> columns = new ArrayList<>();
     private int budget = Wire.JSON_BUDGET;
-    private Row pending;
-    private boolean positioned;
+    private final Deque<Row> pending = new ArrayDeque<>();
+    private final boolean streaming;
+    private boolean started, positioned;
 
     Cursor(Statement stmt, ResultSet rows, boolean sqlite) throws SQLException {
+        this(stmt,rows,sqlite,false);
+    }
+
+    Cursor(Statement stmt, ResultSet rows, boolean sqlite, boolean streaming) throws SQLException {
         this.stmt = stmt;
         this.rows = rows;
         this.sqlite = sqlite;
+        this.streaming = streaming;
         ResultSetMetaData meta = rows.getMetaData();
         int count = meta.getColumnCount();
         if (count <= 0 || count > Wire.MAX_COLUMNS) throw new SQLException("结果列数超限，请缩小字段范围");
@@ -67,23 +72,43 @@ final class Cursor implements PageSource {
         out.columns.addAll(columns);
         int left = budget;
         int max = Math.min(limit, Wire.MAX_CELLS / columns.size());
-        if (!positioned) positioned = rows.next();
-        while (positioned && out.rows.size() < max) {
+        boolean first = !started;
+        if (first) {
+            started = true;
+            positioned = rows.next();
+        }
+        while ((!pending.isEmpty() || positioned) && out.rows.size() < max) {
             op.check();
-            Row row = pending == null ? readRow(op) : pending;
+            Row row = pending.isEmpty() ? takeRow(op) : pending.removeFirst();
             if (row.bytes > left) {
                 if (out.rows.isEmpty()) throw new SQLException("单行数据超出传输限制，请减少查询列数");
-                pending = row;
+                pending.addFirst(row);
                 break;
             }
-            pending = null;
             left -= row.bytes;
             out.truncated |= row.truncated;
             out.rows.add(row.cells);
-            positioned = rows.next();
         }
-        out.more = positioned;
+        // Connector/J permits no other command until the streaming response
+        // ends. Detach small results so they still support interleaved queries.
+        // Share the first page's byte/cell budgets, plus one boundary row.
+        if (first && streaming && pending.isEmpty()) {
+            int cap = Math.min(4096, Wire.MAX_CELLS / columns.size());
+            while (positioned && left > 0 && out.rows.size() + pending.size() < cap) {
+                Row row = takeRow(op);
+                pending.addLast(row);
+                left -= row.bytes;
+            }
+        }
+        out.more = positioned || !pending.isEmpty();
+        out.streaming = streaming && positioned;
         return out;
+    }
+
+    private Row takeRow(Operation op) throws Exception {
+        Row row = readRow(op);
+        positioned = rows.next();
+        return row;
     }
 
     private record Row(String[] cells, int bytes, boolean truncated) {}
@@ -153,7 +178,18 @@ final class Cursor implements PageSource {
         }
     }
 
-    @Override public void close() {
+    @Override public void close() throws SQLException {
+        if (streaming && positioned) {
+            // Connector/J drains unread packets here. A failed drain cannot
+            // leave the socket eligible for the next pooled request.
+            try {
+                rows.close();
+                stmt.close();
+            } catch (SQLException | RuntimeException failure) {
+                throw new SQLNonTransientConnectionException("关闭 Doris 结果流失败，已隔离当前连接","08S01",failure);
+            }
+            return;
+        }
         try { rows.close(); } catch (SQLException ignored) {}
         try { stmt.close(); } catch (SQLException ignored) {}
     }

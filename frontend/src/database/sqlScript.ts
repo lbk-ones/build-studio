@@ -166,6 +166,7 @@ function scanSQL(text: string, language: EditorLanguage, tokens?: Token[], visit
     if (mutation.test(word) || (olap && /^(LOAD|BACKUP|ANALYZE)$/.test(word))) {
       if (word === 'REPLACE' && words.length > 1) readArgument = 'function'
       else if (olap && words[0] === 'SHOW' && words.length === 2 && /^(CREATE|ALTER|DELETE|LOAD|BACKUP|ANALYZE)$/.test(word)) inspection = true
+      else if (language === 'doris' && word === 'ANALYZE' && words.join(' ') === 'SHOW AUTO ANALYZE') return
       else if (inspection && word === 'LOAD' && /^SHOW (?:CREATE ROUTINE|ROUTINE|STREAM) LOAD$/.test(words.join(' '))) return
       else if ((mysql || hive || clickhouse) && word === 'CREATE' && words.length === 2 && words[0] === 'SHOW') readArgument = 'object'
       else writes = true

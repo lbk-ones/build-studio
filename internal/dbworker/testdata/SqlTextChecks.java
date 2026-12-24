@@ -169,11 +169,13 @@ final class SqlTextChecks {
                 "SHOW ALTER TABLE COLUMN FROM db", "SHOW ALTER TABLE ROLLUP",
                 "SHOW ROUTINE LOAD", "SHOW CREATE ROUTINE LOAD FOR j", "SHOW STREAM LOAD",
                 "SHOW LOAD", "SHOW DELETE", "SHOW ANALYZE", "SHOW BACKUP",
+                "SHOW AUTO ANALYZE db.orders WHERE STATE='RUNNING'",
                 "SHOW CREATE CATALOG internal", "SHOW PARTITIONS FROM orders",
                 "WITH x AS (SELECT /*+ SET_VAR(query_timeout=60) */ 1) SELECT * FROM x"})
             parse("doris",sql,true);
         for (String sql : new String[]{
                 "SHOW ALTER DATABASE db", "SHOW ALTER /* hi */", "SHOW ROUTINE DELETE FROM x",
+                "SHOW AUTO DROP TABLE orders", "SHOW AUTO ANALYZE orders; DELETE FROM orders",
                 "SHOW CREATE MATERIALIZED", "SHOW CREATE MATERIALIZED TABLE t",
                 "SHOW CREATE ROUTINE DROP", "SHOW CREATE USER x", "SHOW CREATE VIEW v INTO OUTFILE 'a'",
                 "SHOW STREAM LOAD; DELETE FROM orders", "SHOW LOAD DROP TABLE t",

@@ -53,6 +53,7 @@ func TestJDBC(t *testing.T) {
 		checkJava(t, "SqlTextChecks", engines...)
 	})
 	t.Run("metadata-capabilities", func(t *testing.T) { checkJava(t, "MetadataChecks") })
+	t.Run("doris-streaming", func(t *testing.T) { checkJava(t, "DorisStreamChecks") })
 	t.Run("catalog-database", func(t *testing.T) { testCatalogDatabase(t, cache) })
 	home, _ := os.UserHomeDir()
 	for _, item := range []struct{ engine, driver, url, jar string }{

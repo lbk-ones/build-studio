@@ -50,6 +50,31 @@ func TestNativeDialect(t *testing.T) {
 			defer session.Close()
 			t.Log(opened.Product, opened.Version)
 			query := func(s string) p.DBResponse { t.Helper(); return run(t, session, p.DBRequest{Action: "query", SQL: s}) }
+			if driver.Engine == "doris" && driver.Class == "com.mysql.cj.jdbc.Driver" {
+				t.Run("stream", func(t *testing.T) {
+					page := run(t, session, p.DBRequest{Action: "pooledRead", Limit: 50,
+						SQL: `SELECT number FROM numbers("number"="5001") ORDER BY number LIMIT 5001`})
+					if len(page.Rows) != 50 || !page.Streaming || !page.More || page.Cursor == "" {
+						t.Fatal("missing live Doris FE stream")
+					}
+					count := 0
+					for {
+						for _, row := range page.Rows {
+							if row[0] == nil || *row[0] != fmt.Sprint(count) {
+								t.Fatalf("gap or duplicate at row %d", count)
+							}
+							count++
+						}
+						if !page.More {
+							break
+						}
+						page = run(t, session, p.DBRequest{Action: "fetch", Cursor: page.Cursor, Limit: 500})
+					}
+					if count != 5001 || page.Streaming || page.Cursor != "" || len(query("SELECT 1").Rows) != 1 {
+						t.Fatal("failed to return the connection after EOF")
+					}
+				})
+			}
 			name := "bst_" + p.ID()[:10]
 			view := name + "_view"
 			create := "CREATE TABLE " + name + " (id INT PRIMARY KEY, payload VARCHAR(100))"

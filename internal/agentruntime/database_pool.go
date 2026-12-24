@@ -55,6 +55,7 @@ type physicalConnection struct {
 	tx, sticky                bool
 	sharedSQL                 bool              // arbitrary JDBC SQL can leave unobservable session state
 	cursors                   map[string]string // JDBC cursor -> originating lane
+	stream                    string            // unread JDBC packets reserve the socket
 	op                        *poolOperation
 }
 
@@ -340,6 +341,17 @@ func (s *databaseSession) run(ctx context.Context, q p.DBRequest) (p.DBResponse,
 			}
 			return res, err
 		}
+		// Connector/J drains all remaining rows on close. A disposable read
+		// with no other cursors can instead drop the socket immediately.
+		if q.Action == "release" && w.stream != "" && w.stream == q.Cursor && len(w.cursors) == 1 &&
+			!w.tx && !w.sticky && !w.sharedSQL && !strings.HasPrefix(w.lane, "pin:") && !s.endpoint.Pool.DisableReconnect {
+			s.mu.Lock()
+			s.remove(w, false)
+			s.mu.Unlock()
+			w.worker.Abort()
+			w.close()
+			return p.DBResponse{Lane: q.Lane, WorkerID: w.id}, nil
+		}
 		// Only a failed preflight may be retried. After dispatch even a
 		// SELECT can have side effects. Never replay SQL or move a cursor.
 		if !created && !w.tx && len(w.cursors) == 0 && time.Since(w.last) > 5*time.Second {
@@ -424,9 +436,20 @@ func (s *databaseSession) finish(w *physicalConnection, q p.DBRequest, res p.DBR
 		w.tx = res.InTransaction
 		if paging(q.Action) {
 			delete(w.cursors, q.Cursor)
+			if w.stream == q.Cursor {
+				w.stream = ""
+			}
 		}
 		if res.Cursor != "" {
 			w.cursors[res.Cursor] = q.Lane
+			if res.Streaming {
+				w.stream = res.Cursor
+				// A borrowed, context-free primary now belongs to this
+				// reader. Leave the shared lane available for other work.
+				if w.lane == "" && !fixed(q.Lane) && !w.sharedSQL && !w.sticky && !w.tx && !s.endpoint.Pool.DisableReconnect {
+					w.lane = q.Lane
+				}
+			}
 		}
 	}
 	w.op = nil
@@ -480,9 +503,12 @@ func (s *databaseSession) pick(q *p.DBRequest) (selected, retire *physicalConnec
 			if w.op != nil {
 				return nil, nil, false, nil
 			}
+			if w.stream != "" {
+				return nil, nil, false, errors.New("当前连接正在分批读取 Doris 大结果，请先读完或关闭该结果")
+			}
 			return w, nil, false, nil
 		}
-		if w.op != nil || w.tx {
+		if w.op != nil || w.tx || w.stream != "" {
 			continue
 		}
 		if w.lane == "" && !w.sticky && len(w.cursors) < 8 {

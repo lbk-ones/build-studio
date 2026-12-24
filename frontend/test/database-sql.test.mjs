@@ -180,11 +180,13 @@ test('Doris SHOW inspection classification is engine-specific and cannot hide su
     'SHOW CREATE MATERIALIZED /* x */ VIEW m ON t', 'SHOW CREATE MATERIALIZED VIEW mv',
     'SHOW CREATE CATALOG internal', 'SHOW CREATE FUNCTION f', 'SHOW CREATE ROUTINE LOAD FOR orders',
     'SHOW ROUTINE LOAD', 'SHOW LOAD', 'SHOW ALTER TABLE COLUMN', 'SHOW ALTER TABLE ROLLUP',
+    "SHOW AUTO ANALYZE db.orders WHERE STATE='RUNNING'",
     'SHOW DELETE FROM db', 'SHOW INDEX FROM events', 'EXPLAIN VERBOSE SELECT * FROM orders', 'SHOW STREAM LOAD', 'SHOW BACKUP', 'SHOW ANALYZE',
   ]) assert.equal(splitSQL(sql, 'doris')[0].write, false, sql)
   for (const sql of [
     'SHOW CREATE PROCEDURE p', 'SHOW CREATE MATERIALIZED', 'SHOW ALTER', 'ALTER TABLE x ADD COLUMN name STRING',
     'SHOW DELETE FROM db DROP TABLE orders', 'SHOW CREATE MATERIALIZED VIEW m ON x DELETE FROM z',
+    'SHOW AUTO ANALYZE db.orders DROP TABLE x',
   ]) assert.equal(splitSQL(sql, 'doris')[0].write, true, sql)
   assert.equal(splitSQL('SHOW CREATE MATERIALIZED VIEW mv', 'mysql')[0].write, true)
   assert.equal(baseTable({ type: 'MATERIALIZED VIEW' }), false)

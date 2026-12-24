@@ -660,25 +660,26 @@ function draft(direction?: 'ASC' | 'DESC') {
       </aside>
     </div>
     <footer class="grid-footer">
-      <span>本页 {{ result.rows.length.toLocaleString() }} 行 · {{ layout.fields.length }} 列</span>
-      <span v-if="pending" class="light">排序待应用</span>
-      <span v-else-if="activeSort.length" class="light" :title="table ? '按当前筛选范围在数据库中排序' : '每页单独排序，不改变查询和翻页顺序'">
-        {{ table ? '全表' : '当前页' }}{{ activeSort.length > 1 ? activeSort.length + ' 列排序' : activeSort[0].direction === 'ASC' ? '升序' : '降序' }}
-      </span>
-      <button v-if="hasRows" :disabled="!selectedCount" title="查看选区统计" aria-label="查看选区统计" @click="statsOpen = true">
-        <Sigma :size="13" /><span class="selection-count">{{ selectedCount }} × {{ range.right - range.left + 1 }} 已选</span>
-      </button>
-      <span v-if="result.truncated" class="warn" title="部分长字段被截断，无法完整导出或编辑">数据已截断</span>
-      <template v-if="writable && !ready">
-        <span class="warn" role="status" :title="columnsNotice">{{ columnsNotice }}</span>
-        <button v-if="!loadingColumns" :disabled="busy" @click="stalePage ? emit('refresh') : emit('reloadColumns')">
-          <RefreshCw :size="12" />{{ stalePage ? '刷新表数据' : '重读列定义' }}
+      <div class="grid-status">
+        <span>本页 {{ result.rows.length.toLocaleString() }} 行 · {{ layout.fields.length }} 列</span>
+        <span v-if="pending" class="light">排序待应用</span>
+        <span v-else-if="activeSort.length" class="light" :title="table ? '按当前筛选范围在数据库中排序' : '每页单独排序，不改变查询和翻页顺序'">
+          {{ table ? '全表' : '当前页' }}{{ activeSort.length > 1 ? activeSort.length + ' 列排序' : activeSort[0].direction === 'ASC' ? '升序' : '降序' }}
+        </span>
+        <button v-if="hasRows" :disabled="!selectedCount" title="查看选区统计" aria-label="查看选区统计" @click="statsOpen = true">
+          <Sigma :size="13" /><span class="selection-count">{{ selectedCount }} × {{ range.right - range.left + 1 }} 已选</span>
         </button>
-      </template>
-      <span v-else-if="projected" class="light">部分字段 · 只读</span>
-      <span v-else-if="table && viewKind(table)" class="light">{{ viewKind(table) }} · 只读</span>
-      <span v-else-if="result.readOnly || profile.readOnly" class="light">只读</span>
-      <span class="spacer" />
+        <span v-if="result.truncated" class="warn" title="部分长字段被截断，无法完整导出或编辑">数据已截断</span>
+        <template v-if="writable && !ready">
+          <span class="warn" role="status" :title="columnsNotice">{{ columnsNotice }}</span>
+          <button v-if="!loadingColumns" :disabled="busy" @click="stalePage ? emit('refresh') : emit('reloadColumns')">
+            <RefreshCw :size="12" />{{ stalePage ? '刷新表数据' : '重读列定义' }}
+          </button>
+        </template>
+        <span v-else-if="projected" class="light">部分字段 · 只读</span>
+        <span v-else-if="table && viewKind(table)" class="light">{{ viewKind(table) }} · 只读</span>
+        <span v-else-if="result.readOnly || profile.readOnly" class="light">只读</span>
+      </div>
       <PageSizeSelect v-if="pageSize" :size="pageSize" :cached-only="cachedOnly" :disabled="busy || !!editing || !!transfer" @change="emit('pageSize', $event)" />
       <button title="上一页" aria-label="上一页" :disabled="busy || !canPrevious || page <= 1" @click="emit('previous')"><ChevronLeft :size="15" /></button>
       <span>第 {{ page }} 页</span>
@@ -842,12 +843,14 @@ function draft(direction?: 'ASC' | 'DESC') {
 .value.found { background: #fff0c2; }
 .value.current { box-shadow: inset 0 0 0 1.5px #7162db; }
 .empty { position: sticky; left: 0; color: var(--muted); padding: 20px; text-align: center; }
-.grid-footer { border-bottom: 0; border-top: 1px solid var(--line); min-height: 30px; padding-block: 1px; font-size: 11px; color: #69738a; gap: 7px; white-space: nowrap; overflow-x: auto; }
-.grid-footer > :deep(.ep-dropdown) { flex: none; }
-/* Keep the column header, one data row and the scrollbar visible in short query panes. */
+.grid-footer { border-bottom: 0; border-top: 1px solid var(--line); min-width: 0; min-height: 30px; padding-block: 1px; font-size: 11px; color: #69738a; gap: 7px; white-space: nowrap; }
+.grid-footer > :deep(.ep-dropdown), .grid-footer > span { flex: none; }
+/* Only the status text scrolls. Keep the pager in view even with long warnings. */
+.grid-status { display: flex; align-items: center; gap: inherit; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+/* Reserve the footer before sizing the scrolling viewport in short query panes. */
 .db-grid.compact {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: auto minmax(76px, 1fr) auto;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(min(75%, 310px), 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-areas: "find find" "body body" "tools pages";
 }
 .compact > .find { grid-area: find; }

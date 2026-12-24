@@ -16,7 +16,7 @@ final class DbSession {
     Set<String> objectKinds;
     boolean canReadViewDependencies;
     private IdentifierDialect identifiers;
-    boolean transaction, readOnly, mysql, sqlite, flight;
+    boolean transaction, readOnly, mysql, sqlite, flight, dorisFE;
     private final Map<String,PageSource> cursors = new HashMap<>();
     private String exportCursor;
     private final OracleScript oracleScript = new OracleScript();
@@ -52,6 +52,7 @@ final class DbSession {
         mysql = isMySQL(engine);
         sqlite = engine.equals("sqlite");
         flight = engine.equals("doris") && className.startsWith("org.apache.arrow.");
+        dorisFE = engine.equals("doris") && className.equals("com.mysql.cj.jdbc.Driver");
         Properties props = new Properties();
         for (int i=data.count(128); i>0; i--) props.setProperty(data.text(),data.text());
         String[] candidates = data.row(false);
@@ -84,6 +85,8 @@ final class DbSession {
         }
         if (className.equals("com.mysql.cj.jdbc.Driver") && engine.equals("mysql"))
             props.putIfAbsent("useCursorFetch","true");
+        // Streaming must not inject SET net_write_timeout into a Doris session.
+        if (dorisFE) props.setProperty("netTimeoutForStreamingResults","0");
         if (!flight && hasCatalogParent())
             props.putIfAbsent("rewriteBatchedStatements","true");
         DriverManager.setLoginTimeout(30);
@@ -319,7 +322,7 @@ final class DbSession {
                 if (browse) yield firstPage(op,req.limit,engine.equals("postgresql")
                     ? new PostgresBrowse(this,req,parsed) : new TableBrowse(this,req,parsed));
                 if (export && !transaction && engine.equals("postgresql")) yield streamExport(op,req,sql);
-                Reply result = query(op,req,sql,parsed.verb().equals("EXPLAIN"));
+                Reply result = query(op,req,sql,parsed.verb());
                 if (oracleQuery && result.columns.isEmpty()) oracleScript.readOutput(conn,op,result);
                 // Do not issue a second SELECT after DML. It would invalidate
                 // ROW_COUNT() and similar session-specific diagnostics.
@@ -361,6 +364,7 @@ final class DbSession {
         PageSource current = cursors.remove(req.cursor);
         if (current == null && req.action.equals("release")) return new Reply();
         if (current == null) throw new SQLException("结果集已释放，请重新执行查询");
+        boolean discard = false;
         try {
             if (req.action.equals("release")) return new Reply();
             Reply page = current.page(op,req.limit);
@@ -369,8 +373,11 @@ final class DbSession {
                 cursors.put(page.cursor,current);
             }
             return page;
+        } catch (Exception failure) {
+            discard = dorisFE && (op.cancelled() || AgentJdbc.unsafeDorisResponse(failure));
+            throw failure;
         } finally {
-            if (!cursors.containsKey(req.cursor)) current.close();
+            if (!discard && !cursors.containsKey(req.cursor)) current.close();
             if (req.cursor.equals(exportCursor) && !cursors.containsKey(req.cursor)) finishExport();
         }
     }
@@ -381,7 +388,7 @@ final class DbSession {
     private Reply streamExport(Operation op, Request req, String sql) throws Exception {
         beginPrivateRead(op);
         try {
-            Reply page = query(op,req,sql);
+            Reply page = query(op,req,sql,"SELECT");
             exportCursor = page.cursor;
             return page;
         } finally {
@@ -424,12 +431,19 @@ final class DbSession {
         }
     }
 
-    private Reply query(Operation op, Request req, String sql) throws Exception {
-        return query(op,req,sql,false);
+    // A positive fetch size leaves Connector/J buffering the entire Doris
+    // response. Its forward-only text stream requires Integer.MIN_VALUE.
+    static void fetchSize(Statement stmt, int hint, boolean stream) throws SQLException {
+        if (stream) stmt.setFetchSize(Integer.MIN_VALUE);
+        else {
+            try { stmt.setFetchSize(hint); }
+            catch (SQLException | UnsupportedOperationException ignored) {}
+        }
     }
 
-    private Reply query(Operation op, Request req, String sql, boolean explain) throws Exception {
-        boolean dmPlan = explain && engine.equals("dm");
+    private Reply query(Operation op, Request req, String sql, String verb) throws Exception {
+        boolean dmPlan = verb.equals("EXPLAIN") && engine.equals("dm");
+        boolean stream = dorisFE && (verb.equals("SELECT") || verb.equals("WITH") || verb.equals("SHOW"));
         if (dmPlan && req.params.length > 0)
             throw new SQLException("达梦 EXPLAIN 不支持 JDBC 参数，请在编辑器中填写查询常量","0A000");
         // Keep extended protocol fetches for ordinary openGauss transaction
@@ -442,12 +456,8 @@ final class DbSession {
         boolean held = false;
         try {
             op.watch(stmt);
-            // JDBC defaults to forward-only. Keep the positive network fetch
-            // hint independent of the UI/export page size. Drivers may ignore
-            // it, especially in PostgreSQL-compatible autocommit mode.
             int fetchRows = engine.equals("postgresql") ? Postgres.FETCH_ROWS : 128;
-            try { stmt.setFetchSize(Math.min(fetchRows,req.limit)); }
-            catch (SQLException | UnsupportedOperationException ignored) {}
+            fetchSize(stmt,Math.min(fetchRows,req.limit),stream);
             if (bind) SqlText.bind((PreparedStatement)stmt,req.params,req.types,engine);
             op.check();
             boolean rows = op.execute(() -> bind ? ((PreparedStatement)stmt).execute() : stmt.execute(sql));
@@ -466,7 +476,7 @@ final class DbSession {
                 }
                 return out;
             }
-            Cursor cursor = new Cursor(stmt,stmt.getResultSet(),sqlite);
+            Cursor cursor = new Cursor(stmt,stmt.getResultSet(),sqlite,stream);
             Reply page = firstPage(op,req.limit,cursor);
             if (page.more) {
                 held = true;
@@ -474,6 +484,11 @@ final class DbSession {
                     page.message = "自动提交时驱动可能缓存全部结果，大查询可按主键范围分批，或开启事务查询并在读取后及时结束事务";
             }
             return page;
+        } catch (Exception failure) {
+            // The worker exits on a broken or cancelled stream. Do not
+            // drain an unbounded result while the caller waits for it.
+            held = stream && (op.cancelled() || AgentJdbc.unsafeDorisResponse(failure));
+            throw failure;
         } finally {
             if (!held) stmt.close();
         }
@@ -638,15 +653,17 @@ final class DbSession {
     private Reply explain(Operation op, Request req, SqlText.Parsed parsed) throws Exception {
         String sql = parsed.sql();
         switch (engine) {
-            case "sqlite": return query(op,req,"EXPLAIN QUERY PLAN " + sql);
+            case "sqlite": return query(op,req,"EXPLAIN QUERY PLAN " + sql,"EXPLAIN");
             case "sqlserver": return EnterprisePlan.sqlServer(this,op,req,parsed);
             case "oracle", "db2": return EnterprisePlan.explain(this,op,req,sql);
-            default: return query(op,req,"EXPLAIN " + sql,true);
+            default: return query(op,req,"EXPLAIN " + sql,"EXPLAIN");
         }
     }
 
     private void releaseAll() {
-        for (PageSource c : cursors.values()) c.close();
+        for (PageSource c : cursors.values()) {
+            try { c.close(); } catch (SQLException ignored) {}
+        }
         cursors.clear();
     }
 

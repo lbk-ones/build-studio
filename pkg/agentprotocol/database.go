@@ -69,6 +69,7 @@ type DBResponse struct {
 	ResetRequired   bool               `json:"resetRequired,omitempty"`
 	InvalidCursors  []string           `json:"invalidCursors,omitempty"`
 	ServerID        string             `json:"-"`
+	Streaming       bool               `json:"-"` // Only the local pool needs to reserve this physical connection.
 	Pooled          bool               `json:"pooled,omitempty"`
 	Lane            string             `json:"lane,omitempty"`
 	Lost            bool               `json:"lost,omitempty"`

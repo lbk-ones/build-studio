@@ -209,6 +209,7 @@ func readReply(src io.Reader, id uint32, engine string, out *p.DBResponse) error
 	out.Compatibility = r.text()
 	out.Cursor = r.text()
 	out.More = r.flag()
+	out.Streaming = r.flag()
 	out.Truncated = r.flag()
 	out.DDL = r.text()
 	out.NativeDDL = r.flag()

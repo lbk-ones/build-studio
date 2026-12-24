@@ -242,12 +242,13 @@ final class SqlText {
     // servers use DDL and DML verbs in read-only inspection commands. Keep
     // checking the rest of the SQL, even after a complete SHOW prefix.
     private enum ShowPrefix {
-        NONE, SHOW, CREATE, MATERIALIZED, ALTER, EXPECT_LOAD, ADMIN, ADMIN_SHOW, REPLICA, CHECK, CHECKSUM;
+        NONE, SHOW, CREATE, MATERIALIZED, ALTER, EXPECT_LOAD, AUTO, ADMIN, ADMIN_SHOW, REPLICA, CHECK, CHECKSUM;
 
         boolean incomplete() { return this != NONE && this != SHOW; }
 
         ShowPrefix next(String word, String engine, boolean olap, boolean tidb) throws SQLException {
             if (this == SHOW) {
+                if (engine.equals("doris") && word.equals("AUTO")) return AUTO;
                 if (word.equals("CREATE")) return CREATE;
                 if (tidb && word.equals("ANALYZE")) return NONE;
                 if (olap) {
@@ -273,6 +274,8 @@ final class SqlText {
                         case "CATALOG", "FUNCTION": return NONE;
                     }
                 }
+            } else if (this == AUTO) {
+                if (word.equals("ANALYZE")) return NONE;
             } else if (this == ADMIN) {
                 if (word.equals("SHOW")) return ADMIN_SHOW;
                 if (tidb && word.equals("CHECK")) return CHECK;

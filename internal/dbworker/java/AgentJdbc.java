@@ -63,7 +63,12 @@ public final class AgentJdbc {
                 else reply = db.execute(op, new Request(data));
             } catch (Exception | LinkageError ex) {
                 reply = Reply.failure(ex, db.password, db.flight);
-                if (db.conn != null && DbSession.optional(db.conn::isClosed,false)) {
+                if (db.dorisFE && (op.cancelled() || unsafeDorisResponse(ex))) {
+                    // Connector/J may still report an open socket with packets
+                    // from the failed query waiting to be read as column headers.
+                    disconnected = true;
+                    reply.error = "Doris 结果读取中断，已隔离当前物理连接。大查询建议限制返回列或行数。" + reply.error;
+                } else if (db.conn != null && DbSession.optional(db.conn::isClosed,false)) {
                     disconnected = true;
                     if ("postgresql".equals(db.engine) && reply.error.contains("maxResultBuffer"))
                         reply.error = "PostgreSQL 结果超过驱动缓存上限，连接已关闭。请重连后开启事务分批读取，或缩小查询范围。"
@@ -81,6 +86,21 @@ public final class AgentJdbc {
         } catch (Throwable fatal) {
             Runtime.getRuntime().halt(1);
         }
+    }
+
+    static boolean unsafeDorisResponse(Throwable error) {
+        for (int i=0; error != null && i<16; i++, error=error.getCause()) {
+            if (error instanceof OutOfMemoryError || error instanceof IndexOutOfBoundsException ||
+                    error instanceof SQLTimeoutException) return true;
+            if (error instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if ("HY001".equals(state) || "70100".equals(state) || "57014".equals(state)) return true;
+                String msg = sql.getMessage();
+                if ("S1000".equals(state) && msg != null &&
+                        (msg.contains("Java heap space") || msg.contains("out of bounds for length"))) return true;
+            }
+        }
+        return false;
     }
 }
 
@@ -103,6 +123,8 @@ final class Operation {
     int timeout;
 
     Operation(int id) { this.id = id; }
+
+    boolean cancelled() { return cancelled; }
 
     void check() throws SQLException {
         if (cancelled) throw new SQLException("已取消数据库操作", "57014");

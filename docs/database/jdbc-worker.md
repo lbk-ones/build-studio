@@ -12,11 +12,11 @@ Linux 服务未设置语言环境或使用 `C`、`POSIX` 等非 UTF-8 环境时�
 
 ## 大结果集
 
-JDBC 驱动、Agent 传输和前端显示分别控制缓冲。编辑器查询在同一个 `ResultSet` 上单向读取，`fetch` 继续读取游标，翻页时不会重跑编辑器 SQL。工作进程会预读下一行判断是否还有数据，按字节分割页面时最多额外保留一行。页面到达末尾后自动释放语句和结果集。提前关闭页面时发送 `release`。PostgreSQL 自动提交时的表浏览按页单独读取，详见下文。
+JDBC 驱动、Agent 传输和前端显示分别控制缓冲。编辑器查询在同一个 `ResultSet` 上单向读取，`fetch` 继续读取游标，翻页时不会重跑编辑器 SQL。工作进程会预读下一行判断是否还有数据，按字节分割页面时保留跨越边界的一行。Doris FE 另有下述有界预读。页面到达末尾后自动释放语句和结果集。提前关闭页面时发送 `release`。PostgreSQL 自动提交时的表浏览按页单独读取，详见下文。
 
 | 范围 | 上限或默认值 |
 | --- | --- |
-| JDBC 取数提示 | PostgreSQL 每次 `min(页面行数, 16)` 行，其他引擎为 `min(页面行数, 128)` 行，默认使用前向结果集 |
+| JDBC 取数提示 | PostgreSQL 每次 `min(页面行数, 16)` 行，Doris FE 查询使用流式读取，其他引擎为 `min(页面行数, 128)` 行，默认使用前向结果集 |
 | 查询页 | 默认 200 行，最多 1,000 行、100,000 个单元格 |
 | 元数据列表 | 默认 500 个对象，最多 2,000 个，按名称过滤后计算偏移 |
 | 页面传输 | 按 JSON 转义后大小预留约 2,550 KiB 数据预算，Agent 消息上限 2,800 KiB |
@@ -27,7 +27,9 @@ JDBC 驱动、Agent 传输和前端显示分别控制缓冲。编辑器查询在
 驱动可以忽略 `setFetchSize`，也可能在取到第一页之前把整个结果集放进内存。JVM 的元空间、线程栈和本地驱动库还会占用额外内存。部署时结合 Agent 的数据库并发会话数和其他任务预留容量。结果页超出字节预算会提前结束，以 `more` 和 `cursor` 为准。单行超出整页预算会明确报错。`truncated` 表示内容已经不完整，不能直接回写或作为无损导出。
 
 - PostgreSQL 类驱动在自动提交模式下可能一次取回全部数据。大查询可在面板中先开始事务，再执行单条 SQL，按顺序读取结果后及时提交或回滚。PostgreSQL 的全量导出会自动处理游标所需的事务。openGauss、GaussDB、海量数据、人大金仓驱动的具体行为取决于版本。[pgJDBC 游标限制](https://jdbc.postgresql.org/documentation/query/#getting-results-based-on-a-cursor)
-- MySQL Connector/J 在 MySQL 连接上开启 `useCursorFetch=true` 并传入正取数大小。驱动会使用服务端预编译语句。Doris FE、StarRocks 及其他兼容协议使用各自的 JDBC 行为。[Connector/J 性能参数](https://dev.mysql.com/doc/connector-j/en/connector-j-connp-props-performance-extensions.html)
+- MySQL Connector/J 在 MySQL 连接上开启 `useCursorFetch=true` 并传入正取数大小。驱动会使用服务端预编译语句。[Connector/J 性能参数](https://dev.mysql.com/doc/connector-j/en/connector-j-connp-props-performance-extensions.html)
+- Doris FE 使用 Connector/J 时，`SELECT`、`WITH`、`SHOW` 和表浏览启用前向流式读取。表浏览继续按原有 `LIMIT` 和实际返回行数翻页。编辑器首屏和预读合计最多 4,096 行、100,000 个单元格，受同一个页面字节预算约束，允许额外保留跨边界的一行。小结果读完后可以在同一连接交错执行查询。
+- 还有数据未从 Doris FE 读完时，连接池会为该游标保留物理连接。自动模式可使用其他空闲连接。独立编辑器或固定会话需先读完或关闭大结果才能在同一连接执行新 SQL。提前关闭独占且可重建的只读连接时直接回收工作进程，避免驱动在关闭时继续拉取整张表。驱动内存耗尽、解码越界或取消导致读取中断时会隔离该连接，不自动重放 SQL。Doris Flight SQL 沿用原有处理方式。
 - 对超大表，优先只读必要字段并按稳定唯一键分批。以 MySQL 语法为例，`SELECT id, label FROM events WHERE id > 10000 ORDER BY id LIMIT 1000`。下一批使用上一批最后一个 id。需要一致性快照时结合目标数据库的事务隔离级别确认可见范围。导出大对象时请先按字节范围切片或使用数据库自身的备份工具。
 - 每个会话串行访问一个连接。驱动可能在同一连接执行新语句时缓冲或关闭已有结果集。处理大结果时先读完或释放当前游标，再执行其他任务。开始、提交和回滚事务都会释放已有游标。
 

@@ -167,7 +167,8 @@ const differentScope = computed(() => first.value && !!tab.value?.origin && tab.
 const mainRows = computed(() => {
   if (!first.value || fullscreen.value) return 'minmax(0,1fr)'
   if (collapse.value) return 'minmax(0,1fr) 34px'
-  return `clamp(88px, calc((100% - 4px) * ${split.value / 100}), calc(100% - 112px)) 4px minmax(0,1fr)`
+  // Compact results need 28px for the header, 76px for the grid and 30px for paging.
+  return `clamp(88px, calc((100% - 4px) * ${split.value / 100}), calc(100% - 138px)) 4px minmax(0,1fr)`
 })
 function focus() { void nextTick(() => { if (props.active) sqlEditor.value?.focus() }) }
 async function openPreview(table?: DBObject) {

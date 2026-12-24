@@ -226,3 +226,42 @@ func TestPoolSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestDorisStreamingWorker(t *testing.T) {
+	h := &DatabaseExecutor{ctx: t.Context(), dbSlots: make(chan struct{}, 3)}
+	probe := &poolProbe{}
+	main := newPhysical(probe, p.DBResponse{}, func() {})
+	s := newDatabaseSession(h, agentwire.DatabaseEndpoint{Engine: "doris", Pool: p.DBPoolSettings{MaxConnections: 3}.Effective()}, main, false)
+	defer s.stop()
+	main.op = &poolOperation{}
+	s.finish(main, p.DBRequest{Lane: "read:sql", Action: "pooledRead"}, p.DBResponse{Cursor: "a", More: true, Streaming: true}, nil)
+	for _, lane := range []string{"read:sql", "read:other", "meta", ""} {
+		if w, retire, open, err := s.pick(&p.DBRequest{Lane: lane, Action: "query"}); w != nil || retire != nil || !open || err != nil {
+			t.Fatalf("lane %q reused or evicted an unread stream", lane)
+		}
+	}
+	q := p.DBRequest{Action: "fetch", Cursor: "a"}
+	if w, _, _, err := s.pick(&q); w != main || err != nil || q.Lane != "read:sql" {
+		t.Fatal("fetch lost the original socket")
+	}
+	if _, err := s.run(t.Context(), p.DBRequest{Action: "release", Cursor: "a"}); err != nil || !probe.closed || len(s.workers) != 0 {
+		t.Fatal("early release of a disposable stream should abort the worker", err)
+	}
+
+	// A pinned editor must keep its connection and must not accidentally
+	// send another SQL statement while a streaming response is outstanding.
+	pin := newPhysical(&poolProbe{}, p.DBResponse{}, func() {})
+	pin.lane = "pin:tab"
+	s.workers = append(s.workers, pin)
+	pin.op = &poolOperation{}
+	s.finish(pin, p.DBRequest{Lane: pin.lane, Action: "query"}, p.DBResponse{Cursor: "b", More: true, Streaming: true}, nil)
+	if w, _, open, err := s.pick(&p.DBRequest{Action: "query", Lane: pin.lane}); err == nil || w != nil || open {
+		t.Fatal("pinned query ran over a stream")
+	}
+	if _, err := s.run(t.Context(), p.DBRequest{Action: "fetch", Cursor: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if w, _, _, err := s.pick(&p.DBRequest{Action: "query", Lane: pin.lane}); err != nil || w != pin || pin.stream != "" {
+		t.Fatal("pin still blocked after EOF")
+	}
+}
