@@ -76,12 +76,12 @@ tasks:
       - task: go:mod:tidy
     env:
       CGO_ENABLED: '0'
-      GOOS: linux
     vars:
       AGENT_VERSION: '{{.VERSION | default "0.1.0"}}'
     cmds:
       - for: [amd64, arm64]
-        cmd: GOARCH={{.ITEM}} go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version={{.AGENT_VERSION}}" -o internal/desktop/agentbin/buildstudio-agent-linux-{{.ITEM}} ./cmd/buildstudio-agent
+        cmd: GOOS=linux GOARCH={{.ITEM}} go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version={{.AGENT_VERSION}}" -o bin/bundle/buildstudio-agent-linux-{{.ITEM}} ./cmd/buildstudio-agent
+      - GOOS={{OS}} GOARCH={{ARCH}} go run ./build/packagents
       - echo "{{.AGENT_VERSION}}" > internal/desktop/agentbin/buildstudio-agent-linux-version.txt
 
   build:frontend:

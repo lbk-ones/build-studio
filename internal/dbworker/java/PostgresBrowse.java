@@ -52,7 +52,7 @@ final class PostgresBrowse implements PageSource {
             op.watch(stmt);
             stmt.setString(1,schema);
             stmt.setString(2,table);
-            try (ResultSet rows = stmt.executeQuery()) {
+            try (ResultSet rows = op.execute(stmt::executeQuery)) {
                 while (rows.next())
                     current.add(new Key(rows.getLong(1),rows.getLong(2),rows.getString(3),rows.getLong(4)));
             }
@@ -99,7 +99,7 @@ final class PostgresBrowse implements PageSource {
                 for (int i=0; i<anchor.length; i++) bound.setObject(i+1,anchor[i],Types.OTHER);
             }
             op.check();
-            try (ResultSet rows = anchor == null ? stmt.executeQuery(query) : ((PreparedStatement)stmt).executeQuery()) {
+            try (ResultSet rows = op.execute(() -> anchor == null ? stmt.executeQuery(query) : ((PreparedStatement)stmt).executeQuery())) {
                 return new Cursor(stmt,rows,false).page(op,limit);
             }
         }

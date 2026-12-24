@@ -39,7 +39,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   change: [sql: string]
-  run: [mode: RunMode, statements: Statement[]]
+  run: [mode: RunMode, statements: Statement[], started: number]
   save: []
   structure: [table: DBObject, column?: string]
   position: [line: number, column: number, selection: number]
@@ -137,20 +137,21 @@ const sqlMouse = EditorView.domEventHandlers({
 
 function run(mode: RunMode = 'statement') {
   if (!view || props.readonly) return
+  const started = performance.now()
   if (mode !== 'script' && view.state.selection.ranges.length > 1)
     return emit('error', '请在编辑器中单击以结束多处选择，再运行当前语句')
   const { from, to } = view.state.selection.main
   if (native) {
     const text = nativeCommandText(view.state)
     if (!text.trim()) return emit('error', '请输入或选中一条命令')
-    try { emit('run', 'statement', [nativeStatement(props.engine, text)]) }
+    try { emit('run', 'statement', [nativeStatement(props.engine, text)], started) }
     catch { emit('error', '请输入有效的 JSON 命令') }
     return
   }
   const statements = selectSQL(view.state.doc.toString(), language, from, to, mode)
   if (!statements.length) return emit('error', '请在编辑器内输入或选中 SQL')
   if (mode === 'explain' && statements.length !== 1) return emit('error', '执行计划只支持单条语句')
-  emit('run', mode, statements)
+  emit('run', mode, statements, started)
 }
 
 function selected() {

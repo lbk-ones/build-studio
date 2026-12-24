@@ -11,6 +11,7 @@ import (
 
 	"build-studio/internal/agentwire"
 	"build-studio/internal/dbdrivers"
+	"build-studio/internal/queryclock"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -311,10 +312,14 @@ func (s *databaseSession) run(ctx context.Context, q p.DBRequest) (p.DBResponse,
 	defer stop()
 	wait, done := context.WithTimeout(ctx, time.Duration(s.endpoint.Pool.AcquireSeconds)*time.Second)
 	defer done()
+	var acquire, validate time.Duration
 	for attempt := 0; ; attempt++ {
+		start := queryclock.Now()
 		w, created, err := s.acquire(wait, &q)
+		acquire += queryclock.Since(start)
 		res.Lane = q.Lane
 		if err != nil {
+			res.Timing = &p.DBTiming{AcquireUS: acquire.Microseconds(), ValidateUS: validate.Microseconds()}
 			if errors.Is(err, errCursor) && q.Action == "release" {
 				return res, nil
 			}
@@ -338,8 +343,11 @@ func (s *databaseSession) run(ctx context.Context, q p.DBRequest) (p.DBResponse,
 		// Only a failed preflight may be retried. After dispatch even a
 		// SELECT can have side effects. Never replay SQL or move a cursor.
 		if !created && !w.tx && len(w.cursors) == 0 && time.Since(w.last) > 5*time.Second {
+			start = queryclock.Now()
 			check, checkErr := w.worker.Call(wait, p.DBRequest{Action: "validate", Timeout: s.endpoint.Pool.ValidationSeconds})
+			validate += queryclock.Since(start)
 			if checkErr != nil {
+				check.Timing = &p.DBTiming{AcquireUS: acquire.Microseconds(), ValidateUS: validate.Microseconds()}
 				if wait.Err() != nil && !check.Lost {
 					return s.finish(w, q, check, checkErr)
 				}
@@ -365,7 +373,14 @@ func (s *databaseSession) run(ctx context.Context, q p.DBRequest) (p.DBResponse,
 		}
 		s.mu.Unlock()
 		done()
+		start = queryclock.Now()
 		res, err = w.worker.Call(ctx, q)
+		if res.Timing == nil {
+			res.Timing = &p.DBTiming{}
+		}
+		res.Timing.WorkerUS = queryclock.Since(start).Microseconds()
+		res.Timing.AcquireUS = acquire.Microseconds()
+		res.Timing.ValidateUS = validate.Microseconds()
 		return s.finish(w, q, res, err)
 	}
 }

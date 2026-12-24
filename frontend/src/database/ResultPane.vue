@@ -8,6 +8,7 @@ import { baseTable, sqlEngine } from './dialect'
 import { touch } from './paging'
 import { alt, mod } from './sqlShortcuts'
 import RefreshControl from './RefreshControl.vue'
+import QueryTiming from './QueryTiming.vue'
 import DataGrid from './DataGrid.vue'
 
 const props = defineProps<{
@@ -138,8 +139,9 @@ watch(() => result.value?.id, () => {
       <div v-if="result" class="timing">
         <span v-if="result.pages[0]?.number > 1" title="较早的结果页已从缓存中清理">缓存自第 {{ result.pages[0].number }} 页</span>
         <span v-if="data?.columns.length">{{ data.columns.length }} 列</span>
-        <Clock3 :size="12" />{{ result.duration.toLocaleString() }} ms
+        <template v-if="!tab.timings?.length"><Clock3 :size="12" />{{ result.duration.toLocaleString() }} ms</template>
       </div>
+      <QueryTiming v-if="result && tab.timings?.length" :key="tab.id" :samples="tab.timings" :result-id="result.id" :duration="result.duration" />
       <RefreshControl v-if="refreshResult && result?.refresh && data?.columns.length && !changedDialect && !collapsed && active"
         ref="refreshControl" :key="result.id" :active="active" :result="result" :tab="tab" :session="session" :refresh="refreshResult"
         :busy="busy" :cancelled="cancelled" :editing="!!grid?.editing" />

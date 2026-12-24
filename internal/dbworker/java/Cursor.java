@@ -54,6 +54,12 @@ final class Cursor implements PageSource {
     }
 
     @Override public Reply page(Operation op, int limit) throws Exception {
+        long start = System.nanoTime();
+        try { return readPage(op,limit); }
+        finally { op.rowsNanos += System.nanoTime() - start; }
+    }
+
+    private Reply readPage(Operation op, int limit) throws Exception {
         // Do not mutate a running statement's JDBC timeout or fetch options.
         // A fetch has its own wall-clock deadline in the Agent.
         op.track(stmt);

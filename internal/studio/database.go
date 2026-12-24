@@ -9,6 +9,7 @@ import (
 	"build-studio/internal/agentruntime"
 	"build-studio/internal/agentwire"
 	"build-studio/internal/dbdrivers"
+	"build-studio/internal/queryclock"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -322,6 +323,16 @@ func (s *Studio) databaseCall(ctx context.Context, agentID, profileID, binding s
 		stop := context.AfterFunc(link.ctx, cancel)
 		defer stop()
 		return work.local.Execute(ctx, req, progress)
+	}
+	sent := queryclock.Now()
+	if req.Operation == "run" {
+		defer func() {
+			// Older Agents do not report their internal durations.
+			if result.Response.Timing == nil {
+				result.Response.Timing = &p.DBTiming{}
+			}
+			result.Response.Timing.RemoteUS = queryclock.Since(sent).Microseconds()
+		}()
 	}
 	if err = agentwire.Write(link.ctx, link.conn, msg); err != nil {
 		return result, err

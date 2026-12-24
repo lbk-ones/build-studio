@@ -268,6 +268,20 @@ func localJDBCStudio(t *testing.T) (*Studio, string) {
 	return s, root
 }
 
+func checkQueryTiming(t *testing.T, response p.DBResponse, remote bool) {
+	t.Helper()
+	m := response.Timing
+	if m == nil || m.JDBC == nil || m.JDBC.Bytes <= 0 || m.WorkerUS <= 0 ||
+		m.WorkerUS+m.AcquireUS+m.ValidateUS > m.ExecutorUS ||
+		(remote && m.RemoteUS < m.ExecutorUS) || (!remote && m.RemoteUS != 0) {
+		t.Fatalf("invalid nested timings: %+v", m)
+	}
+	j := m.JDBC
+	if j.JavaUS < j.ExecuteUS+j.RowsUS+j.EncodeUS || m.WorkerUS < j.JavaUS+j.RequestUS+j.DecodeUS+j.CheckUS {
+		t.Fatalf("invalid JDBC durations: %+v, worker %d us", j, m.WorkerUS)
+	}
+}
+
 func TestDatabaseLocalSQLite(t *testing.T) {
 	s, root := localJDBCStudio(t)
 	ctx := t.Context()
@@ -294,6 +308,7 @@ func TestDatabaseLocalSQLite(t *testing.T) {
 	if err != nil || len(res.Rows) != 1 || *res.Rows[0][0] != "42" {
 		t.Fatal("missing data after reopen", err)
 	}
+	checkQueryTiming(t, res, false)
 	if _, err := s.DatabaseRun(ctx, reopened.SessionID, p.DBRequest{Action: "query", SQL: "DELETE FROM report"}); err == nil {
 		t.Fatal("read-only database accepted a write")
 	}
@@ -320,6 +335,7 @@ func TestDatabaseLocalJDBC(t *testing.T) {
 	}
 	run("query", "CREATE TABLE sample (id INT PRIMARY KEY,label VARCHAR(128))")
 	run("query", "INSERT INTO sample VALUES(0,'base')")
+	checkQueryTiming(t, run("query", "SELECT * FROM sample"), false)
 	run("begin", "")
 	run("query", "INSERT INTO sample VALUES(1,'rollback')")
 	run("rollback", "")

@@ -2,6 +2,7 @@ import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { errorText } from '../studio'
 import { db, DatabaseError, type DBObject, type Profile, type Request, type Response, type Script } from './api'
 import { operationID, useDatabaseJobs, type Job } from './databaseJobs'
+import { beginQuery, recordQuery, type QuerySample } from './queryTiming'
 import { completeColumns, createDescriptionCache } from './descriptionCache'
 import { dialect, objectKey, quote, scopeNames, sqlEngine, tableSQL } from './dialect'
 import { nativeEngine } from './engineTemplate'
@@ -45,6 +46,7 @@ export type ConnectionMode = 'auto' | 'shared' | 'independent'
 export type RefreshResult = (entry: Result, signal: AbortSignal, editing: () => boolean, mode?: 'timer' | 'manual') => Promise<boolean>
 type ResultOrigin = { tabId: number; resultId?: number; page?: number; fullscreen: boolean }
 export type Tab = {
+  timings?: QuerySample[]
   mode?: ConnectionMode
   transaction?: boolean
   context?: { catalog: string, schema: string }
@@ -102,7 +104,7 @@ export function sessionScope(session: Session) {
   return scopeNames(sqlEngine(session.profile), session.connection).join(' / ') || session.profile.database || ''
 }
 
-export function useWorkspace(session: Session) {
+export function useWorkspace(session: Session, visible = () => true) {
   const engine = computed(() => sqlEngine(session.profile, session.connection.compatibility))
   const tabs = ref<Tab[]>([])
   // Keep the same document object so CodeMirror can restore selections, undo
@@ -155,7 +157,7 @@ export function useWorkspace(session: Session) {
   watch(() => scripts.value.some(item => item.transaction), value => { session.independentTransaction = value }, { flush: 'sync' })
   let nextID = 0, nextQuery = 0
   let disposed = false
-  let queue: Promise<unknown> = Promise.resolve()
+  let queue: Promise<void> | undefined
 
   function newTab(kind: Tab['kind'], sql = '', table?: DBObject, title = '', origin = '') {
     const id = ++nextID
@@ -265,7 +267,8 @@ export function useWorkspace(session: Session) {
   }
   // Legacy Agents expose one serial connection. New Agents own the physical
   // queues and route all cursor operations by the opaque cursor ID.
-  function request(req: Request, job?: Job, signal?: AbortSignal) {
+  function request(req: Request, job?: Job, signal?: AbortSignal, sample?: QuerySample) {
+    if (sample) sample.queued = performance.now()
     const sessionId = session.connection.sessionId
     const lane = req.lane ?? job?.lane ?? ''
     const send = async () => {
@@ -278,14 +281,27 @@ export function useWorkspace(session: Session) {
       if (job) job.operationId = operationId
       signal?.addEventListener('abort', abort, { once: true })
       try {
+        if (sample) sample.sent = performance.now()
         const response = await db.run(sessionId, pooled.value ? { ...req, lane, operationId,
-          label: job?.item?.title?.slice(0, 100) || job?.label || (lane === 'meta' ? '对象浏览器' : '释放游标') } : req)
+          label: job?.item?.title?.slice(0, 100) || job?.label || (lane === 'meta' ? '对象浏览器' : '释放游标') } : req,
+          sample ? () => { sample.received = performance.now() } : undefined)
+        if (sample) {
+          sample.received ??= performance.now()
+          sample.backend = response.timing ?? undefined
+          sample.rows = response.rows.length
+          sample.columns = response.columns.length
+        }
         if (sessionId !== session.connection.sessionId || disposed || session.expired) throw new Error('会话已失效')
         updateState(response.lane ?? lane, response, req.action === 'release')
         if (!response.compatibility && session.connection.compatibility)
           return markRaw({ ...response, compatibility: session.connection.compatibility })
         return markRaw(response)
       } catch (error) {
+        if (sample) {
+          sample.received ??= performance.now()
+          sample.failed = true
+          if (error instanceof DatabaseError) sample.backend = error.result.timing ?? undefined
+        }
         if (job?.write && !(error instanceof DatabaseError)) session.unconfirmed = true
         if (error instanceof DatabaseError && sessionId === session.connection.sessionId && !session.expired)
           updateState(error.result.lane ?? lane, error.result, req.action === 'release')
@@ -296,8 +312,12 @@ export function useWorkspace(session: Session) {
       }
     }
     if (parallel.value) return send()
-    const pending = queue.then(send)
-    queue = pending.catch(() => {})
+    // Dispatch immediately when idle. Waiting on an already resolved promise
+    // puts the request behind Vue's entire busy-state render.
+    const pending = queue ? queue.then(send) : send()
+    const clear = () => { if (queue === tail) queue = undefined }
+    const tail = pending.then(clear, clear)
+    queue = tail
     return pending
   }
 
@@ -567,7 +587,14 @@ export function useWorkspace(session: Session) {
     return item?.mode === 'independent' ? item.context ?? initialContext.value : session.connection
   }
 
-  async function execute(item: Tab, statements: Statement[], mode: RunMode, applied = { filter: item.filter, order: item.order, fields: [] as string[] }) {
+  function record(item: Tab, sample: QuerySample) {
+    const id = session.connection.sessionId
+    recordQuery(item, sample, () => !disposed && visible() && session.connection.sessionId === id &&
+      tab.value === item && !item.resultsCollapsed && result.value?.id === sample.resultId)
+  }
+
+  async function execute(item: Tab, statements: Statement[], mode: RunMode,
+    applied = { filter: item.filter, order: item.order, fields: [] as string[] }, dispatched = performance.now()) {
     if (busy.value || !statements.length || lost.value.has(transactionLane(item))) return
     if (item.kind === 'query') item.resultsCollapsed = false
     const total = statements.length
@@ -582,8 +609,11 @@ export function useWorkspace(session: Session) {
       if (item.kind === 'table' && item.table) item.description ??= descriptionFor(item.table)
       const cachedColumns = item.kind === 'table' && completeColumns(item.description,
         previous?.appliedFields?.length ? undefined : previous?.pages[previous.page]?.response)
+      let describeMs = 0
       if (item.kind === 'table' && item.table && !cachedColumns) {
+        const start = performance.now()
         await readColumns(item, job, !!item.description)
+        describeMs = performance.now() - start
         if (job.cancelled || (waiting.value && waiting.value !== item)) return
       }
       discard(item.results)
@@ -598,6 +628,8 @@ export function useWorkspace(session: Session) {
         const title = mode === 'explain' ? '执行计划' : total > 1 ? `${i + 1} · ${verb}` : '结果'
         const started = performance.now()
         const entry = makeResult(title, sql)
+        const sample = beginQuery(item.kind === 'table' ? '浏览表' : job.label, entry.id, i === 0 ? dispatched : started)
+        if (i === 0 && describeMs) sample.describeMs = describeMs
         entry.pageSize = limit
         entry.lane = lane
         if (item.kind === 'table') {
@@ -636,12 +668,16 @@ export function useWorkspace(session: Session) {
             if (pooled.value && sharedContext.value) operation.sticky = true
           }
           job.write = write && mode !== 'explain'
-          const response = await request(operation, job)
+          const response = await request(operation, job, undefined, sample)
           job.write = false
           appendPage(entry, response)
           if (item.kind === 'table') {
             item.tableSessionId = session.connection.sessionId
-            if (!applied.fields.length && cachedColumns && !job.cancelled && !completeColumns(item.description, response)) await readColumns(item, job, true)
+            if (!applied.fields.length && cachedColumns && !job.cancelled && !completeColumns(item.description, response)) {
+              const start = performance.now()
+              await readColumns(item, job, true)
+              sample.reloadMs = performance.now() - start
+            }
           }
           if (lane.startsWith('pin:') && (response.catalog || response.schema))
             item.context = { catalog: response.catalog, schema: response.schema }
@@ -669,6 +705,8 @@ export function useWorkspace(session: Session) {
         if (item.results.length > 32) discard(item.results.splice(0, 1))
         item.selected = item.results.length - 1
         enforceLimits()
+        sample.failed = !!entry.error
+        record(item, sample)
         if (entry.error) {
           if (i + 1 < total) item.notice = `第 ${i + 1} 条语句失败，剩余 ${total - i - 1} 条未执行`
           break
@@ -715,6 +753,7 @@ export function useWorkspace(session: Session) {
     const lane = !activeLane.value && (session.transaction || sharedContext.value) ? '' : entry.lane || ''
     if (!lane && mainBusy.value && mode === 'timer') return false
     const label = { timer: '定时刷新', manual: '刷新结果', resize: '调整每页行数' }[mode]
+    const sample = beginQuery(label, entry.id)
     await task(label, async job => {
       job.refreshing = mode !== 'resize'
       let operation = { ...source.operation, limit, timeout: timeout.value }
@@ -725,10 +764,17 @@ export function useWorkspace(session: Session) {
         operation = { action: 'query', sql: entry.sql, limit, timeout: timeout.value }
         if (!session.transaction) Object.assign(operation, objectRequest(table), { action: 'browse' })
       }
-      const response = await request(operation, job, signal)
+      const response = await request(operation, job, signal, sample).catch(error => {
+        if (job.item && !stale()) record(job.item, sample)
+        throw error
+      })
       if (stale() || editing() || job.cancelled || !response.columns.length) {
         release(response.cursor)
-        if (!response.columns.length) throw new Error('查询没有返回结果集，已保留上次结果')
+        if (!response.columns.length) {
+          sample.failed = true
+          if (job.item && !stale()) record(job.item, sample)
+          throw new Error('查询没有返回结果集，已保留上次结果')
+        }
         return
       }
       const previous = entry.cursor
@@ -745,15 +791,21 @@ export function useWorkspace(session: Session) {
       entry.pages = updated.pages
       if (previous !== entry.cursor) release(previous)
       const item = tab.value
-      if (item?.kind === 'table' && !entry.appliedFields?.length && item.description && !completeColumns(item.description, response)) await readColumns(item, job, true)
+      if (item?.kind === 'table' && !entry.appliedFields?.length && item.description && !completeColumns(item.description, response)) {
+        const start = performance.now()
+        await readColumns(item, job, true)
+        sample.reloadMs = performance.now() - start
+      }
       enforceLimits()
       updatedResult = true
+      if (item && !stale()) record(item, sample)
     }, true, lane)
     return updatedResult
   }
 
   async function browse(item: Tab, appliedFilter = item.filter, appliedOrder = item.order, fields: string[] = []) {
     if (!item.table || busy.value) return
+    const started = performance.now()
     const sql = tableSQL(engine.value, item.table, fields) +
       (appliedFilter.trim() ? '\nWHERE ' + appliedFilter.trim() : '') +
       (appliedOrder.trim() ? '\nORDER BY ' + appliedOrder.trim() : '')
@@ -763,7 +815,7 @@ export function useWorkspace(session: Session) {
       return
     }
     item.sql = statements[0].sql
-    await execute(item, statements, 'statement', { filter: appliedFilter, order: appliedOrder, fields })
+    await execute(item, statements, 'statement', { filter: appliedFilter, order: appliedOrder, fields }, started)
   }
   // Coalesce rapid navigation only when a legacy Agent or the shared
   // transaction must finish first. A running tab already owns its request.
@@ -825,15 +877,18 @@ export function useWorkspace(session: Session) {
       return
     }
     if (!selected.cursor) return
+    const sample = beginQuery('读取下一页', selected.id)
     await task('读取下一页', async job => {
       try {
-        const response = await request({ action: 'fetch', cursor: selected.cursor, limit: selected.pageSize, timeout: timeout.value }, job)
+        const response = await request({ action: 'fetch', cursor: selected.cursor, limit: selected.pageSize, timeout: timeout.value }, job, undefined, sample)
         appendPage(selected, response)
         enforceLimits()
       } catch (error) {
         release(selected.cursor)
         dropCursor(selected, '读取失败，请重新执行以继续翻页')
         throw error
+      } finally {
+        if (job.item) record(job.item, sample)
       }
     }, false, selected.lane)
   }
@@ -956,6 +1011,7 @@ export function useWorkspace(session: Session) {
     }
   }, { flush: 'sync' })
   watch(() => session.connection.sessionId, () => {
+    for (const item of [...tabs.value, ...closedScripts.value]) item.timings = undefined
     pendingTableChanges.clear()
     waiting.value = undefined
     initialContext.value = { ...defaultContext(), metadata: session.connection.metadata }

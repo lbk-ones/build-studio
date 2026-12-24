@@ -71,7 +71,7 @@ final class TableBrowse implements PageSource {
             try { stmt.setFetchSize(Math.min(50,limit)); }
             catch (SQLException | UnsupportedOperationException ignored) {}
             op.check();
-            try (ResultSet rows = stmt.executeQuery(query)) {
+            try (ResultSet rows = op.execute(() -> stmt.executeQuery(query))) {
                 Reply page = new Cursor(stmt,rows,db.sqlite).page(op,limit);
                 // The wire byte budget can stop a page before the SQL limit.
                 consumed += page.rows.size();

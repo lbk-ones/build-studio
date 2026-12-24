@@ -414,6 +414,18 @@ func testCursors(t *testing.T, s *Session, engine string) {
 }
 
 func testLargePages(t *testing.T, s *Session) {
+	// Fill the 8 KiB encoding buffer exactly, then alternate NULL, empty,
+	// oversized UTF-8 and small values across a batch boundary.
+	mixed := run(t, s, p.DBRequest{Action: "query", SQL: "SELECT REPEAT('x',8188), NULL, '', REPEAT('界',3000), '尾' FROM SYSTEM_RANGE(1,2)"})
+	if len(mixed.Rows) != 2 || mixed.Timing == nil || mixed.Timing.JDBC == nil {
+		t.Fatal("missing mixed rows or timing")
+	}
+	for _, row := range mixed.Rows {
+		if len(row) != 5 || *row[0] != strings.Repeat("x", 8188) || row[1] != nil || *row[2] != "" ||
+			*row[3] != strings.Repeat("界", 3000) || *row[4] != "尾" {
+			t.Fatal("incorrect value across a batch boundary")
+		}
+	}
 	// A single query exceeds both one frame and the UI row limit many times.
 	// Fetch all pages without retaining the previous page's data.
 	started := time.Now()

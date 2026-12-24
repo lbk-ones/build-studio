@@ -58,7 +58,7 @@ const {
   issue, objectsRevision, cancelled, newTab, closeTab, closeResult, execute, inspect, openObject, browse, reloadColumns, runTableOperation, createNative,
   metadata, describe, loadDescription, descriptionFor, flip, transaction, transactionChanged, setGridBusy, stop, resetMetadata,
   refreshing, refreshResult, resizeResult, invalidateFolder,
-} = useWorkspace(props.session)
+} = useWorkspace(props.session, () => databaseActive.value)
 const profile = computed(() => props.session.profile)
 const native = computed(() => nativeEngine(engine.value))
 function previewNative(command: string, name: string) {
@@ -288,7 +288,7 @@ function insert(name: string, relation?: DBObject) {
   fullscreen.value = false
   void nextTick(() => { sqlEditor.value?.insert(text) })
 }
-function run(mode: RunMode, statements: Statement[]) {
+function run(mode: RunMode, statements: Statement[], started = performance.now()) {
   const target = tab.value
   if (busy.value || transactionLost.value || target?.kind !== 'query') return
   const originalSession = props.session.connection.sessionId
@@ -300,7 +300,7 @@ function run(mode: RunMode, statements: Statement[]) {
     }
     fullscreen.value = false
     target.origin = scope.value
-    void execute(target, statements, mode)
+    void execute(target, statements, mode, undefined, started)
   }
   const writes = statements.filter(stmt => stmt.write)
   if (readOnly.value && engine.value === 'dm' && writes.some(stmt => stmt.verb === 'EXPLAIN')) {
@@ -314,7 +314,8 @@ function run(mode: RunMode, statements: Statement[]) {
     body: (differentScope.value ? `这段 SQL 来自 ${target.origin}。` : '') +
       `将在 ${contextLabel.value} 执行 ${statements.length} 条语句，其中 ${writes.length} 条可能修改数据或结构。` +
       (inTransaction.value ? '当前已开启事务，部分数据库可能自动提交 DDL。' : '当前为自动提交模式，已执行的修改可能无法撤销。'),
-    code: writes.map(stmt => stmt.sql).join(';\n\n'), action: '执行', run: go,
+    code: writes.map(stmt => stmt.sql).join(';\n\n'), action: '执行',
+    run: () => { started = performance.now(); go() },
   }
 }
 function tableAction(kind: TableAction, table = tableTarget.value, selected: string[] = []) {

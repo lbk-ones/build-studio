@@ -49,6 +49,7 @@ export type DBForeignKey = {
   columns: string[]; referencedColumns: string[]
 }
 export type Response = {
+  timing?: import('../../bindings/build-studio/pkg/agentprotocol/models').DBTiming | null
   metadata?: DBMetadata | null
   dependencies?: DBObject[] | null
   workerId?: string
@@ -87,7 +88,11 @@ export const db = {
   test: (settings: Settings) => api.DatabaseTest(settings).then(check),
   open: (id: string) => api.DatabaseOpen(id).then(check),
   close: (id: string) => api.DatabaseClose(id),
-  run: (id: string, request: Request) => api.DatabaseRun(id, request as Parameters<typeof api.DatabaseRun>[1]).then(check),
+  run: (id: string, request: Request, received?: () => void) =>
+    api.DatabaseRun(id, request as Parameters<typeof api.DatabaseRun>[1]).then(value => {
+      received?.()
+      return check(value)
+    }),
   cancel: (id: string) => api.DatabaseCancel(id),
   drivers: async (agentId: string): Promise<Driver[]> => (await api.DatabaseDrivers(agentId)) ?? [],
   install: (agentId: string, driverId: string) => api.DatabaseInstall(agentId, driverId),

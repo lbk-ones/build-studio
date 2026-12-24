@@ -74,7 +74,7 @@ public final class AgentJdbc {
             reply.disconnected = disconnected;
             reply.compatibility = db.compatibility;
             active = null;
-            data.send(output, reply);
+            data.send(output, reply, op);
             // A fatal driver error or failed session reset can close the socket.
             // Flush the SQL state and detail before releasing the Agent slot.
             if (disconnected) System.exit(0);
@@ -86,6 +86,18 @@ public final class AgentJdbc {
 
 final class Operation {
     final int id;
+    final long started = System.nanoTime();
+    long executeNanos, rowsNanos;
+
+    interface JdbcCall<T> { T run() throws SQLException; }
+
+    // A driver can fetch data during execute as well as ResultSet.next().
+    // This measures calls into the driver, not server CPU time.
+    <T> T execute(JdbcCall<T> call) throws SQLException {
+        long start = System.nanoTime();
+        try { return call.run(); }
+        finally { executeNanos += System.nanoTime() - start; }
+    }
     private volatile Statement active;
     private volatile boolean cancelled;
     int timeout;

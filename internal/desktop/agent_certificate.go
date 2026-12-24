@@ -8,7 +8,9 @@ import (
 	"build-studio/internal/studio"
 )
 
-//go:embed agentbin
+// Exclude extensionless binaries left by older builds.
+//
+//go:embed agentbin/*.*
 var agentPrograms embed.FS
 
 // GenerateAgentCertificate 在用户选择的目录下生成独立的 Agent 证书目录。

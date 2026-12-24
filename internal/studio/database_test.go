@@ -388,10 +388,12 @@ func TestDatabaseRelayLifecycle(t *testing.T) {
 	query("CREATE TABLE orders (id BIGINT PRIMARY KEY, customer VARCHAR(80) NOT NULL, amount DECIMAL(18, 2), memo VARCHAR(100))")
 	query("INSERT INTO orders SELECT x, '客户 ' || x, x * 0.01, NULL FROM SYSTEM_RANGE(1, 2500)")
 	page := query("SELECT id, customer, amount, memo FROM orders ORDER BY id")
+	checkQueryTiming(t, page, true)
 	if len(page.Rows) != 200 || !page.More || page.Cursor == "" {
 		t.Fatal("wrong default page size", len(page.Rows))
 	}
 	next := run(p.DBRequest{Action: "fetch", Cursor: page.Cursor})
+	checkQueryTiming(t, next, true)
 	if len(next.Rows) != 200 || *next.Rows[0][0] != "201" || *next.Rows[0][1] != "客户 201" || *next.Rows[0][2] != "2.01" || next.Rows[0][3] != nil {
 		t.Fatal("incorrect second page")
 	}

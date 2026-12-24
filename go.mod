@@ -12,6 +12,7 @@ require (
 	github.com/gogf/gf/contrib/drivers/sqlite/v2 v2.10.4
 	github.com/gogf/gf/v2 v2.10.4
 	github.com/jlaffaye/ftp v0.2.4
+	github.com/klauspost/compress v1.20.3
 	github.com/pkg/sftp v1.13.10
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/wailsapp/wails/v3 v3.1.0
@@ -46,7 +47,6 @@ require (
 	github.com/go-ole/go-ole v1.3.0 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/klauspost/compress v1.20.3 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/magiconair/properties v1.8.10 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect

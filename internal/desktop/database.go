@@ -5,6 +5,7 @@ import (
 
 	"build-studio/internal/agentwire"
 	"build-studio/internal/dbdrivers"
+	"build-studio/internal/queryclock"
 	"build-studio/internal/studio"
 	p "build-studio/pkg/agentprotocol"
 )
@@ -42,7 +43,12 @@ func (s *Service) DatabaseOpen(ctx context.Context, id string) (p.DBResponse, er
 	return databaseResponse(s.core.DatabaseOpen(ctx, id))
 }
 func (s *Service) DatabaseRun(ctx context.Context, id string, req p.DBRequest) (p.DBResponse, error) {
-	return databaseResponse(s.core.DatabaseRun(ctx, id, req))
+	start := queryclock.Now()
+	res, err := s.core.DatabaseRun(ctx, id, req)
+	if res.Timing != nil {
+		res.Timing.DesktopUS = queryclock.Since(start).Microseconds()
+	}
+	return databaseResponse(res, err)
 }
 func (s *Service) DatabaseClose(ctx context.Context, id string) error {
 	return s.core.DatabaseClose(ctx, id)

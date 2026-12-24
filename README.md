@@ -42,7 +42,7 @@ BuildStudio 自签名服务端和客户端证书默认在到期前 30 天内[自
 task build:agent GOOS=linux ARCH=arm64 VERSION=0.1.0
 ```
 
-Wails 构建桌面端时会自动编译并内置 Linux amd64 和 arm64 Agent，供 SSH 一键部署使用。直接从 GoLand 或用 `go build` 构建桌面端时，先在仓库根目录执行 `wails3 task common:bundle:linux-agents`。修改 Agent 代码后请重新执行该命令。
+Wails 构建桌面端时会自动编译并压缩内置的 Linux amd64 和 arm64 Agent，供 SSH 一键部署和更新使用。构建时会逐字节校验解压结果，部署时只解压目标架构的程序。直接从 GoLand 或用 `go build` 构建桌面端时，先在仓库根目录执行 `wails3 task common:bundle:linux-agents`。修改 Agent 代码后请重新执行该命令。
 
 `wails3 dev` 和 `wails3 task dev` 都会使用仓库下的 `.buildstudio-dev` 保存开发数据库和日志。开发版有独立的单实例标识，可以和发布版同时运行。直接从 GoLand 启动时，可以在运行配置里把 `BUILD_STUDIO_HOME` 设为同一个绝对路径，并设定 `BUILD_STUDIO_DEV=1`。
 

@@ -14,7 +14,7 @@ func bundledAgentVersion(programs fs.FS) string {
 		return ""
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
-		info, err := fs.Stat(programs, "agentbin/buildstudio-agent-linux-"+arch)
+		info, err := fs.Stat(programs, "agentbin/buildstudio-agent-linux-"+arch+".zst")
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return ""
 		}

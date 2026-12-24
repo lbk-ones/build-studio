@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"build-studio/internal/dbdrivers"
+	"build-studio/internal/queryclock"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -189,6 +191,7 @@ func readReply(src io.Reader, id uint32, engine string, out *p.DBResponse) error
 	if _, err := io.ReadFull(src, r.data); err != nil {
 		return err
 	}
+	start := queryclock.Now()
 	if uint32(r.number()) != id {
 		return errFrame
 	}
@@ -224,19 +227,32 @@ func readReply(src io.Reader, id uint32, engine string, out *p.DBResponse) error
 		}
 	}
 	nrows := r.count(p.DatabasePageLimit)
-	if nrows*len(out.Columns) > maxCells {
+	cells := nrows * len(out.Columns)
+	if cells > maxCells || cells*4 > len(r.data) {
 		return errFrame
 	}
 	out.Rows = make([][]*string, nrows)
+	// Allocate the cell pointers, string headers and text once per page. The
+	// builder only appends, so earlier cell strings remain valid throughout.
+	values := make([]string, cells)
+	pointers := make([]*string, cells)
+	var text strings.Builder
+	if cells > 0 {
+		text.Grow(len(r.data) - cells*4)
+	}
 	for i := range out.Rows {
-		row := make([]*string, len(out.Columns))
+		base := i * len(out.Columns)
+		end := base + len(out.Columns)
+		row := pointers[base:end:end]
 		for j := range row {
 			length := r.number()
 			if length == -1 {
 				continue
 			}
-			text := string(r.take(length))
-			row[j] = &text
+			offset := text.Len()
+			text.Write(r.take(length))
+			values[base+j] = text.String()[offset:]
+			row[j] = &values[base+j]
 		}
 		out.Rows[i] = row
 	}
@@ -306,12 +322,43 @@ func readReply(src io.Reader, id uint32, engine string, out *p.DBResponse) error
 	} else if id == 0 {
 		return errFrame
 	}
+	var timing *p.JDBCTiming
+	if id != 0 {
+		timing = &p.JDBCTiming{
+			JavaUS: int64(r.number()), ExecuteUS: int64(r.number()), RowsUS: int64(r.number()),
+			EncodeUS: int64(r.number()), Bytes: int(n) + 4,
+		}
+		if timing.JavaUS < 0 || timing.ExecuteUS < 0 || timing.RowsUS < 0 || timing.EncodeUS < 0 ||
+			timing.ExecuteUS+timing.RowsUS+timing.EncodeUS > timing.JavaUS {
+			return errFrame
+		}
+		timing.DecodeUS = queryclock.Since(start).Microseconds()
+		out.Timing = &p.DBTiming{JDBC: timing}
+	}
 	if r.err != nil || len(r.data) != 0 {
 		return errFrame
 	}
 	// Allow room for the Agent envelope, including the session id.
-	if data, err := json.Marshal(out); err != nil || len(data) > p.DatabasePayloadLimit-4096 {
+	start = queryclock.Now()
+	if !fitsResponse(out, int(n)) {
 		*out = p.DBResponse{Error: "结果过大，请缩小查询字段范围", InTransaction: out.InTransaction}
 	}
+	if timing != nil {
+		timing.CheckUS = queryclock.Since(start).Microseconds()
+	}
 	return nil
+}
+
+// A frame byte expands to at most six bytes in escaped JSON. Row delimiters
+// fit in the four-byte lengths for nonempty rows. Reserve another 512 bytes
+// per column for keys and numeric fields, and 8 KiB for the envelope fields.
+// Fall back to exact sizing for large pages and richer metadata responses.
+func fitsResponse(out *p.DBResponse, frameBytes int) bool {
+	const limit = p.DatabasePayloadLimit - 4096
+	if len(out.Columns) > 0 && out.Metadata == nil && len(out.Objects)+len(out.Dependencies)+len(out.Indexes)+len(out.ForeignKeys) == 0 &&
+		6*frameBytes+512*len(out.Columns)+8192 <= limit {
+		return true
+	}
+	data, err := json.Marshal(out)
+	return err == nil && len(data) <= limit
 }

@@ -14,6 +14,7 @@ import (
 	"build-studio/internal/dbdrivers"
 	"build-studio/internal/dbnative"
 	"build-studio/internal/dbworker"
+	"build-studio/internal/queryclock"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/coder/websocket"
 )
@@ -167,7 +168,12 @@ func (h *DatabaseExecutor) Execute(ctx context.Context, req agentwire.DatabaseRe
 		if req.Request == nil {
 			return result, errors.New("缺少数据库请求")
 		}
+		start := queryclock.Now()
 		result.Response, err = s.run(ctx, *req.Request)
+		if result.Response.Timing == nil {
+			result.Response.Timing = &p.DBTiming{}
+		}
+		result.Response.Timing.ExecutorUS = queryclock.Since(start).Microseconds()
 		result.Response.ReadOnly = s.readOnly
 		result.Response.SessionID = req.SessionID
 		result.Response.Pooled = true

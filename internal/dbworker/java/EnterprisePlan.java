@@ -24,7 +24,7 @@ final class EnterprisePlan {
             toggle.execute("SET SHOWPLAN_XML ON");
             try (Statement stmt = db.conn.createStatement()) {
                 op.watch(stmt);
-                boolean result = stmt.execute(sql);
+                boolean result = op.execute(() -> stmt.execute(sql));
                 while (!result && stmt.getUpdateCount() != -1) {
                     op.check();
                     result = stmt.getMoreResults();
@@ -108,14 +108,14 @@ final class EnterprisePlan {
             try (PreparedStatement stmt = conn.prepareStatement(command)) {
                 op.watch(stmt);
                 SqlText.bind(stmt,req.params,req.types,db.engine);
-                stmt.execute();
+                op.execute(stmt::execute);
             }
             String query = oracle ? "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE',?))"
                 : db2Query(source);
             try (PreparedStatement stmt = conn.prepareStatement(query)) {
                 op.watch(stmt);
                 stmt.setString(1,id);
-                return materialize(stmt,stmt.executeQuery(),op,req);
+                return materialize(stmt,op.execute(stmt::executeQuery),op,req);
             }
         } finally {
             try {
@@ -148,7 +148,7 @@ final class EnterprisePlan {
             """;
         try (Statement stmt = db.conn.createStatement()) {
             op.watch(stmt);
-            try (ResultSet rs = stmt.executeQuery(sql)) {
+            try (ResultSet rs = op.execute(() -> stmt.executeQuery(sql))) {
                 if (rs.next()) return db.quote(rs.getString(1));
             }
         }

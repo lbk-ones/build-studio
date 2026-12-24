@@ -522,6 +522,38 @@ test('refresh only repeats the selected original read, preserving other results,
   assert.equal(requests.length, 6)
 })
 
+test('idle serial connections dispatch immediately and keep later calls ordered even on error', async t => {
+  const first = Promise.withResolvers()
+  const calls = []
+  const ws = open(t, async (_, req) => {
+    calls.push(req.action)
+    if (calls.length === 1) return first.promise
+    return response()
+  })
+  const one = ws.metadata({ action: 'tables' })
+  const two = ws.metadata({ action: 'objects' })
+  assert.deepEqual(calls, ['tables'])
+  first.reject(new Error('cancelled'))
+  await assert.rejects(one, /cancelled/)
+  await two
+  assert.deepEqual(calls, ['tables', 'objects'])
+})
+
+test('query timing is bounded per tab, independent of SQL history and reset on reconnect', async t => {
+  const ws = open(t, async () => response({ timing: { desktopUs: 1 }, rows: [['sensitive cell']] }))
+  const item = ws.tab.value
+  await ws.execute(item, splitSQL("SELECT 'secret sql'"), 'statement')
+  const entry = ws.result.value
+  for (let i = 0; i < 31; i++) await ws.refreshResult(entry, new AbortController().signal, () => false)
+  assert.equal(item.timings.length, 30)
+  assert.equal(item.timings[0].label, '定时刷新')
+  assert.equal(item.timings[0].backend.desktopUs, 1)
+  assert.doesNotMatch(JSON.stringify(item.timings), /secret sql|sensitive cell/)
+  assert.equal(ws.history.value.length, 1)
+  ws.session.connection.sessionId = 'b'
+  assert.equal(item.timings, undefined)
+})
+
 test('manual refresh reloads only the selected original query from later pages and preserves the page on failure', async t => {
   const requests = []
   let fail = false
@@ -540,12 +572,16 @@ test('manual refresh reloads only the selected original query from later pages a
   const refresh = () => ws.refreshResult(entry, new AbortController().signal, () => false, 'manual')
   fail = true
   await assert.rejects(refresh(), /reload failed/)
+  assert.equal(item.timings[0].failed, true)
+  assert.equal(item.timings[1].label, '读取下一页')
   assert.equal(ws.page.value.number, 2)
   assert.deepEqual(ws.page.value.response.rows, [['page two']])
   assert.equal(entry.cursor, 'previous')
   fail = false
   assert.equal(await refresh(), true)
   await ws.metadata({ action: 'tables' })
+  assert.equal(item.timings[0].label, '刷新结果')
+  assert.equal(item.timings[0].failed, false)
   assert.deepEqual(requests.filter(req => req.action === 'query').map(req => req.sql), ['SELECT 1', 'SELECT 2', 'SELECT 2', 'SELECT 2'])
   assert.deepEqual(requests.filter(req => req.action === 'release'), [{ action: 'release', cursor: 'previous' }])
   assert.equal(ws.result.value, entry)
@@ -575,6 +611,7 @@ test('manual refresh ignores late rows after a catalog change and never replays 
   ws.session.connection.catalog = 'other'
   pending.resolve(response({ rows: [['obsolete']], more: true, cursor: 'obsolete' }))
   assert.equal(await loading, false)
+  assert.equal(ws.tab.value.timings.length, 2)
   await ws.metadata({ action: 'tables' })
   assert.deepEqual(ws.page.value.response.rows, [['1']])
   assert.deepEqual(calls[3], { action: 'release', cursor: 'obsolete' })

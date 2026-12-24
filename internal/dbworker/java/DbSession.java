@@ -450,7 +450,7 @@ final class DbSession {
             catch (SQLException | UnsupportedOperationException ignored) {}
             if (bind) SqlText.bind((PreparedStatement)stmt,req.params,req.types,engine);
             op.check();
-            boolean rows = bind ? ((PreparedStatement)stmt).execute() : stmt.execute(sql);
+            boolean rows = op.execute(() -> bind ? ((PreparedStatement)stmt).execute() : stmt.execute(sql));
             if (!rows) {
                 if (dmPlan) return firstPage(op,req.limit,new DamengPlan(stmt));
                 Reply out = new Reply();
@@ -573,7 +573,7 @@ final class DbSession {
             String insert = FlightInsert.build(sql,req,!flight);
             try (Statement stmt = conn.createStatement()) {
                 op.watch(stmt);
-                stmt.execute(insert);
+                op.execute(() -> stmt.execute(insert));
                 Reply out = new Reply();
                 out.affected = Math.max(0,optional(stmt::getUpdateCount,-1));
                 if (out.affected == 0) out.message = (flight ? "Doris Flight SQL" : "HiveServer2")
@@ -594,7 +594,7 @@ final class DbSession {
                     stmt.addBatch();
                 }
                 op.check();
-                for (int count : stmt.executeBatch()) {
+                for (int count : op.execute(stmt::executeBatch)) {
                     if (count == Statement.EXECUTE_FAILED) throw new SQLException("批处理存在失败的记录");
                     if (count == Statement.SUCCESS_NO_INFO) result.message = "驱动未提供完整的影响行数";
                     else result.affected += count;

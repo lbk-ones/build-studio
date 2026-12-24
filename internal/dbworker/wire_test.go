@@ -32,6 +32,23 @@ func TestRejectInvalidFrames(t *testing.T) {
 	}
 }
 
+func TestResponseJSONSizeBudget(t *testing.T) {
+	// Control bytes and HTML characters can expand sixfold on the JSON wire.
+	text := strings.Repeat("<", p.DatabasePayloadLimit/6)
+	res := p.DBResponse{Columns: []p.DBColumn{{Name: "x"}}, Rows: [][]*string{{&text}}}
+	if fitsResponse(&res, len(text)+100) {
+		t.Fatal("oversized escaped result accepted")
+	}
+	text = strings.Repeat("a", len(text))
+	if !fitsResponse(&res, len(text)+100) {
+		t.Fatal("valid large result rejected")
+	}
+	res.Metadata = &p.DBMetadata{Kinds: []string{strings.Repeat("<", p.DatabasePayloadLimit/6)}}
+	if fitsResponse(&res, 100) {
+		t.Fatal("metadata skipped exact JSON sizing")
+	}
+}
+
 func TestNoExternalInputAsClasspath(t *testing.T) {
 	for _, path := range []string{"*", "a\nb.jar", "x\ry.jar"} {
 		if !invalidClasspath(path) {

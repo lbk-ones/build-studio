@@ -148,6 +148,7 @@ export interface DBRequest {
 }
 
 export interface DBResponse {
+    "timing"?: DBTiming | null;
     "metadata"?: DBMetadata | null;
     "workerId"?: string;
     "resetRequired"?: boolean;
@@ -186,6 +187,20 @@ export interface DBResponse {
     "foreignKeys": DBForeignKey[] | null;
 }
 
+/**
+ * DBTiming contains nested monotonic durations, never wall clock timestamps.
+ * Optional for older Agents. Only the desktop measures the two outer spans.
+ */
+export interface DBTiming {
+    "desktopUs"?: number;
+    "remoteUs"?: number;
+    "executorUs"?: number;
+    "acquireUs"?: number;
+    "validateUs"?: number;
+    "workerUs"?: number;
+    "jdbc"?: JDBCTiming | null;
+}
+
 export interface DatabasePolicy {
     "pooled"?: boolean;
     "jdbcOptions"?: boolean;
@@ -217,6 +232,17 @@ export interface HostMetrics {
     "interfaces"?: NetworkInterface[] | null;
     "network"?: Throughput | null;
     "diskIO"?: Throughput | null;
+}
+
+export interface JDBCTiming {
+    "requestUs": number;
+    "javaUs": number;
+    "executeUs": number;
+    "rowsUs": number;
+    "encodeUs": number;
+    "decodeUs": number;
+    "checkUs": number;
+    "bytes": number;
 }
 
 export interface NetworkInterface {

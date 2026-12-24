@@ -176,7 +176,7 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 		return err
 	}
 	program := bytes.Repeat([]byte("test-agent"), 20000)
-	programs := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64": &fstest.MapFile{Data: program}}
+	programs := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64.zst": {Data: compressedAgent(t, program)}}
 	root, replacementRoot := t.TempDir(), t.TempDir()
 	var ignoreNewConfig atomic.Bool
 	files.FileCmd = mirrorAgentConfig{files.FileCmd.(sftp.PosixRenameFileCmder), remote + "/agent.json", func() error {
@@ -595,7 +595,7 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 				t.Fatal(err)
 			}
 		}
-		programs := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64": &fstest.MapFile{Data: updated}}
+		programs := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64.zst": {Data: compressedAgent(t, updated)}}
 		request := AgentUpdateRequest{NodeID: node.ID, Address: node.Address, CredentialID: credential.ID, Revision: credential.Revision}
 		update := func() (AgentUpdateResult, error) { return s.UpdateAgent(ctx, request, programs, func(string) {}) }
 		checkFiles := func(want []byte) {
@@ -832,7 +832,7 @@ func testAgentSSHDeployment(t *testing.T, shellEnabled *bool, replaceAutostart b
 				t.Fatal(err)
 			}
 			writeConfig(legacy)
-			bundle := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64": &fstest.MapFile{Data: updated}}
+			bundle := fstest.MapFS{"agentbin/buildstudio-agent-linux-arm64.zst": {Data: compressedAgent(t, updated)}}
 			update := func(studio *Studio, req AgentUpdateRequest) (AgentUpdateResult, error) {
 				return studio.UpdateAgent(ctx, req, bundle, func(string) {})
 			}

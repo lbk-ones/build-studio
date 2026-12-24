@@ -69,6 +69,11 @@ func TestDatabaseWorkspacePressure(t *testing.T) {
 				ids = append(ids, id)
 				if i == 0 {
 					cursor = run(id, p.DBRequest{Action: "nativeRead", SQL: "GET /_search", Limit: 1})
+					m := cursor.Timing
+					if m == nil || m.JDBC != nil || m.WorkerUS <= 0 || m.ExecutorUS < m.WorkerUS ||
+						(m.RemoteUS > 0) != (target == node) {
+						t.Fatalf("unexpected native timing: %+v", m)
+					}
 					if cursor.Cursor == "" {
 						t.Fatal("missing cursor")
 					}

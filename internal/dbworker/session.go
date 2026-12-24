@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"build-studio/internal/process"
+	"build-studio/internal/queryclock"
 	p "build-studio/pkg/agentprotocol"
 )
 
@@ -197,6 +198,7 @@ func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, erro
 	}
 	defer func() { <-s.gate }()
 	s.nextID++
+	start := queryclock.Now()
 	payload, err := encodeCall(s.nextID, req)
 	if err != nil {
 		return empty, err
@@ -206,7 +208,12 @@ func (s *Session) Call(ctx context.Context, req p.DBRequest) (p.DBResponse, erro
 		// A health probe never runs on a transaction or a live cursor.
 		grace = 0
 	}
-	return s.exchange(ctx, s.nextID, payload, grace)
+	requestUS := queryclock.Since(start).Microseconds()
+	res, err := s.exchange(ctx, s.nextID, payload, grace)
+	if res.Timing != nil && res.Timing.JDBC != nil {
+		res.Timing.JDBC.RequestUS = requestUS
+	}
+	return res, err
 }
 
 func (s *Session) exchange(ctx context.Context, id uint32, payload []byte, grace time.Duration) (p.DBResponse, error) {
@@ -214,7 +221,7 @@ func (s *Session) exchange(ctx context.Context, id uint32, payload []byte, grace
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	started := time.Now()
+	started := queryclock.Now()
 	sent := make(chan struct{})
 	result := make(chan error, 1)
 	go func() {
@@ -259,7 +266,7 @@ func (s *Session) exchange(ctx context.Context, id uint32, payload []byte, grace
 		s.stop()
 		return p.DBResponse{Lost: true}, fmt.Errorf("%w（请检查 JDK 17+、驱动和内存，大查询请按主键范围分批）: %v", errClosed, err)
 	}
-	res.ElapsedMS = time.Since(started).Milliseconds()
+	res.ElapsedMS = queryclock.Since(started).Milliseconds()
 	if res.Error != "" {
 		return res, errors.New(res.Error)
 	}

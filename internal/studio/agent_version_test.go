@@ -5,7 +5,34 @@ import (
 	"testing/fstest"
 
 	p "build-studio/pkg/agentprotocol"
+	"github.com/klauspost/compress/zstd"
 )
+
+func compressedAgent(t *testing.T, data []byte) []byte {
+	t.Helper()
+	encoder, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	return encoder.EncodeAll(data, nil)
+}
+
+func TestBundledAgentCompression(t *testing.T) {
+	for _, arch := range []string{"amd64", "arm64"} {
+		target := deployHost{arch: arch}
+		data := compressedAgent(t, []byte(arch))
+		bundle := fstest.MapFS{"agentbin/buildstudio-agent-linux-" + arch + ".zst": {Data: data}}
+		raw, err := target.program(bundle)
+		if err != nil || string(raw) != arch {
+			t.Fatalf("unpack %s: %v", arch, err)
+		}
+		data[len(data)-1] ^= 1
+		if _, err := target.program(bundle); err == nil {
+			t.Fatal("accepted corrupt agent")
+		}
+	}
+}
 
 func TestAgentVersionStatus(t *testing.T) {
 	for _, tc := range []struct{ remote, bundle, want string }{
@@ -30,8 +57,8 @@ func TestAgentVersionStatus(t *testing.T) {
 
 func TestAgentVersionListAndBatchGuard(t *testing.T) {
 	programs := fstest.MapFS{
-		"agentbin/buildstudio-agent-linux-amd64":       {Data: []byte("amd64")},
-		"agentbin/buildstudio-agent-linux-arm64":       {Data: []byte("arm64")},
+		"agentbin/buildstudio-agent-linux-amd64.zst":   {Data: compressedAgent(t, []byte("amd64"))},
+		"agentbin/buildstudio-agent-linux-arm64.zst":   {Data: compressedAgent(t, []byte("arm64"))},
 		"agentbin/buildstudio-agent-linux-version.txt": {Data: []byte("1.2.3\r\n")},
 	}
 	var nodes []AgentNode
@@ -64,7 +91,7 @@ func TestAgentVersionListAndBatchGuard(t *testing.T) {
 			t.Fatalf("accepted changed or unsafe versions %v", pair)
 		}
 	}
-	delete(programs, "agentbin/buildstudio-agent-linux-arm64")
+	delete(programs, "agentbin/buildstudio-agent-linux-arm64.zst")
 	DescribeAgentVersions(nodes, programs)
 	if nodes[0].BundledVersion != "" || nodes[0].VersionStatus != "unbundled" {
 		t.Fatal("incomplete bundle still shown as available")

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
@@ -99,9 +100,18 @@ func (s *Studio) agentDeploySSH(ctx context.Context, host, credentialID, revisio
 }
 
 func (target deployHost) program(programs fs.FS) ([]byte, error) {
-	program, err := fs.ReadFile(programs, "agentbin/buildstudio-agent-linux-"+target.arch)
-	if err != nil || len(program) == 0 {
+	packed, err := fs.ReadFile(programs, "agentbin/buildstudio-agent-linux-"+target.arch+".zst")
+	if err != nil || len(packed) == 0 {
 		return nil, fmt.Errorf("桌面端未内置 Linux %s Agent，请重新构建桌面程序", target.arch)
+	}
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(64<<20))
+	if err != nil {
+		return nil, err
+	}
+	defer decoder.Close()
+	program, err := decoder.DecodeAll(packed, nil)
+	if err != nil || len(program) == 0 {
+		return nil, fmt.Errorf("内置 Linux %s Agent 解压校验失败，请重新构建桌面程序", target.arch)
 	}
 	return program, nil
 }

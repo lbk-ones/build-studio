@@ -37,7 +37,7 @@ go build -o bin/buildstudio-agent.exe ./cmd/buildstudio-agent
 
 如需设置版本或交叉构建，使用 `task build:agent GOOS=linux ARCH=arm64 VERSION=0.1.0`。Windows 可执行文件使用 `.exe` 扩展名。
 
-桌面端构建时会在 `internal/desktop/agentbin/` 生成同版本的 Linux amd64 和 arm64 Agent，以及用于节点版本比较的 `buildstudio-agent-linux-version.txt`。直接运行 Go 桌面程序前，可在仓库根目录执行 `wails3 task common:bundle:linux-agents`。独立 Agent 构建不依赖该目录。
+桌面端构建时先在 `bin/bundle/` 生成同版本的 Linux amd64 和 arm64 Agent，再用 Zstandard 压缩并逐字节验证解压结果。桌面端内置 `internal/desktop/agentbin/` 下的两份 `.zst` 和用于节点版本比较的 `buildstudio-agent-linux-version.txt`。查看版本无需解压，SSH 部署或更新时仅在内存中解压目标架构的程序，远端无需安装解压工具。直接运行 Go 桌面程序前，可在仓库根目录执行 `wails3 task common:bundle:linux-agents`。独立 Agent 构建不依赖该目录。
 
 ### 新建并接入 HTTPS 节点
 

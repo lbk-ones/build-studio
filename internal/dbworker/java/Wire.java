@@ -1,4 +1,5 @@
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -68,7 +69,34 @@ final class Wire {
         }
     }
 
-    void send(DataOutputStream dest, Reply result) throws IOException {
+    // Group small cells into contiguous writes. DataOutputStream otherwise
+    // synchronizes twice per cell on the underlying ByteArrayOutputStream.
+    private static void writeRows(DataOutputStream out, List<String[]> rows) throws IOException {
+        out.writeInt(rows.size());
+        if (rows.isEmpty()) return;
+        ByteBuffer batch = ByteBuffer.allocate(8192);
+        for (String[] row : rows) {
+            for (String value : row) {
+                byte[] data = value == null ? null : value.getBytes(StandardCharsets.UTF_8);
+                int n = data == null ? -1 : data.length;
+                if (batch.remaining() < 4 + Math.max(0, n)) {
+                    out.write(batch.array(), 0, batch.position());
+                    batch.clear();
+                }
+                if (n > batch.capacity() - 4) {
+                    out.writeInt(n);
+                    out.write(data);
+                } else {
+                    batch.putInt(n);
+                    if (data != null) batch.put(data);
+                }
+            }
+        }
+        out.write(batch.array(), 0, batch.position());
+    }
+
+    void send(DataOutputStream dest, Reply result, Operation op) throws IOException {
+        long start = System.nanoTime();
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(buf);
         out.writeInt(id);
@@ -105,13 +133,7 @@ final class Wire {
             out.writeBoolean(col.scale != null);
             if (col.scale != null) out.writeInt(col.scale);
         }
-        out.writeInt(result.rows.size());
-        for (String[] row : result.rows) {
-            for (String value : row) {
-                if (value == null) out.writeInt(-1);
-                else write(out, value);
-            }
-        }
+        writeRows(out,result.rows);
         writeObjects(out,result.objects);
         writeObjects(out,result.dependencies);
         out.writeInt(result.indexes.size());
@@ -143,6 +165,14 @@ final class Wire {
             for (String kind : result.objectKinds) write(out,kind);
             out.writeInt(result.definitionKinds.size());
             for (String kind : result.definitionKinds) write(out,kind);
+        }
+        // Microseconds fit a signed 32-bit value for the 600 s query limit.
+        if (id != 0) {
+            long now = System.nanoTime();
+            out.writeInt((int)((now - op.started) / 1000));
+            out.writeInt((int)(op.executeNanos / 1000));
+            out.writeInt((int)(op.rowsNanos / 1000));
+            out.writeInt((int)((now - start) / 1000));
         }
         if (buf.size() > MAX_FRAME) throw new IOException("Frame too large");
         dest.writeInt(buf.size());

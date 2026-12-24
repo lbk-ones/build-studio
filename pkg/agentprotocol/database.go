@@ -39,7 +39,31 @@ type DBRequest struct {
 	Timeout      int         `json:"timeout"`
 }
 
+// DBTiming contains nested monotonic durations, never wall clock timestamps.
+// Optional for older Agents. Only the desktop measures the two outer spans.
+type DBTiming struct {
+	DesktopUS  int64       `json:"desktopUs,omitempty"`
+	RemoteUS   int64       `json:"remoteUs,omitempty"`
+	ExecutorUS int64       `json:"executorUs,omitempty"`
+	AcquireUS  int64       `json:"acquireUs,omitempty"`
+	ValidateUS int64       `json:"validateUs,omitempty"`
+	WorkerUS   int64       `json:"workerUs,omitempty"`
+	JDBC       *JDBCTiming `json:"jdbc,omitempty"`
+}
+
+type JDBCTiming struct {
+	RequestUS int64 `json:"requestUs"`
+	JavaUS    int64 `json:"javaUs"`
+	ExecuteUS int64 `json:"executeUs"`
+	RowsUS    int64 `json:"rowsUs"`
+	EncodeUS  int64 `json:"encodeUs"`
+	DecodeUS  int64 `json:"decodeUs"`
+	CheckUS   int64 `json:"checkUs"`
+	Bytes     int   `json:"bytes"`
+}
+
 type DBResponse struct {
+	Timing          *DBTiming          `json:"timing,omitempty"`
 	Metadata        *DBMetadata        `json:"metadata,omitempty"`
 	WorkerID        string             `json:"workerId,omitempty"`
 	ResetRequired   bool               `json:"resetRequired,omitempty"`
