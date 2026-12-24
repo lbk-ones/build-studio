@@ -6,39 +6,71 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"build-studio/internal/agentwire"
+	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 	"github.com/redis/go-redis/v9"
 )
 
 type redisAdapter struct {
-	opts   redis.Options
-	client *redis.Client
+	opts   redis.UniversalOptions
+	client redis.UniversalClient
 }
 
-func dbNumber(name string) (int, error) {
-	if name == "" {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(name)
-	if err != nil || n < 0 || n > 65535 {
-		return 0, errors.New("Redis 数据库编号无效")
-	}
-	return n, nil
-}
-
-func newRedis(addr string, e agentwire.DatabaseEndpoint, cfg *tls.Config) (adapter, error) {
-	n, err := dbNumber(e.Database)
+func newRedis(addr string, e agentwire.DatabaseEndpoint, cfg *tls.Config, checkTarget func(string, int) error) (adapter, error) {
+	settings, err := dbdrivers.ParseRedisOptions(e.Database, e.Options)
 	if err != nil {
 		return nil, err
 	}
-	opt := redis.Options{Addr: addr, DB: n, Username: e.User, Password: e.Password, TLSConfig: cfg, Protocol: 2, PoolSize: 1, MaxRetries: -1, ContextTimeoutEnabled: true, ReadTimeout: 15 * time.Second}
-	return &redisAdapter{opts: opt, client: redis.NewClient(&opt)}, nil
+	if (e.Options["sentinelAuth"] == "true") != (e.SentinelPassword != "") ||
+		len(e.SentinelPassword) > 8192 || strings.ContainsRune(e.SentinelPassword, 0) {
+		return nil, errors.New("Sentinel 认证配置无效")
+	}
+	check := func(address string) (string, error) {
+		host, port, err := dbdrivers.RedisAddress(address)
+		if err != nil {
+			return "", err
+		}
+		return host, checkTarget(host, port)
+	}
+	addrs := []string{addr}
+	for _, node := range settings.Nodes {
+		if _, err := check(node); err != nil {
+			return nil, err
+		}
+		if !slices.Contains(addrs, node) {
+			addrs = append(addrs, node)
+		}
+	}
+	opt := redis.UniversalOptions{
+		Addrs: addrs, DB: settings.DB, Username: e.User, Password: e.Password, IsClusterMode: settings.Mode == "cluster",
+		MasterName: settings.Master, SentinelUsername: settings.SentinelUser, SentinelPassword: e.SentinelPassword,
+		Protocol: 2, PoolSize: 1, MaxRetries: -1, ContextTimeoutEnabled: true, ReadTimeout: 15 * time.Second,
+		// Recheck every actual target, including Sentinel discovery, failover
+		// and MOVED/ASK redirects. TLS verifies the address being dialed.
+		Dialer: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, err := check(address)
+			if err != nil {
+				return nil, err
+			}
+			dialer := &net.Dialer{Timeout: 5 * time.Second}
+			if cfg == nil {
+				return dialer.DialContext(ctx, "tcp", address)
+			}
+			local := cfg.Clone()
+			local.ServerName = host
+			return (&tls.Dialer{NetDialer: dialer, Config: local}).DialContext(ctx, "tcp", address)
+		},
+	}
+	return &redisAdapter{opts: opt, client: redis.NewUniversalClient(&opt)}, nil
 }
 
 func (r *redisAdapter) close() { _ = r.client.Close() }
@@ -55,8 +87,78 @@ func (r *redisAdapter) open(ctx context.Context) (p.DBResponse, error) {
 		}
 	}
 	result := information("Redis", version, strconv.Itoa(r.opts.DB), "KEY", "REDIS INFO")
+	if r.opts.IsClusterMode {
+		result.Metadata.Namespaces[0].Selectable = false
+	}
 	result.Metadata.Globals = map[string]string{"REDIS INFO": "server"}
 	return result, nil
+}
+
+// A cluster SCAN or INFO sent to a random node only covers that node.
+// Order primaries consistently so a page offset has the same meaning on
+// subsequent reads of an unchanged cluster.
+func redisPrimaries(ctx context.Context, client redis.UniversalClient) ([]*redis.Client, error) {
+	if single, ok := client.(*redis.Client); ok {
+		return []*redis.Client{single}, nil
+	}
+	var mu sync.Mutex
+	var nodes []*redis.Client
+	err := client.(*redis.ClusterClient).ForEachMaster(ctx, func(_ context.Context, node *redis.Client) error {
+		mu.Lock()
+		nodes = append(nodes, node)
+		mu.Unlock()
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(nodes) == 0 {
+		return nil, errors.New("Redis Cluster 未发现主节点")
+	}
+	slices.SortFunc(nodes, func(a, b *redis.Client) int { return strings.Compare(a.Options().Addr, b.Options().Addr) })
+	return nodes, nil
+}
+
+func redisSnapshot(ctx context.Context, client redis.UniversalClient) (p.DBResponse, error) {
+	nodes, err := redisPrimaries(ctx, client)
+	if err != nil {
+		return p.DBResponse{}, err
+	}
+	columns := []string{"node", "redis_version", "uptime_in_seconds", "role", "connected_clients", "blocked_clients",
+		"used_memory", "maxmemory", "instantaneous_ops_per_sec", "keyspace_hits", "keyspace_misses", "evicted_keys",
+		"instantaneous_input_kbps", "instantaneous_output_kbps", "connected_slaves", "keys", "expires"}
+	var rows [][]any
+	for _, node := range nodes {
+		info, err := node.Info(ctx).Result()
+		if err != nil {
+			return p.DBResponse{}, err
+		}
+		fields := map[string]string{"node": node.Options().Addr}
+		var keys, expires int64
+		for line := range strings.SplitSeq(info, "\r\n") {
+			k, v, ok := strings.Cut(line, ":")
+			if !ok {
+				continue
+			}
+			if strings.HasPrefix(k, "db") {
+				var n, exp int64
+				if _, err := fmt.Sscanf(v, "keys=%d,expires=%d", &n, &exp); err == nil {
+					keys += n
+					expires += exp
+				}
+			}
+			fields[k] = v
+		}
+		fields["keys"], fields["expires"] = strconv.FormatInt(keys, 10), strconv.FormatInt(expires, 10)
+		row := make([]any, len(columns))
+		for i, col := range columns {
+			if value, ok := fields[col]; ok {
+				row[i] = value
+			}
+		}
+		rows = append(rows, row)
+	}
+	return table(columns, rows), nil
 }
 
 // Accept CLI-style commands and JSON string arrays for keys containing spaces,
@@ -109,6 +211,9 @@ func (r *redisAdapter) run(ctx context.Context, q p.DBRequest, ro bool) (p.DBRes
 	case "validate":
 		return res, c.Ping(ctx).Err()
 	case "catalogs":
+		if r.opts.IsClusterMode {
+			return names(q, []string{"0"}), nil
+		}
 		count := 1
 		if options, err := c.ConfigGet(ctx, "databases").Result(); err == nil {
 			count, _ = strconv.Atoi(options["databases"])
@@ -131,48 +236,65 @@ func (r *redisAdapter) run(ctx context.Context, q p.DBRequest, ro bool) (p.DBRes
 			return res, unsupported
 		}
 	default:
+		if q.Action == "nativeRead" && q.ObjectType == "REDIS MONITOR" && q.SQL == "INFO" {
+			return redisSnapshot(ctx, c)
+		}
 		if db, rest, ok := strings.Cut(strings.TrimSpace(q.SQL), " "); ok && strings.HasPrefix(db, "@") {
 			q.Catalog, q.SQL = db[1:], rest
 		}
 	}
 	if q.Catalog != "" && q.Catalog != strconv.Itoa(r.opts.DB) {
-		n, err := dbNumber(q.Catalog)
+		settings, err := dbdrivers.ParseRedisOptions(q.Catalog, nil)
 		if err != nil {
 			return res, err
 		}
+		if r.opts.IsClusterMode {
+			return res, errors.New("Redis Cluster 仅支持数据库 0")
+		}
 		opt := r.opts
-		opt.DB = n
-		c = redis.NewClient(&opt)
+		opt.DB = settings.DB
+		c = redis.NewUniversalClient(&opt)
 		defer c.Close()
 	}
 	if q.Action == "objects" {
 		// Never use KEYS. Stop scanning as soon as the requested page is filled.
-		var cursor uint64
+		nodes, err := redisPrimaries(ctx, c)
+		if err != nil {
+			return res, err
+		}
+		if q.Catalog == "" {
+			q.Catalog = strconv.Itoa(r.opts.DB)
+		}
 		seen := map[string]bool{}
-		for {
-			keys, next, err := c.Scan(ctx, cursor, "", 256).Result()
-			if err != nil {
-				return res, err
-			}
-			for _, key := range keys {
-				if !utf8.ValidString(key) || !strings.Contains(strings.ToLower(key), strings.ToLower(q.Search)) || seen[key] {
-					continue
+		needle := strings.ToLower(q.Search)
+	scan:
+		for _, node := range nodes {
+			var cursor uint64
+			for {
+				keys, next, err := node.Scan(ctx, cursor, "", 256).Result()
+				if err != nil {
+					return res, err
 				}
-				seen[key] = true
-				if q.Offset > 0 {
-					q.Offset--
-					continue
+				for _, key := range keys {
+					if !utf8.ValidString(key) || (q.Table != "" && key != q.Table) || !strings.Contains(strings.ToLower(key), needle) || seen[key] {
+						continue
+					}
+					seen[key] = true
+					if q.Offset > 0 {
+						q.Offset--
+						continue
+					}
+					if len(res.Objects) >= q.Limit {
+						res.More = true
+						break scan
+					}
+					res.Objects = append(res.Objects, p.DBObject{Catalog: q.Catalog, Type: "KEY", Name: key})
 				}
-				if len(res.Objects) >= q.Limit {
-					res.More = true
+				if next == 0 {
 					break
 				}
-				res.Objects = append(res.Objects, p.DBObject{Catalog: q.Catalog, Type: "KEY", Name: key})
+				cursor = next
 			}
-			if res.More || next == 0 {
-				break
-			}
-			cursor = next
 		}
 		if len(res.Objects) > 0 {
 			types := make([]*redis.StatusCmd, len(res.Objects))

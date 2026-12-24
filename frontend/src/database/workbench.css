@@ -57,7 +57,8 @@ body:has(.database-studio) .studio-dialog .ep-dialog__footer > .ep-button + .ep-
 /* The expanded panel replaces the native drag area. Leave a grip even when
    the connection tabs overflow, and keep their controls and popup interactive. */
 .database-expanded > .db-header { --wails-draggable: drag; user-select: none; }
-.database-expanded > .db-header .db-signature { flex: none; flex-direction: column; gap: 0; padding-inline: 7px; }
+.database-expanded > .db-home-signature { align-self: flex-end; padding: 6px 12px; }
+.database-expanded .db-status .client-signature { flex: none; border-left: 1px solid var(--line); padding-left: 9px; }
 .database-expanded > .db-header :is(button, .session-chip, .session-popup, input) { --wails-draggable: no-drag; }
 .platform-mac .database-expanded .db-header { padding-left: 88px; }
 .db-window-controls { display: flex; align-items: center; gap: 2px; border-left: 1px solid var(--line); padding-left: 7px; --wails-draggable: no-drag; }

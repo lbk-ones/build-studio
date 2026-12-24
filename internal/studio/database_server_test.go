@@ -125,6 +125,9 @@ func TestSeedDatabaseTestDrivers(t *testing.T) {
 }
 
 type databaseServerSpec struct {
+	Options                                                                  map[string]string
+	SentinelPassword                                                         string
+	AllowedHosts                                                             []string
 	Engine, Host, Database, User, Password, Schema, Catalog, DriverID, Probe string
 	TrustedCertificate                                                       string
 	Port                                                                     int
@@ -181,6 +184,8 @@ func connectTestDatabase(t *testing.T, s *Studio, agentID string, cfg databaseSe
 	}
 	settings := DatabaseSettings{Profile: DatabaseProfile{Name: "Test " + cfg.Engine, AgentID: agentID, Engine: cfg.Engine, DriverID: driver.ID, Host: cfg.Host, Port: cfg.Port, Database: cfg.Database, User: cfg.User, SSL: cfg.SSL}, Password: cfg.Password}
 	settings.Profile.TrustedCertificate = cfg.TrustedCertificate
+	settings.Profile.Options = cfg.Options
+	settings.SentinelPassword = cfg.SentinelPassword
 	settings.Profile.ReadOnly = cfg.ReadOnly
 	profile, err := s.DatabaseSave(ctx, settings)
 	if err != nil {

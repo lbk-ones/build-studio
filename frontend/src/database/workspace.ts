@@ -42,6 +42,7 @@ export interface QueryLog {
 }
 export type Detail = 'columns' | 'indexes' | 'foreignKeys' | 'ddl'
 export type ConnectionMode = 'auto' | 'shared' | 'independent'
+export type RefreshResult = (entry: Result, signal: AbortSignal, editing: () => boolean, mode?: 'timer' | 'manual') => Promise<boolean>
 type ResultOrigin = { tabId: number; resultId?: number; page?: number; fullscreen: boolean }
 export type Tab = {
   mode?: ConnectionMode
@@ -437,7 +438,9 @@ export function useWorkspace(session: Session) {
   function syncContext(response: Response) {
     const { catalog, schema } = response
     const info = session.connection
-    if (!response.metadata && ((!catalog && !schema) || (catalog === info.catalog && schema === info.schema))) return false
+    if ((!response.metadata && !catalog && !schema) ||
+        (catalog === info.catalog && schema === info.schema &&
+          (!response.metadata || JSON.stringify(response.metadata) === JSON.stringify(info.metadata)))) return false
     session.connection = markRaw({ ...info, catalog, schema, metadata: response.metadata ?? info.metadata })
     return true
   }
@@ -687,29 +690,33 @@ export function useWorkspace(session: Session) {
       return
     }
     try {
-      await refreshResult(entry, new AbortController().signal, () => false, limit)
+      await refreshResult(entry, new AbortController().signal, () => false, 'resize', limit)
     } catch (error) {
       if (!cancelled.value && entry === result.value) issue.value = errorText(error)
     }
   }
 
-  async function refreshResult(entry: Result, signal: AbortSignal, editing: () => boolean, newLimit?: number) {
+  async function refreshResult(entry: Result, signal: AbortSignal, editing: () => boolean,
+      mode: 'timer' | 'manual' | 'resize' = 'timer', limit = entry.pageSize) {
     if (busy.value || metadataLocked.value || editing() || signal.aborted) return false
     const source = entry.refresh
     const { sessionId } = session.connection
-    const { catalog, schema } = contextFor(tab.value)
-    const stale = () => signal.aborted || entry !== result.value || (!newLimit && entry.pages[entry.page]?.number !== 1) ||
-      disposed || session.expired || session.closing || session.connection.sessionId !== sessionId
-    if (!source || stale() || (!newLimit && inTransaction.value) || source.sessionId !== sessionId ||
-        source.catalog !== catalog || source.schema !== schema) throw new Error('连接或查询范围已改变，请重新查询')
+    const stale = () => {
+      const { catalog, schema } = contextFor(tab.value)
+      return signal.aborted || disposed || session.expired || session.closing || session.connection.sessionId !== sessionId ||
+        entry !== result.value || !source || source !== entry.refresh || source.sessionId !== sessionId ||
+        source.catalog !== catalog || source.schema !== schema ||
+        (mode === 'timer' && (inTransaction.value || entry.pages[entry.page]?.number !== 1))
+    }
+    if (!source || stale()) throw new Error('连接或查询范围已改变，请重新查询')
     // Use only the original result's request, including server paging and
     // implicit key order. Preserve the last successful page on errors.
     let updatedResult = false
     const lane = !activeLane.value && (session.transaction || sharedContext.value) ? '' : entry.lane || ''
-    if (!lane && mainBusy.value && !newLimit) return false
-    await task(newLimit ? '调整每页行数' : '定时刷新', async job => {
-      job.refreshing = !newLimit
-      const limit = newLimit ?? entry.pageSize
+    if (!lane && mainBusy.value && mode === 'timer') return false
+    const label = { timer: '定时刷新', manual: '刷新结果', resize: '调整每页行数' }[mode]
+    await task(label, async job => {
+      job.refreshing = mode !== 'resize'
       let operation = { ...source.operation, limit, timeout: timeout.value }
       const table = tab.value?.table
       // pgJDBC needs the current transaction mode, even when the cached page
@@ -721,7 +728,7 @@ export function useWorkspace(session: Session) {
       const response = await request(operation, job, signal)
       if (stale() || editing() || job.cancelled || !response.columns.length) {
         release(response.cursor)
-        if (!response.columns.length) throw new Error('查询没有返回结果集，已暂停刷新')
+        if (!response.columns.length) throw new Error('查询没有返回结果集，已保留上次结果')
         return
       }
       const previous = entry.cursor

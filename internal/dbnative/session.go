@@ -41,11 +41,11 @@ type Session struct {
 	pages    map[string]p.DBResponse // protected by the pool's exclusive reservation
 }
 
-func Open(ctx context.Context, e agentwire.DatabaseEndpoint) (*Session, p.DBResponse, error) {
+func Open(ctx context.Context, e agentwire.DatabaseEndpoint, checkTarget func(string, int) error) (*Session, p.DBResponse, error) {
 	var empty p.DBResponse
 	host := strings.TrimSuffix(strings.TrimPrefix(e.Host, "["), "]")
 	if host == "" || e.Port < 1 || e.Port > 65535 || len(host) > 255 || strings.ContainsAny(host, " /\\@?#,\x00\r\n\t%[]") ||
-		(strings.Contains(host, ":") && net.ParseIP(host) == nil) || len(e.Options) != 0 {
+		(strings.Contains(host, ":") && net.ParseIP(host) == nil) || (e.Engine != "redis" && len(e.Options) != 0) {
 		return nil, empty, errors.New("无效的原生数据库地址或参数")
 	}
 	addr := net.JoinHostPort(host, strconv.Itoa(e.Port))
@@ -65,7 +65,7 @@ func Open(ctx context.Context, e agentwire.DatabaseEndpoint) (*Session, p.DBResp
 	case "mongodb":
 		backend, err = newMongo(addr, e, cfg)
 	case "redis":
-		backend, err = newRedis(addr, e, cfg)
+		backend, err = newRedis(addr, e, cfg, checkTarget)
 	case "elasticsearch", "influxdb":
 		backend = newHTTP(addr, e, cfg)
 	default:
@@ -81,6 +81,9 @@ func Open(ctx context.Context, e agentwire.DatabaseEndpoint) (*Session, p.DBResp
 		backend.close()
 		if e.Password != "" {
 			err = errors.New(strings.ReplaceAll(err.Error(), e.Password, "***"))
+		}
+		if e.SentinelPassword != "" {
+			err = errors.New(strings.ReplaceAll(err.Error(), e.SentinelPassword, "***"))
 		}
 		return nil, empty, err
 	}

@@ -264,7 +264,12 @@ func (h *DatabaseExecutor) dial(ctx context.Context, e agentwire.DatabaseEndpoin
 	readOnly := h.policy.ReadOnly || e.ReadOnly
 	if driver.Kind == "builtin" && dbdrivers.NativeEngine(e.Engine) {
 		e.Database, e.ReadOnly, e.TrustedCertificate = database, readOnly, cert
-		client, res, err := dbnative.Open(ctx, e)
+		client, res, err := dbnative.Open(ctx, e, func(host string, port int) error {
+			target := e
+			target.Host, target.Port = host, port
+			_, err := h.target(target)
+			return err
+		})
 		if err != nil {
 			return nil, empty, err
 		}

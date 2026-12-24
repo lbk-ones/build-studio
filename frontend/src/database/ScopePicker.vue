@@ -91,7 +91,9 @@ function toggle(name: string) {
   else draft.value.push(name)
 }
 watch(() => [props.revision, props.catalog, props.schema, databaseActive.value, props.disabled], () => {
-  if (visible.value) popover.value?.hide()
+  if (!visible.value) return
+  cancelPending()
+  popover.value?.hide()
 })
 onBeforeUnmount(cancelPending)
 </script>

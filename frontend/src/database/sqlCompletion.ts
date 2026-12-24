@@ -203,18 +203,27 @@ function naming(engine: string) {
     // current catalog. The explorer can contain the same database in many.
     const noDatabase = catalogParent && defaults?.schema && !defaults.catalog && ref.length === 1
     const full = noDatabase ? [] : ref.length === 2 && catalogParent && defaults?.schema ? [defaults.schema, ...ref]
+      : ref.length === 2 && namespace === 'both' && defaults?.catalog ? [defaults.catalog, ...ref]
       : ref.length === 1 && defaults ? pathFor({ ...defaults, name: ref[0] }) : ref
     const path = comparable(JSON.stringify(full))
     const same = (table: DBObject) => full.length > 0 && comparable(JSON.stringify(pathFor(table).slice(-full.length))) === path
-    return { full, same }
+    function match(tables: DBObject[] = []) {
+      const matches = tables.filter(same)
+      if (matches.length < 2) return matches[0]
+      // Prefer the complete, case-preserving path, even on a dialect where
+      // bare identifiers normally allow a case-insensitive fallback.
+      const exact = matches.filter(item => pathFor(item).slice(-full.length).every((name, i) => name === full[i]))
+      if (exact.length === 1) return exact[0]
+    }
+    return { full, same, match }
   }
   return { language, fold, comparable, pathFor, target, catalogParent }
 }
 
 export async function resolveTable(engine: string, hints: Hints, ref: string[]) {
   const source = hints.connection?.()
-  const { full, same } = naming(engine).target(ref, source)
-  const match = full.length && (hints.tables()?.find(same) ?? (await hints.lookup?.(full, true, source))?.find(same))
+  const { full, match: resolve } = naming(engine).target(ref, source)
+  const match = full.length && (resolve(hints.tables()) ?? resolve(await hints.lookup?.(full, true, source)))
   if (!match) throw new Error('未找到表或视图「' + ref.join('.') + '」，请核对名称和默认范围')
   return match
 }
@@ -348,7 +357,7 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
       const item = { self: option(table), children: fields }
       for (let i = 0; i < parts.length; i++) {
         const path = parts.slice(i)
-        if (i && catalogParent && !keys.has(id) && !target(path, defaults).same(table)) continue
+        if (i && defaults && !keys.has(id) && !target(path, defaults).same(table)) continue
         schema[path.map(escape).join('.')] = item
       }
     }
@@ -397,15 +406,15 @@ export function metadataSource(engine: string, hints: Hints): CompletionSource {
     }
     let lookups = 0
     for (const ref of alias ? [alias.path] : refs) {
-      const { full, same } = target(ref, defaults)
+      const { full, match: resolve } = target(ref, defaults)
       if (!full.length) continue
-      let match = tables.find(same)
+      let match = resolve(tables)
       if (!match && hints.lookup && lookups < 3 && (context.explicit || wantsColumns || (partial && partial === ref.at(-1) && partial.length >= 3))) {
         lookups++
         const more = await hints.lookup(full, wantsColumns, defaults)
         if (context.aborted || tables !== hints.tables()) return null
         for (const table of more) if (!seen.has(objectKey(table))) extra.set(objectKey(table), table)
-        match = more.find(same)
+        match = resolve(more)
       }
       if (!match) continue
       if (alias) aliasTarget = match

@@ -831,6 +831,18 @@ function draft(direction?: 'ASC' | 'DESC') {
 .empty { position: sticky; left: 0; color: var(--muted); padding: 20px; text-align: center; }
 .grid-footer { border-bottom: 0; border-top: 1px solid var(--line); min-height: 30px; padding-block: 1px; font-size: 11px; color: #69738a; gap: 7px; white-space: nowrap; overflow-x: auto; }
 .grid-footer > :deep(.ep-dropdown) { flex: none; }
+/* Keep the column header, one data row and the scrollbar visible in short query panes. */
+@container query-results (height < 180px) {
+  .db-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: auto minmax(76px, 1fr) auto;
+    grid-template-areas: "find find" "body body" "tools pages";
+  }
+  .find { grid-area: find; }
+  .grid-body { grid-area: body; }
+  .tools { grid-area: tools; min-height: 30px; padding-block: 1px; border: 0; border-top: 1px solid var(--line); }
+  .grid-footer { grid-area: pages; border-left: 1px solid var(--line); gap: 3px; }
+}
 @container (max-width: 620px) {
   .grid-footer { gap: 2px; }
   .grid-footer .light, .grid-footer .selection-count { display: none; }

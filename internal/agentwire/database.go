@@ -21,6 +21,7 @@ type DatabaseEndpoint struct {
 	Database           string            `json:"database"`
 	User               string            `json:"user"`
 	Password           string            `json:"password"`
+	SentinelPassword   string            `json:"sentinelPassword,omitempty"`
 	Port               int               `json:"port"`
 	SSL                bool              `json:"ssl"`
 	TrustedCertificate string            `json:"trustedCertificate,omitempty"`

@@ -2,10 +2,62 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { browserScope, lookupScope, memberGroups, objectFolders, relationFolder } from '../src/database/objectFolders.ts'
 import { capabilities, catalogObject, changeLevel, describeObject, namespacePath } from '../src/database/metadata.ts'
-import { objectKey, qualified } from '../src/database/dialect.ts'
+import { objectKey, qualified, tableSQL } from '../src/database/dialect.ts'
+import { createFolders, objectTree } from '../src/database/objectTree.ts'
+import { engineNames, metadataTemplate, nativeEngine } from '../src/database/engineTemplate.ts'
 import { isView, tableCommand } from '../src/database/tableActions.ts'
 
 const connection = { catalog: 'library', schema: 'public' }
+
+for (const engine of Object.keys(engineNames).filter(name => !nativeEngine(name))) {
+  test(engine + ' fixture keeps namespace, identifier and SQL independent of display groups', () => {
+    const metadata = metadataTemplate(engine)
+    const levels = capabilities(engine, metadata, 'container').namespaces
+    const field = levels.find(level => level.selectable).field
+    const scopes = ['a/b.c', 'a.b/c'].map(value => ({ ...connection, [field]: value }))
+    const name = '图_% .`"] /:'
+    const entries = scopes.map(owner => catalogObject(levels, { ...owner, name, type: 'TABLE', comment: '' }))
+    const sql = item => tableSQL(engine, item.object, ['x.y', 'a]"`'], true)
+    const before = entries.map(item => [item.id, objectKey(item.object), sql(item)])
+    for (let i = 0; i < 3; i++) assert.notEqual(before[0][i], before[1][i])
+    const folders = scopes.flatMap((owner, i) => {
+      const items = createFolders(engine, { metadata }, { ...owner })
+      items.find(item => item.kind === 'TABLE').entries.push(entries[i])
+      return items
+    })
+    for (const serverTools of [true, false]) {
+      const { nodes } = objectTree(levels, scopes, [], scopes[0], folders, serverTools)
+      const rows = [...nodes.values()].flatMap(node => node.folders.flatMap(folder => folder.entries))
+      assert.deepEqual(rows.map(item => [item.id, objectKey(item.object), sql(item)]), before)
+      for (const folder of folders) folder.label = name
+    }
+  })
+}
+
+test('Doris physical identifiers and SQL survive cloned scopes, regrouping and punctuation', () => {
+  const engine = 'doris', metadata = metadataTemplate(engine)
+  const levels = capabilities(engine, metadata).namespaces
+  const scopes = [{ schema: 'a.b', catalog: 'c' }, { schema: 'a', catalog: 'b.c' }]
+  const folders = scopes.flatMap(owner => createFolders(engine, { metadata }, { ...owner }))
+  const entries = folders.filter(f => f.kind === 'TABLE').map(folder => {
+    const entry = catalogObject(levels, { ...folder.owner, name: '图_% .`" /:', type: 'TABLE' })
+    folder.entries.push(entry)
+    return entry
+  })
+  const physical = () => entries.map(entry => [entry.id, objectKey(entry.object), tableSQL(engine, entry.object, [], true)])
+  const before = physical()
+  assert.notEqual(before[0][0], before[1][0])
+  assert.notEqual(before[0][1], before[1][1])
+  assert.deepEqual(before.map(row => row[2]), ['SELECT * FROM `a.b`.`c`.`图_% .``" /:`', 'SELECT * FROM `a`.`b.c`.`图_% .``" /:`'])
+  for (const tools of [false, true]) {
+    const { nodes } = objectTree(levels, scopes, [], scopes[0], folders, tools)
+    const found = [...nodes.values()].flatMap(n => n.folders.flatMap(f => f.entries))
+    assert.deepEqual(found, entries)
+    for (const group of nodes.values()) if (group.kind === 'GROUP') group.name = '移动 / 显示分组'
+    assert.deepEqual(physical(), before)
+  }
+  assert.notEqual(catalogObject([], entries[0].object).id, catalogObject([], entries[1].object).id)
+})
 const view = { ...connection, name: 'book titles', type: 'VIEW', comment: '' }
 const drop = (engine, changes = {}) => tableCommand({
   ...connection, engine, kind: 'dropView', table: { ...view, ...changes },

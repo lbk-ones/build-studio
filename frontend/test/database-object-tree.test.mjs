@@ -6,6 +6,8 @@ import { databaseComponent, mountClient } from '../test-support/database-client.
 import { engineNames, metadataTemplate, nativeEngine } from '../src/database/engineTemplate.ts'
 import { objectFolders } from '../src/database/objectFolders.ts'
 import { redisKeyRows } from '../src/database/redisKeyTree.ts'
+import { dorisInspections } from '../src/database/objectTree.ts'
+import { splitSQL } from '../src/database/sqlScript.ts'
 
 const table = { type: 'TABLE', name: 'books', schema: 'public', catalog: 'library', comment: '' }
 const connection = (sessionId, kinds) => ({
@@ -58,6 +60,120 @@ async function mount(t, request, props = {}, visible = shallowRef(true)) {
   return { ...client, button, content, folders, session }
 }
 
+test('equivalent session metadata preserves visible views and selection without reloading either page', async t => {
+  const kinds = ['TABLE', 'VIEW']
+  const session = reactive({ profile: { engine: 'postgresql' }, connection: connection('a', kinds) })
+  const calls = []
+  const { folders, role } = await mount(t, async req => {
+    calls.push(req.objectType)
+    return { objects: [req.objectType === 'TABLE' ? table : { ...table, name: 'reading', type: 'VIEW' }] }
+  }, { session })
+  await click(folders()[1])
+  await click(role('treeitem')[1])
+  session.connection = connection('a', [...kinds])
+  await settle()
+  assert.deepEqual(calls, kinds)
+  assert.deepEqual(role('treeitem').map(el => el.props['aria-label']), ['books', 'reading'])
+  assert.equal(role('treeitem')[1].props['aria-selected'], true)
+  session.connection = connection('a', [...kinds, 'SEQUENCE'])
+  await settle()
+  assert.deepEqual(calls, [...kinds, 'TABLE'])
+})
+
+test('refresh keeps both relation pages through errors, verifies a transient empty page and accepts a confirmed deletion', async t => {
+  const revision = shallowRef(0)
+  const session = reactive({ profile: { engine: 'postgresql' }, connection: connection('a', ['TABLE', 'VIEW']) })
+  const pending = Promise.withResolvers()
+  let round = 0
+  const { button, folders, role } = await mount(t, async req => {
+    if (req.objectType === 'VIEW') return { objects: [{ ...table, name: 'reading', type: 'VIEW' }] }
+    switch (++round) {
+      case 2: return pending.promise
+      case 3: case 5: case 6: return { objects: [] }
+      default: return { objects: [table] }
+    }
+  }, { session, get revision() { return revision.value } })
+  const names = () => role('treeitem').map(el => el.props['aria-label'])
+  await click(folders()[1])
+  await click(role('treeitem')[0])
+  revision.value++
+  await settle()
+  assert.deepEqual(names(), ['books', 'reading'])
+  pending.reject(Object.assign(new Error('temporary'), { result: { sqlState: '0A000' } }))
+  await settle()
+  assert.deepEqual(names(), ['books', 'reading'])
+  assert.equal(role('alert').length, 1)
+  await click(button('重试'))
+  assert.equal(round, 4)
+  assert.deepEqual(names(), ['books', 'reading'])
+  assert.equal(role('treeitem')[0].props['aria-selected'], true)
+  await click(button('刷新「表」'))
+  assert.equal(round, 6)
+  assert.deepEqual(names(), ['reading'])
+  assert.equal(folders().length, 2)
+})
+
+test('switching catalog in the same session discards stale table, completion and catalog responses', async t => {
+  const old = Promise.withResolvers(), listing = Promise.withResolvers()
+  const browser = shallowRef()
+  const session = reactive({ profile: { engine: 'doris' }, connection: {
+    sessionId: 'same', schema: 'internal', catalog: 'sales', metadata: metadataTemplate('doris'),
+  } })
+  let calls = 0, hints = []
+  const { folders, role, button } = await mount(t, req => {
+    if (req.action === 'schemas') return ++calls === 1 ? listing.promise : { objects: [{ name: 'lake' }] }
+    if (req.schema === 'internal') return old.promise
+    return { objects: [{ ...table, schema: '', catalog: '', name: 'now' }] }
+  }, { session, ref: browser, onUpdate: value => { hints = value } })
+  await click(folders()[0])
+  const lookup = browser.value.lookup(['books'], true)
+  session.connection.schema = 'lake'
+  await settle()
+  await click(folders()[0])
+  old.resolve({ objects: [table] })
+  listing.resolve({ objects: [{ name: 'gone' }] })
+  await settle()
+  assert.deepEqual(await lookup, [])
+  assert.equal(button('目录 gone'), undefined)
+  assert.deepEqual(role('treeitem').map(el => el.props['aria-label']), ['now'])
+  assert.deepEqual(hints.map(o => [o.schema, o.catalog, o.name]), [['lake', 'sales', 'now']])
+})
+
+test('folder and namespace context menus offer a new query without changing the selected connection', async t => {
+  const emitted = []
+  const { button, session, role } = await mount(t, async () => ({ objects: [table] }), {
+    onQuery: sql => emitted.push(sql), onConnectionMenu: () => emitted.push('menu'),
+    onTableMenu: (_, item) => emitted.push(item.name),
+  })
+  const evt = { preventDefault() {} }
+  button('模式 public').props.onContextmenu(evt)
+  role('treeitem')[0].props.onContextmenu(evt)
+  await click(button('新建查询'))
+  assert.deepEqual(emitted, ['menu', 'books', ''])
+  assert.equal(session.connection.schema, 'public')
+})
+
+test('Doris inspections are read-only server shortcuts even without ROLE privileges', async t => {
+  const opened = []
+  const session = { profile: { engine: 'doris' }, connection: {
+    sessionId: 's', catalog: 'sales', schema: 'internal', metadata: { ...metadataTemplate('doris'), kinds: ['TABLE'] },
+  } }
+  const { button, folders } = await mount(t, async req => {
+    assert.equal(req.action, 'schemas')
+    return { objects: [] }
+  }, { session, onInspectServer: (sql, name) => opened.push([sql, name]) })
+  await click(button('Server Objects'))
+  assert.equal(folders().length, 1)
+  for (const { label, sql } of dorisInspections) {
+    const [statement] = splitSQL(sql, 'doris')
+    assert.equal(statement.write, false)
+    assert.equal(statement.verb, 'SHOW')
+    await click(button(label))
+    assert.deepEqual(opened.at(-1), [sql, label])
+  }
+  assert.equal(opened.length, 5)
+})
+
 test('the session sidebar shows the namespace immediately but initially leaves all object folders closed', async t => {
   const calls = []
   const { session, folders, button, role } = await mount(t, async req => {
@@ -76,6 +192,30 @@ test('the session sidebar shows the namespace immediately but initially leaves a
   assert.equal(folders().length, 2)
   assert.ok(folders().every(folder => !folder.props['aria-expanded']))
   assert.deepEqual(calls, ['tables'])
+})
+
+test('table and view refresh preserve closed folders and cache their new pages for the next expansion', async t => {
+  const calls = []
+  const session = reactive({ profile: { engine: 'postgresql' }, connection: connection('a', ['TABLE', 'VIEW']) })
+  const { folders, button, role, all, content } = await mount(t, async ({ objectType }) => {
+    calls.push(objectType)
+    return { objects: [{ ...table, name: objectType === 'VIEW' ? 'reading' : 'books', type: objectType }] }
+  }, { session, initiallyCollapsed: true })
+  const expanded = () => folders().map(el => el.props['aria-expanded'])
+  await click(button('刷新「表」'))
+  assert.deepEqual(expanded(), [false, false])
+  const menu = all().find(el => el.type === 'button' && content(el) === '刷新「视图」')
+  await click(menu)
+  assert.deepEqual(expanded(), [false, false])
+  assert.equal(role('treeitem').length, 0)
+  await click(folders()[0])
+  await click(folders()[1])
+  assert.deepEqual(role('treeitem').map(el => el.props['aria-label']), ['books', 'reading'])
+  assert.deepEqual(calls, ['TABLE', 'VIEW'])
+  await click(folders()[0])
+  await click(button('刷新「视图」'))
+  assert.deepEqual(expanded(), [false, true])
+  assert.deepEqual(calls, ['TABLE', 'VIEW', 'VIEW'])
 })
 
 test('root context actions leave the tree expanded and the right-hand refresh reloads just one folder', async t => {
@@ -590,8 +730,10 @@ test('schema selections follow their fixed parent and invalid or blocked storage
   const { session, all } = await mount(t, async () => ({ objects: [] }))
   Object.assign(session.profile, { id: 'pg', agentId: 'local' })
   const picker = () => all().find(el => el.type === 'scope-picker')
+  let sessionNumber = 0
   async function reconnect(catalog = 'library') {
-    session.connection = { ...connection('new', ['TABLE']), catalog }
+    // DatabaseOpen assigns a fresh session ID even when the target is unchanged.
+    session.connection = { ...connection('new-' + ++sessionNumber, ['TABLE']), catalog }
     await settle()
     return picker().props['model-value']
   }

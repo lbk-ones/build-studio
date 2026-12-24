@@ -1,5 +1,9 @@
 # Agent 数据库验证记录
 
+## 2026-12-24 对象浏览器、Redis 与 Doris
+
+本轮逐库状态和复测步骤见[元数据调用链与回归记录](metadata-regression.md)。下方历史版本的结果按原测试范围保留。
+
 ## 2026-12-23 新增引擎、对象定义和 Oracle 19c
 
 六种引擎均通过工作台本机直连和临时 Agent 的 WSS 通道测试。Kiri 运行数据库服务，嵌入式 DuckDB 在 Kiri 的 Linux JDK 21 容器内打开真实文件。内置客户端由 Windows 上的工作台测试进程和 Agent 分别访问容器映射端口。

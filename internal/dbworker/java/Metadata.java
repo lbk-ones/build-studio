@@ -24,7 +24,8 @@ final class Metadata {
         catalog = req.catalog.isEmpty() ? db.catalog : req.catalog;
         // A schema selected in the default catalog need not exist in a
         // different connector. Never silently browse that namesake there.
-        boolean otherCatalog = (db.engine.equals("trino") || db.engine.equals("duckdb")) && !catalog.equals(db.catalog);
+        boolean otherCatalog = (db.engine.equals("trino") || db.engine.equals("duckdb") || db.engine.equals("sqlserver"))
+            && !catalog.equals(db.catalog);
         schema = !req.schema.isEmpty() ? req.schema : otherCatalog ? "" : db.schema;
     }
 
@@ -191,6 +192,14 @@ final class Metadata {
         return db.engine.equals("iris") ? a.equalsIgnoreCase(b) : a.equals(b);
     }
 
+    // Some drivers treat catalog arguments as hints. Don't re-label a row
+    // from a different catalog with the requested catalog.
+    private boolean matchesCatalog(ResultSet row, String requested) {
+        if (requested == null || db.mysql) return true;
+        String actual = DbSession.optional(() -> row.getString("TABLE_CAT"),"");
+        return actual.isEmpty() || sameIdentifier(requested,actual);
+    }
+
     void sqliteTables() throws SQLException {
         select("SELECT name, upper(type) FROM " + db.quote(catalog)
             + ".sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
@@ -212,7 +221,9 @@ final class Metadata {
                 return add(catalog,parent,rs.getString(1),"BASE TABLE".equalsIgnoreCase(kind) ? "TABLE" : kind,"");
             });
         } catch (SQLException failed) {
-            if (db.transaction || !out.objects.isEmpty()) throw failed;
+            // SHOW TABLES loses the object kind. In a view directory that
+            // would turn a failed request into a successful empty page.
+            if (db.transaction || !out.objects.isEmpty() || req.objectType.endsWith("VIEW")) throw failed;
             op.check();
             select("SHOW TABLES" + source, rs -> add(catalog,parent,rs.getString(1),"TABLE",""));
         }
@@ -236,8 +247,10 @@ final class Metadata {
             case "VIEW" -> new String[]{"VIEW"};
             default -> new String[]{"TABLE","BASE TABLE","VIEW"};
         };
-        try (ResultSet rs = md.getTables(jdbcCatalog(),pattern(schema),"%",types)) {
+        String cat = jdbcCatalog();
+        try (ResultSet rs = md.getTables(cat,pattern(schema),"%",types)) {
             eachRow(rs,row -> {
+                if (!matchesCatalog(row,cat)) return true;
                 String owner = row.getString("TABLE_SCHEM");
                 if (!schema.isEmpty() && owner != null && !sameIdentifier(schema,owner)) return true;
                 String type = row.getString("TABLE_TYPE");
@@ -338,6 +351,7 @@ final class Metadata {
             // Older servers, external catalogs and restricted accounts may
             // lack these metadata sources. Retain the SHOW FULL TABLES result.
             op.check();
+            if (req.objectType.equals("MATERIALIZED VIEW")) throw unavailable;
             return Set.of();
         }
         return views;
@@ -422,7 +436,7 @@ final class Metadata {
         String owner = db.mysql || schema.isEmpty() ? null : schema;
         try (ResultSet rs = md.getColumns(cat,owner == null ? null : pattern(owner),pattern(req.table),"%")) {
             eachRow(rs,row -> {
-                if (!sameIdentifier(req.table,row.getString("TABLE_NAME"))) return true;
+                if (!matchesCatalog(row,cat) || !sameIdentifier(req.table,row.getString("TABLE_NAME"))) return true;
                 String name = row.getString("TABLE_SCHEM");
                 if (owner != null && name != null && !sameIdentifier(owner,name)) return true;
                 Column c = new Column();

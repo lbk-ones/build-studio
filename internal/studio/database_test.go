@@ -88,6 +88,39 @@ func TestDatabaseColdStartDuringAgentReconnect(t *testing.T) {
 	}
 }
 
+func TestRedisSentinelProfileSecrets(t *testing.T) {
+	s, err := Open(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	input := DatabaseSettings{Profile: DatabaseProfile{AgentID: agentruntime.LocalDatabaseID, Engine: "redis", DriverID: "redis@builtin",
+		Name: "Sentinel", Host: "localhost", Port: 26379, Database: "0", Options: map[string]string{
+			"redisMode": "sentinel", "redisMaster": "primary", "sentinelAuth": "true", "sentinelUser": "sentinel-user",
+		}}, Password: "node-password", SentinelPassword: "sentinel-password"}
+	profile, err := s.DatabaseSave(t.Context(), input)
+	if err != nil || !profile.HasPassword {
+		t.Fatal(err)
+	}
+	record, err := s.db.Model(databaseProfiles).Where("id", profile.ID).One()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{input.Password, input.SentinelPassword} {
+		if strings.Contains(record["record"].String()+record["secret"].String(), secret) {
+			t.Fatal("stored plaintext Redis credential")
+		}
+	}
+	profile.Name = "renamed"
+	if _, err := s.DatabaseSave(t.Context(), DatabaseSettings{Profile: profile}); err != nil {
+		t.Fatal(err)
+	}
+	profile.Options["redisNodes"] = "other:26379"
+	if _, err := s.DatabaseSave(t.Context(), DatabaseSettings{Profile: profile}); err == nil {
+		t.Fatal("reused credentials after topology change")
+	}
+}
+
 func TestDatabaseProfileVaultAndAgentIdentity(t *testing.T) {
 	ctx := t.Context()
 	s, err := Open(t.TempDir(), nil)

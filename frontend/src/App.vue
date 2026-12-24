@@ -140,7 +140,6 @@ async function quit(action: 'tray' | 'exit' | 'quit') {
           <span v-if="mac" class="mac-title">Build Studio</span>
           <div v-else class="breadcrumb"><span>本地工作区</span><ChevronRight :size="12" /><strong>{{ route.meta.title }}</strong></div>
         </div>
-        <ClientSignature v-if="terminals.expanded" />
         <WindowPin />
         <div v-if="!mac" class="window-controls">
           <el-button text title="最小化" aria-label="最小化" @click="Window.Minimise()"><Minus :size="15" /></el-button>
@@ -199,8 +198,13 @@ async function quit(action: 'tray' | 'exit' | 'quit') {
       </div>
 
       <footer class="statusbar">
-        <div><span class="online-dot" :class="{ unavailable: !store.overview }"></span>{{ store.overview ? '本地引擎就绪' : '连接本地引擎' }}</div>
-        <div><Activity :size="13" />运行中 {{ store.overview?.running ?? 0 }}<span class="status-divider"></span>排队 {{ store.overview?.queued ?? 0 }}<span class="status-divider"></span><ClientSignature /></div>
+        <div v-if="!terminals.expanded"><span class="online-dot" :class="{ unavailable: !store.overview }"></span>{{ store.overview ? '本地引擎就绪' : '连接本地引擎' }}</div>
+        <div>
+          <template v-if="!terminals.expanded">
+            <Activity :size="13" />运行中 {{ store.overview?.running ?? 0 }}<span class="status-divider"></span>排队 {{ store.overview?.queued ?? 0 }}<span class="status-divider"></span>
+          </template>
+          <ClientSignature />
+        </div>
       </footer>
     </div>
 

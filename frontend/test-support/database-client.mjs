@@ -33,11 +33,12 @@ export async function databaseComponent(t, name, mocks = {}) {
   return (await server.ssrLoadModule('/src/database/' + name + '.vue')).default
 }
 
-export function mountClient(t, render) {
+export function mountClient(t, render, configure) {
   let focus
   const node = type => markRaw({
     type, props: {}, childNodes: [], clientWidth: 800, scrollWidth: 800, scrollLeft: 0, scrolled: false,
     get children() { return this.childNodes.filter(el => !el.type.startsWith('#')) },
+    get options() { return this.children.filter(el => el.type === 'option') },
     focus() { focus = this }, scrollIntoView() { this.scrolled = true },
     addEventListener() {}, contains(el) { return el === this || this.children.some(child => child.contains(el)) },
     querySelector(selector) {
@@ -60,6 +61,7 @@ export function mountClient(t, render) {
     remove(el) { el.parent.childNodes.splice(el.parent.childNodes.indexOf(el), 1) },
   })
   const app = renderer.createApp(render)
+  configure?.(app)
   t.after(() => app.unmount())
   app.mount(root)
   const find = cls => all().find(el => el.props.class?.split(' ').includes(cls))

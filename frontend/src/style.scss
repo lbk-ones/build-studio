@@ -146,10 +146,11 @@ code, pre, .script-input .ep-textarea__inner { font-family: "Cascadia Mono", "SF
 }
 // 仅放大当前显示的终端。保持标题栏和原有窗口尺寸，不移动或重建会话。
 .desktop.terminal-expanded {
-  grid-template-rows: 44px minmax(0, 1fr);
+  grid-template-rows: 44px minmax(0, 1fr) 22px;
   .workspace { grid-template-columns: minmax(0, 1fr); }
-  .sidebar, .statusbar { display: none; }
-  .main-area { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px 12px 12px; }
+  .sidebar { display: none; }
+  .statusbar { justify-content: flex-end; padding-inline: 12px; }
+  .main-area { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px 12px 4px; }
   .main-area > .page { flex: 1; min-height: 0; width: 100%; max-width: none; padding: 0; overflow: auto; align-content: start; }
 }
 .page { max-width: 1530px; margin: 0 auto; padding: 29px clamp(23px, 2.45vw, 40px) 35px; display: grid; gap: 20px; }

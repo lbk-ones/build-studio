@@ -2,9 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, DatabaseZap, ListTree, LoaderCircle, LocateFixed, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
-import type { Session, Tab } from './workspace'
+import type { RefreshResult, Session, Tab } from './workspace'
 import { baseTable, sqlEngine } from './dialect'
-import { touch, type Result } from './paging'
+import { touch } from './paging'
 import { alt, mod } from './sqlShortcuts'
 import RefreshControl from './RefreshControl.vue'
 import DataGrid from './DataGrid.vue'
@@ -23,7 +23,7 @@ const props = defineProps<{
   active?: boolean
   cancelled?: boolean
   refreshing?: boolean
-  refreshResult?: (entry: Result, signal: AbortSignal, editing: () => boolean) => Promise<boolean>
+  refreshResult?: RefreshResult
 }>()
 const emit = defineEmits<{
   back: []
@@ -78,7 +78,7 @@ watch(() => result.value?.id, () => {
 </script>
 
 <template>
-  <section class="results" :class="{ contracted: collapsed }">
+  <section class="results" :class="{ contracted: collapsed, 'query-results': tab.kind === 'query' }">
     <div class="result-head">
       <button v-if="editorTitle" class="db-btn back-editor" :disabled="gridBusy"
         :title="'返回编辑器「' + editorTitle + '」 (' + alt + ' + ←)'" :aria-label="'返回编辑器 ' + editorTitle"
@@ -198,6 +198,11 @@ watch(() => result.value?.id, () => {
 .timing { flex-shrink: 0; color: var(--muted); font-size: 11px; padding-right: 5px; }
 .timing span { padding-right: 8px; margin-right: 4px; border-right: 1px solid #d8dbe8; }
 .grid-host { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden; }
+.query-results { container: query-results / size; }
+@container query-results (height < 180px) {
+  .result-head { height: 28px; }
+  .grid-host { overflow-y: auto; }
+}
 .result-warning { white-space: pre-wrap; overflow: auto; max-height: 30%; padding: 5px 11px; color: #9c6715; background: #fff7e5; font-size: 11px; }
 .result-info { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 10px 18px; text-align: center; color: #8a93ae; overflow: auto; }
 .result-info b { font-size: 13px; color: #606984; }

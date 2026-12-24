@@ -24,7 +24,7 @@ export type Profile = {
   readOnly: boolean; hasPassword: boolean; color: string; group: string; trustedCertificate?: string
   options?: Partial<Record<string, string>> | null
 }
-export type Settings = { profile: Profile; password: string; clearPassword: boolean }
+export type Settings = { profile: Profile; password: string; sentinelPassword?: string; clearPassword: boolean }
 export type Driver = {
   id: string; engine: string; name: string; version: string; class: string; urlPrefix: string
   kind: string; port: number; installed: boolean; size: number; detail: string

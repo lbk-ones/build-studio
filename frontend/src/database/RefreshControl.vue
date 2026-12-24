@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Events } from '@wailsio/runtime'
-import { Timer, Square, ChevronDown } from 'lucide-vue-next'
+import { Timer, Square, ChevronDown, RefreshCw } from 'lucide-vue-next'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import Modal from '../components/Modal.vue'
+import { errorText } from '../studio'
 import { checkInterval, refreshTasks, stateLabels } from './refreshTasks'
 import type { Result } from './paging'
-import type { Session, Tab } from './workspace'
+import type { RefreshResult, Session, Tab } from './workspace'
 
 const props = defineProps<{
   result: Result
@@ -16,23 +17,48 @@ const props = defineProps<{
   busy: boolean
   editing: boolean
   cancelled?: boolean
-  refresh: (entry: Result, signal: AbortSignal, editing: () => boolean) => Promise<boolean>
+  refresh: RefreshResult
 }>()
 const custom = ref(false)
 const seconds = ref(15)
 const job = computed(() => refreshTasks.current(props.result.id))
-const reason = computed(() => {
+const manual = shallowRef<AbortController>()
+const unavailable = computed(() => {
   const { session, result } = props
   const source = result.refresh
   if (!props.active || session.closing || session.expired) return '结果页已隐藏'
-  if (props.tab.mode === 'independent' ? props.tab.transaction : session.transaction) return '事务期间不定时刷新'
-  if (result.pages[result.page]?.number !== 1) return '请回到第一页后启动'
   const context = props.tab.context ?? session.connection
   if (!source || source.sessionId !== session.connection.sessionId ||
       source.catalog !== context.catalog || source.schema !== context.schema)
     return '连接或范围已改变，请重新查询'
   return ''
 })
+const reason = computed(() => {
+  if (unavailable.value) return unavailable.value
+  if (props.tab.mode === 'independent' ? props.tab.transaction : props.session.transaction) return '事务期间不定时刷新'
+  return props.result.pages[props.result.page]?.number === 1 ? '' : '请回到第一页后启动'
+})
+const refreshing = computed(() => !!manual.value || job.value?.state === 'running')
+const disabled = computed(() => !!unavailable.value || refreshing.value || props.busy || props.editing)
+async function refreshNow() {
+  if (disabled.value) return
+  const scheduled = job.value
+  if (scheduled && scheduled.state !== 'failed') {
+    // Reuse the pending timer so its next tick cannot race a manual reload.
+    await refreshTasks.runNow(scheduled)
+    if (job.value?.state === 'failed' && job.value === scheduled) props.tab.notice = scheduled.detail
+    return
+  }
+  const controller = new AbortController()
+  manual.value = controller
+  try {
+    await props.refresh(props.result, controller.signal, () => props.editing, 'manual')
+  } catch (error) {
+    if (!controller.signal.aborted && !props.cancelled) props.tab.notice = errorText(error)
+  } finally {
+    manual.value = undefined
+  }
+}
 function stop(why?: string) {
   if (job.value) refreshTasks.stop(job.value, why)
   custom.value = false
@@ -52,6 +78,7 @@ function start(interval: number) {
   custom.value = false
 }
 watch(reason, value => { if (value) stop(value) }, { flush: 'sync' })
+watch(unavailable, value => { if (value) manual.value?.abort() }, { flush: 'sync' })
 watch(() => props.cancelled, flag => { if (flag && job.value?.state === 'running') stop() })
 function hidden() { if (document.hidden) stop('窗口已隐藏') }
 const off: (() => void)[] = []
@@ -61,6 +88,7 @@ onMounted(() => {
     off.push(Events.On(name, () => stop('窗口已隐藏')))
 })
 onBeforeUnmount(() => {
+  manual.value?.abort()
   document.removeEventListener('visibilitychange', hidden)
   off.forEach(remove => remove())
   stop('已切换或关闭结果')
@@ -68,6 +96,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <button class="db-btn" aria-label="立即刷新" :aria-busy="refreshing" :disabled="disabled"
+    :title="unavailable || (editing ? '请先完成编辑' : '重新执行当前结果的原查询并返回第一页')" @click="refreshNow">
+    <RefreshCw :size="14" :class="{ 'db-spin': refreshing }" />立即刷新
+  </button>
   <el-dropdown trigger="click" :disabled="!!reason">
     <button class="db-btn" :class="{ picked: job, failed: job?.state === 'failed' }" :disabled="!!reason"
       aria-label="定时刷新" :title="reason || job?.detail || '定时重新执行当前结果的查询，切换页面后自动停止'">

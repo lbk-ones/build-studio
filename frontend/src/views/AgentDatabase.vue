@@ -236,7 +236,6 @@ onBeforeUnmount(() => {
         <Database :size="17" />{{ local ? '本地数据库' : 'Agent 数据库' }}<span v-if="sessions.length">{{ sessions.length }}</span>
       </button>
       <SessionTabs v-model="current" :active="active" :sessions="sessions" :agent-name="agentName" @disconnect="disconnect" />
-      <ClientSignature v-if="expanded" class="db-signature" />
       <RefreshTasks v-if="active" />
       <button class="db-btn new-profile" @click="edit()"><Plus :size="15" />新建连接</button>
       <button class="db-btn" :title="expanded ? '退出全屏 (Esc)' : '全屏 (F11)'" :aria-label="expanded ? '退出全屏' : '全屏'" @click="expanded = !expanded">
@@ -322,7 +321,10 @@ onBeforeUnmount(() => {
     </section>
     <SessionPanel v-for="item in sessions" :key="item.profile.id" v-show="current === item.profile.id"
       :active="active && current === item.profile.id" :agent="agentName(item.profile.agentId)" :session="item"
-      @disconnect="disconnect(item)" @reconnect="open(item.profile, true)" />
+      @disconnect="disconnect(item)" @reconnect="open(item.profile, true)">
+      <template #signature><ClientSignature v-if="expanded && current === item.profile.id" /></template>
+    </SessionPanel>
+    <ClientSignature v-if="expanded && !current" class="db-home-signature" />
 
     <ConnectionDialog v-if="dialog && active" :profile="editing" :agent-id="local ? localDatabaseID : selectedAgent || requested" @close="dialog = false" @saved="saved" />
     <ScriptLibrary v-if="library && active" :profile="library" @close="library = undefined" />

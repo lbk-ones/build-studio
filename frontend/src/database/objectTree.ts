@@ -1,5 +1,5 @@
 import type { Request, Response } from './api'
-import { namespacePath, virtualGroup, type CatalogObject, type Namespace, type Scope } from './metadata.ts'
+import { namespacePath, scopeKey, virtualGroup, type CatalogObject, type Namespace, type Scope } from './metadata.ts'
 import { objectFolders } from './objectFolders.ts'
 import { browserLevels } from './scopeSelection.ts'
 
@@ -8,11 +8,21 @@ export function createFolders(engine: string, info: Response, owner?: Scope) {
   // of view. In a multi-catalog tree fetch relations only on demand.
   const multi = info.metadata?.namespaces?.some(level => level.kind === 'CATALOG' && level.selectable)
   return objectFolders(engine, info.metadata).filter(folder => owner ? !folder.global : folder.global).map(folder => ({
-    ...folder, owner, open: !multi && folder.kind === 'TABLE', loading: false, loaded: false, problem: '',
+    ...folder, ...virtualGroup(owner ? scopeKey(owner) : 'server', folder.kind),
+    owner, open: !multi && folder.kind === 'TABLE', loading: false, loaded: false, problem: '',
     entries: [] as CatalogObject[], offset: 0, end: 0, previous: [] as number[], more: false, exact: '', requestId: 0,
   }))
 }
 export type FolderState = ReturnType<typeof createFolders>[number]
+
+// These shortcuts do not advertise a new object type to a JDBC worker.
+export const dorisInspections = [
+  { label: 'FE 节点', sql: 'SHOW FRONTENDS' },
+  { label: 'BE 节点', sql: 'SHOW BACKENDS' },
+  { label: '连接与会话', sql: 'SHOW FULL PROCESSLIST' },
+  { label: '运行中查询', sql: 'SHOW PROC "/current_queries"' },
+  { label: '库表统计', sql: 'SHOW PROC "/statistic"' },
+] as const
 
 export type Branch = {
   id: string
@@ -21,6 +31,7 @@ export type Branch = {
   children: Branch[]
   folders: FolderState[]
   owner?: Scope
+  serverTools?: boolean
   picker?: { parent: Scope, names: string[], field: keyof Scope }
   childPicker?: { field: keyof Scope, index: number }
 }
@@ -34,7 +45,7 @@ export function scopePath(levels: Namespace[], owner: Scope) {
 // Namespace nodes are shared by all their selected descendants. Display
 // groups do not participate in object identities or change request scopes.
 export function objectTree(levels: Namespace[], scopes: Scope[], catalogs: string[], defaults: Scope,
-  folders: FolderState[]) {
+  folders: FolderState[], serverTools = false) {
   const branch = (id: string, kind: string, name: string): Branch => ({ id, kind, name, children: [], folders: [] })
   const root = branch('root', '', '')
   const nodes = new Map<string, Branch>()
@@ -48,11 +59,12 @@ export function objectTree(levels: Namespace[], scopes: Scope[], catalogs: strin
     return item
   }
   const { parent: catalog, primaryIndex: primary, catalogField: field } = browserLevels(levels)
-  const byOwner = new Map<Scope | undefined, FolderState[]>()
+  const byOwner = new Map<string, FolderState[]>()
   for (const folder of folders) {
-    const items = byOwner.get(folder.owner)
+    const key = folder.owner ? scopeKey(folder.owner) : 'server'
+    const items = byOwner.get(key)
     if (items) items.push(folder)
-    else byOwner.set(folder.owner, [folder])
+    else byOwner.set(key, [folder])
   }
   const databases = new Map<Branch, Scope[]>()
   function append(owner: Scope, picker?: Branch['picker']) {
@@ -68,7 +80,7 @@ export function objectTree(levels: Namespace[], scopes: Scope[], catalogs: strin
         database = current
       }
     }
-    current.folders = (byOwner.get(owner) ?? []).filter(folder => folder.relation)
+    current.folders = (byOwner.get(scopeKey(owner)) ?? []).filter(folder => folder.relation)
     const parent = database ?? current
     const owners = databases.get(parent)
     if (owners) owners.push(owner)
@@ -93,9 +105,9 @@ export function objectTree(levels: Namespace[], scopes: Scope[], catalogs: strin
   } else for (const owner of scopes) append(owner)
 
   for (const [parent, owners] of databases) {
-    const databaseFolders = (byOwner.get(owners[0]) ?? []).filter(f => f.databaseScoped)
+    const databaseFolders = (byOwner.get(scopeKey(owners[0])) ?? []).filter(f => f.databaseScoped)
     const locals = owners.map(owner => ({
-      owner, items: (byOwner.get(owner) ?? []).filter(f => !f.relation && !f.databaseScoped),
+      owner, items: (byOwner.get(scopeKey(owner)) ?? []).filter(f => !f.relation && !f.databaseScoped),
     })).filter(row => row.items.length)
     if (!databaseFolders.length && !locals.length) continue
     const group = child(parent, virtualGroup(parent.id, 'database').id, 'GROUP', 'Database Objects')
@@ -110,8 +122,12 @@ export function objectTree(levels: Namespace[], scopes: Scope[], catalogs: strin
       local.folders.push(...items)
     }
   }
-  const serverFolders = byOwner.get(undefined)
-  if (serverFolders?.length) child(root, virtualGroup(root.id, 'server').id, 'GROUP', 'Server Objects').folders = serverFolders
+  const serverFolders = byOwner.get('server')
+  if (serverFolders?.length || serverTools) {
+    const server = child(root, virtualGroup(root.id, 'server').id, 'GROUP', 'Server Objects')
+    server.folders = serverFolders ?? []
+    server.serverTools = serverTools
+  }
   return { root, nodes }
 }
 

@@ -20,7 +20,7 @@ import { isView, type TableAction } from './tableActions'
 import ConnectionManager from './ConnectionManager.vue'
 import TransactionButtons from './TransactionButtons.vue'
 import { type ConnectionMode, closeTargets, completeColumns, type CloseMode, hasDraft, objectRequest, sessionScope, useWorkspace, type Session, type Tab } from './workspace'
-import type { RunMode, Statement } from './sqlScript'
+import { splitSQL, type RunMode, type Statement } from './sqlScript'
 import { resolveTable } from './sqlCompletion'
 import { templatesFor, type SQLTemplate } from './sqlTemplates'
 import { alt, shortcutTitle } from './sqlShortcuts'
@@ -42,6 +42,8 @@ import ClauseInput from './ClauseInput.vue'
 const TableTools = defineAsyncComponent(() => import('./TableTools.vue'))
 const MockDialog = defineAsyncComponent(() => import('./MockDialog.vue'))
 const ConnectionProperties = defineAsyncComponent(() => import('./ConnectionProperties.vue'))
+const RedisMonitor = defineAsyncComponent(() => import('./RedisMonitor.vue'))
+const monitoring = ref(false)
 const Notebook = defineAsyncComponent(() => import('./Notebook.vue'))
 const props = defineProps<{ session: Session, active: boolean, agent: string }>()
 const databaseActive = computed(() => props.active && !props.session.expired && !props.session.closing)
@@ -65,6 +67,12 @@ function previewNative(command: string, name: string) {
   if (statement.write) return
   createQuery(command, name)
   run('statement', [statement])
+}
+function inspectServer(sql: string, label: string) {
+  if (engine.value !== 'doris' || busy.value || gridBusy.value || !databaseActive.value) return
+  const statements = splitSQL(sql, 'doris')
+  createQuery(sql, label)
+  if (statements.length === 1 && !statements[0].write && statements[0].verb === 'SHOW') run('statement', statements)
 }
 const templates = computed(() => templatesFor(engine.value, props.session.connection.version, props.session.connection.catalog))
 const sqlEditor = ref<InstanceType<typeof SqlEditor>>()
@@ -141,7 +149,8 @@ const closeModes: Record<CloseMode, string> = {
 const saveError = ref('')
 const searchSide = ref(true)
 const sidebar = ref(245)
-const split = ref(47)
+const defaultEditorPercent = 75
+const split = ref(defaultEditorPercent)
 const collapse = computed(() => !!tab.value?.resultsCollapsed)
 const fullscreen = ref(false)
 const objects = shallowRef<DBObject[]>([])
@@ -158,7 +167,7 @@ const differentScope = computed(() => first.value && !!tab.value?.origin && tab.
 const mainRows = computed(() => {
   if (!first.value || fullscreen.value) return 'minmax(0,1fr)'
   if (collapse.value) return 'minmax(0,1fr) 34px'
-  return `clamp(88px, ${split.value}%, calc(100% - 112px)) 4px minmax(0,1fr)`
+  return `clamp(88px, calc((100% - 4px) * ${split.value / 100}), calc(100% - 112px)) 4px minmax(0,1fr)`
 })
 function focus() { void nextTick(() => { if (props.active) sqlEditor.value?.focus() }) }
 async function openPreview(table?: DBObject) {
@@ -271,9 +280,9 @@ async function persist(item: Tab, name: string, previous?: Script) {
     if (renameTarget.value) selectScriptName()
   }
 }
-function insert(name: string) {
+function insert(name: string, relation?: DBObject) {
   if (gridBusy.value) return
-  const text = native.value ? name : quote(engine.value, name)
+  const text = native.value ? name : relation ? qualified(engine.value, relation) : quote(engine.value, name)
   if (!editor.value) return createQuery(text)
   current.value = editor.value.id
   fullscreen.value = false
@@ -313,7 +322,8 @@ function tableAction(kind: TableAction, table = tableTarget.value, selected: str
   if (!table || (kind === 'dropView' ? !isView(table) : !baseTable(table)) || !databaseActive.value || busy.value || (kind !== 'view' && readOnly.value)) return
   tableTool.value = { kind, table: { ...table }, selected }
 }
-watch(() => props.session.connection.sessionId, () => {
+watch(() => props.session.connection, () => {
+  monitoring.value = false
   contextMenu.value = undefined
   tableTool.value = undefined
 })
@@ -465,6 +475,7 @@ function refresh(allFields = false) {
   if (result.value?.sql) createQuery(result.value.sql)
 }
 async function showStructure(path?: string[], source: { catalog: string, schema: string } = contextFor(tab.value), action: 'result' | 'locate' = 'result') {
+  const connection = props.session.connection
   const origin = tab.value
   const entry = result.value
   const fromResult = action === 'result' ? { fullscreen: fullscreen.value } : undefined
@@ -473,13 +484,13 @@ async function showStructure(path?: string[], source: { catalog: string, schema:
     const table = origin.table ?? (path && await resolveTable(engine.value, {
       tables: () => objects.value, connection: () => source, lookup: browser.value?.lookup,
     }, path))
-    if (!table || tab.value !== origin || !databaseActive.value) return
+    if (!table || tab.value !== origin || connection !== props.session.connection || !databaseActive.value) return
     if (result.value !== entry) return
     if (action !== 'locate') return await openObject(table, 'columns', fromResult)
     searchSide.value = true
     await nextTick()
-    await browser.value?.locate(table)
-  } catch (reason) { if (tab.value === origin) issue.value = errorText(reason) }
+    if (connection === props.session.connection) await browser.value?.locate(table)
+  } catch (reason) { if (tab.value === origin && connection === props.session.connection) issue.value = errorText(reason) }
 }
 function locateResult(path?: string[]) {
   locating.value = undefined
@@ -632,6 +643,7 @@ watch(databaseActive, active => {
         :visible="searchSide && databaseActive" :load-description="loadDescription" :description-for="descriptionFor" :create-native="createNative"
         :can-locate="!!tab?.table || !!result?.references?.length" @locate="locateResult()" @preview="openPreview"
         @refresh="resetMetadata" @update="items => objects = items" @open="openObject" @query="createQuery" @command="previewNative" @insert="insert" @error="issue = $event"
+        @monitor="monitoring = true" @inspect-server="inspectServer"
         @table-menu="showMenu" @connection-menu="showMenu($event, null)" @mock="startMock" @refresh-folder="invalidateFolder" />
       <ResizeHandle v-if="searchSide" v-model="sidebar" :min="210" :max="490" :reset="245" />
       <section class="workbench">
@@ -762,7 +774,7 @@ watch(databaseActive, active => {
             :disabled="gridBusy" :loading="saving || choosingScript" :close-disabled="closeBlocked"
             @select="select" @load="loadScript" @forget="removeRecord" @forget-all="removeClosed" @close="askClose" @dismiss="hiddenScripts.add($event)"
             @library="library = true" />
-          <ResizeHandle v-if="query && !collapse" horizontal v-model="split" :min="18" :max="80" :reset="47" />
+          <ResizeHandle v-if="query && !collapse" horizontal v-model="split" :min="18" :max="80" :reset="defaultEditorPercent" />
           <div v-if="!tab" class="query-empty">
             <FileCode2 :size="32" :stroke-width="1.4" />
             <h3>暂无打开的标签</h3>
@@ -811,11 +823,15 @@ watch(databaseActive, active => {
       <span v-if="analytical.has(engine)" title="此引擎无法保证事务回滚，批量写入可能部分生效">不支持事务</span>
       <span v-else :class="{ manual: inTransaction }"><BadgeCheck :size="12" />{{ transactionLost ? '连接已失效' : inTransaction ? (independent ? '独立事务中' : '共享事务中') : '自动提交' }}</span>
       <button class="db-btn" :disabled="!!session.busy" @click="emit('disconnect')"><Unplug :size="12" />断开</button>
+      <slot name="signature" />
     </footer>
 
     <Teleport to="body">
       <div v-if="contextMenu && active" ref="menu" class="work-menu" role="menu" :aria-label="tableTarget ? '表操作' : tabTarget ? '标签操作' : '连接操作'"
         @keydown.esc.stop.prevent="contextMenu = undefined" @contextmenu.prevent>
+        <button v-if="!tabTarget" role="menuitem" :disabled="navigationBlocked" @click="contextMenu = undefined; createQuery()">
+          <Plus :size="14" />新建查询
+        </button>
         <button v-if="!contextMenu.item" role="menuitem" @click="contextMenu = undefined; properties = true">
           <Settings2 :size="14" />查看连接属性
         </button>
@@ -855,6 +871,8 @@ watch(databaseActive, active => {
       </div>
     </Teleport>
     <ConnectionProperties v-if="properties && active" :session="session" :agent="agent" @close="properties = false" />
+    <RedisMonitor v-if="monitoring && databaseActive && engine === 'redis'" :key="session.connection.sessionId"
+      :name="profile.name" :mode="profile.options?.redisMode" :request="metadata" :busy="metadataBlocked" @close="monitoring = false" />
     <SortChoice v-if="sortChoice && active" :names="sortChoice.fields" @cancel="sortChoice = undefined" @apply="applySort" />
     <ResultTablePicker v-if="locating && active" :paths="locating" @select="locateResult" @close="locating = undefined" />
     <TableTools v-if="tableTool && databaseActive" v-bind="tableTool" :engine="engine" :session="session"

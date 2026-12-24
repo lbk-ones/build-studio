@@ -3,6 +3,11 @@ import { referencedTable } from './dialect.ts'
 import { metadataTemplate } from './engineTemplate.ts'
 
 export type Scope = Pick<DBObject, 'catalog' | 'schema'>
+// Transport fields are opaque. In particular a Doris catalog travels in
+// schema, and a dot, slash or quote can be part of either identifier.
+export function scopeKey(scope: Scope) {
+  return JSON.stringify([scope.catalog || '', scope.schema || ''])
+}
 // Only JDBC-selectable levels need a physical binding. An adapter may
 // contribute any number of fixed ancestors, e.g. a container or a service.
 export type Namespace = { kind: string, field?: keyof Scope, selectable?: boolean, name?: string }
@@ -34,7 +39,7 @@ export function capabilities(engine: string, metadata?: DBMetadata | null, datab
   const kinds = metadata ? metadata.kinds ?? [] :
     template.kinds.filter(kind => !template.globals?.[kind] || kind === 'FUNCTION')
   const globals = metadata?.globals ?? template.globals
-  const globalCategory = (kind: string) => {
+  const globalCategory = (kind: string): 'server' | 'storage' | undefined => {
     const value = globals?.[kind]
     if (value === 'server' || value === 'storage') return value
   }
@@ -99,8 +104,27 @@ export function catalogObject(levels: Namespace[], object: DBObject, global?: 's
     const name = levelName(level, object)
     if (name) path.push([level.kind, name])
   }
+  // A driver can return additional physical qualifiers even when it has
+  // no picker for them. Keep them in the identity, never in a UI label.
+  for (const field of ['catalog', 'schema'] as const) {
+    if (object[field] && !levels.some(level => level.field === field))
+      path.push([field.toUpperCase(), object[field]])
+  }
   if (object.ownerTable) path.push(['RELATION', object.ownerTable])
   return entity(path, object, object.ownerTable ? 'member' : 'object')
+}
+
+// Bind missing JDBC qualifiers at the boundary, before caching or generating
+// SQL. Never substitute a default from a different catalog or a virtual group.
+export function scopedObject(levels: Namespace[], item: DBObject, owner?: Scope) {
+  if (!owner) return item
+  let result = item
+  for (const { field } of levels) {
+    if (!field) continue
+    if (item[field] && owner[field] && item[field] !== owner[field]) break
+    if (!item[field] && owner[field]) result = { ...result, [field]: owner[field] }
+  }
+  return result
 }
 
 export function virtualGroup(owner: string, kind: string): Identity {

@@ -19,6 +19,7 @@ const model = reactive<Profile>(props.profile ? { ...props.profile } : {
   database: '', user: '', group: '', port: 3306, ssl: false, readOnly: false, hasPassword: false, color: colors[0],
 })
 const password = ref('')
+const sentinelPassword = ref('')
 const clearPassword = ref(false)
 const search = ref('')
 const agents = shallowRef<AgentNode[]>([])
@@ -38,6 +39,18 @@ const policy = computed(() => selected.value?.capabilities.database)
 const generic = computed(() => model.engine === 'generic')
 const template = computed(() => connectionTemplate(driver.value?.engine ?? profileEngine(model), driver.value))
 const native = computed(() => template.value.protocol === 'builtin')
+const redisMode = computed(() => template.value.id === 'redis' ? model.options?.redisMode || 'standalone' : '')
+const sentinelAuth = computed(() => redisMode.value === 'sentinel' && model.options?.sentinelAuth === 'true')
+function setRedisMode(mode: string) {
+  if (mode === redisMode.value) return
+  if (model.port === (redisMode.value === 'sentinel' ? 26379 : 6379)) model.port = mode === 'sentinel' ? 26379 : 6379
+  model.options = mode === 'standalone' ? undefined : { redisMode: mode }
+  if (mode === 'cluster') model.database = '0'
+}
+function setSentinelAuth(enabled: boolean) {
+  changeOption('sentinelAuth', enabled ? 'true' : undefined)
+  if (!enabled) changeOption('sentinelUser')
+}
 const isFile = computed(() => !!template.value.file)
 const pool = reactive(poolValues(model.pool))
 const optionsPool = computed(() => poolOverrides(pool, isFile.value || native.value))
@@ -78,6 +91,12 @@ const optionNames = computed(() => driver.value?.optionNames ?? [])
 const selectedOptions = computed(() => Object.keys(model.options ?? {}))
 const unusedOptions = computed(() => optionNames.value.filter(name => !selectedOptions.value.includes(name)))
 const optionIssue = computed(() => {
+  if (redisMode.value) {
+    if (redisMode.value === 'sentinel' && !model.options?.redisMaster?.trim()) return '请填写 Sentinel 监控的主节点名称'
+    if (sentinelAuth.value && !sentinelPassword.value && (!model.hasPassword || changed.value || password.value || clearPassword.value))
+      return '请填写 Sentinel 密码，或关闭 Sentinel 认证'
+    return ''
+  }
   if (!selectedOptions.value.length || !driver.value || loading.value) return ''
   if (selectedOptions.value.some(name => !optionNames.value.includes(name))) return '当前驱动或 Agent 不支持已选参数，请移除或升级后重试'
   if (selectedOptions.value.some(name => !model.options?.[name]?.trim())) return '请填写参数值或移除空参数'
@@ -219,8 +238,10 @@ onBeforeUnmount(() => {
   abort?.()
   password.value = ''
 })
-watch([model, pool, password, clearPassword], () => { problem.value = ''; success.value = '' }, { deep: true })
-watch(() => [model.agentId, model.host, model.port], () => { password.value = '' })
+watch([model, pool, password, sentinelPassword, clearPassword], () => { problem.value = ''; success.value = '' }, { deep: true })
+watch(sentinelAuth, enabled => { if (!enabled) sentinelPassword.value = '' })
+watch([() => model.agentId, () => model.host, () => model.port, redisMode, () => model.options?.redisNodes,
+  () => model.options?.redisMaster], () => { password.value = ''; sentinelPassword.value = '' })
 watch(() => model.ssl, enabled => {
   if (!enabled) { model.trustedCertificate = ''; certificateName.value = '' }
 })
@@ -258,9 +279,9 @@ async function act(action: 'save' | 'test' | 'connect') {
   problem.value = success.value = ''
   if (invalidAddress.value || optionIssue.value) { problem.value = invalidAddress.value || optionIssue.value; return }
   if ((!local.value && !selected.value) || !driver.value) { problem.value = local.value ? '请选择驱动版本' : '请选择 Agent 和驱动版本'; return }
-  if (changed.value && !password.value && !clearPassword.value) { problem.value = '连接目标发生变化，请重新输入密码或选择清除原密码'; return }
+  if (changed.value && !password.value && !sentinelPassword.value && !clearPassword.value) { problem.value = '连接目标发生变化，请重新输入密码或选择清除原密码'; return }
   const settings: Settings = { profile: { ...model, pool: optionsPool.value, name: model.name.trim() || fallbackName.value },
-    password: password.value, clearPassword: clearPassword.value }
+    password: password.value, sentinelPassword: sentinelAuth.value ? sentinelPassword.value : undefined, clearPassword: clearPassword.value }
   busy.value = action
   try {
     if (action === 'test') {
@@ -322,7 +343,9 @@ async function pickFile() {
           <p v-if="!driver && !loading && !warning && !local" class="warning">当前 Agent 尚不支持此数据库，请升级 Agent。</p>
           <p v-else-if="template.id === 'influxdb'">1.x 使用数据库名、用户名和密码。2.x 使用 Bucket、组织和 Token。</p>
           <p v-else-if="template.id === 'mongodb'">使用 MongoDB JSON 命令。默认通过 admin 认证，数据库名指定查询范围。</p>
-          <p v-else-if="template.id === 'redis'">独立 Redis 实例，数据库编号默认 0。支持带引号的命令和 JSON 字符串数组。</p>
+          <p v-else-if="redisMode">{{ redisMode === 'cluster' ? 'Cluster 仅使用数据库 0。所有主节点公布的地址都应可达。' :
+            redisMode === 'sentinel' ? '填写 Sentinel 地址及其监控的主节点名称。数据节点使用下方数据库账号。' :
+            '数据库编号默认 0。支持带引号的命令和 JSON 字符串数组。' }}</p>
           <p v-else>使用 Elasticsearch REST API，在编辑器输入请求方法、路径和 JSON。</p>
         </section>
         <section v-else class="driver">
@@ -379,16 +402,46 @@ async function pickFile() {
           </p>
           <p v-else>粘贴地址可自动填写下方连接信息。账号和密码请单独填写。</p>
         </div>
+        <el-form-item v-if="redisMode" label="连接模式">
+          <el-radio-group :model-value="redisMode" @change="value => setRedisMode(String(value))">
+            <el-radio value="standalone">单机</el-radio>
+            <el-radio value="sentinel">Sentinel 哨兵</el-radio>
+            <el-radio value="cluster">Cluster 集群</el-radio>
+          </el-radio-group>
+        </el-form-item>
         <div v-if="!isFile" class="pair port">
-          <el-form-item label="数据库主机">
+          <el-form-item :label="redisMode === 'sentinel' ? 'Sentinel 主机' : redisMode === 'cluster' ? '种子节点主机' : '数据库主机'">
             <el-input v-model="model.host" :placeholder="'从' + location + '访问的 IP 或域名'" autocomplete="off" />
           </el-form-item>
           <el-form-item label="端口">
             <el-input-number v-model="model.port" :min="1" :max="65535" :precision="0" :controls="false" />
           </el-form-item>
         </div>
+        <template v-if="redisMode === 'sentinel' || redisMode === 'cluster'">
+          <el-form-item :label="redisMode === 'sentinel' ? '其他 Sentinel 地址（可选）' : '其他种子节点（可选）'">
+            <el-input :model-value="model.options?.redisNodes" :placeholder="redisMode === 'sentinel' ? 'host2:26379, host3:26379' : 'host2:6379, host3:6379'"
+              @update:model-value="value => changeOption('redisNodes', value || undefined)" />
+          </el-form-item>
+          <p v-if="!local" class="plain">Agent 地址白名单需包含所有种子、哨兵和自动发现的数据节点。</p>
+        </template>
+        <template v-if="redisMode === 'sentinel'">
+          <el-form-item label="主节点名称（Master Name）" required>
+            <el-input :model-value="model.options?.redisMaster" placeholder="mymaster" @update:model-value="value => changeOption('redisMaster', value)" />
+          </el-form-item>
+          <el-checkbox :model-value="sentinelAuth" @change="value => setSentinelAuth(!!value)">Sentinel 需要认证</el-checkbox>
+          <div v-if="sentinelAuth" class="pair">
+            <el-form-item label="Sentinel 用户名">
+              <el-input :model-value="model.options?.sentinelUser" placeholder="可选" @update:model-value="value => changeOption('sentinelUser', value || undefined)" />
+            </el-form-item>
+            <el-form-item label="Sentinel 密码">
+              <el-input v-model="sentinelPassword" type="password" autocomplete="new-password" show-password :disabled="clearPassword"
+                :placeholder="model.hasPassword && !changed ? '两处均留空保留原密码' : '哨兵认证密码'" />
+            </el-form-item>
+          </div>
+          <p v-if="sentinelAuth && model.hasPassword" class="plain">两处密码一起保存。修改时请重新填写所需的两处密码。</p>
+        </template>
         <el-form-item v-if="template.id !== 'elasticsearch'" :label="isFile ? (local ? '本机数据库文件' : 'Agent 文件名') : template.id === 'influxdb' ? '数据库 / Bucket' : template.id === 'redis' ? '数据库编号' : template.label || '数据库'">
-          <el-input v-model="model.database" :placeholder="databasePlaceholder" clearable>
+          <el-input v-model="model.database" :disabled="redisMode === 'cluster'" :placeholder="databasePlaceholder" clearable>
             <template v-if="local && isFile" #append><el-button @click="pickFile">选择文件</el-button></template>
           </el-input>
         </el-form-item>
@@ -406,9 +459,9 @@ async function pickFile() {
         <div class="options">
           <el-checkbox :disabled="policy?.readOnly" :model-value="model.readOnly || !!policy?.readOnly" @update:model-value="value => model.readOnly = !!value">{{ policy?.readOnly ? 'Agent 强制只读' : '只读模式' }}</el-checkbox>
           <el-checkbox v-if="!isFile" v-model="model.ssl" :disabled="!canUseTLS">数据库 TLS</el-checkbox>
-          <el-checkbox v-if="model.hasPassword" v-model="clearPassword" @change="password = ''">清除原密码</el-checkbox>
+          <el-checkbox v-if="model.hasPassword" v-model="clearPassword" @change="password = ''; sentinelPassword = ''">清除原密码</el-checkbox>
         </div>
-        <p v-if="changed && !clearPassword && !password" class="warning"><LockKeyhole :size="13" />目标已变更，请重新输入密码或清除原密码。</p>
+        <p v-if="changed && !clearPassword && !password && !sentinelPassword" class="warning"><LockKeyhole :size="13" />目标已变更，请重新输入密码或清除原密码。</p>
         <p v-if="!isFile && !canUseTLS" class="plain">该驱动尚未配置可验证的数据库 TLS。<template v-if="!local">桌面与 Agent 始终使用 HTTPS。</template></p>
         <div v-if="model.ssl" class="cert-line">
           <input ref="certPicker" type="file" hidden accept=".pem,.cer,.crt" @change="certificate">
@@ -416,7 +469,7 @@ async function pickFile() {
           <span>{{ certificateName || '默认使用' + location + (native ? '系统信任库' : ' JDK 信任库') + '，可选择一张 PEM 证书' }}</span>
           <button v-if="model.trustedCertificate" :disabled="!!busy" aria-label="移除证书" @click="model.trustedCertificate = ''; certificateName = ''"><X :size="14" /></button>
         </div>
-        <section v-if="optionNames.length || selectedOptions.length" class="jdbc-options" aria-label="额外参数">
+        <section v-if="!native && (optionNames.length || selectedOptions.length)" class="jdbc-options" aria-label="额外参数">
           <div class="jdbc-option-head">
             <strong>额外参数</strong>
             <el-select v-if="unusedOptions.length" :model-value="''" size="small" filterable aria-label="添加 JDBC 参数"

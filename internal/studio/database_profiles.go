@@ -38,9 +38,10 @@ type DatabaseProfile struct {
 }
 
 type DatabaseSettings struct {
-	Profile       DatabaseProfile `json:"profile"`
-	Password      string          `json:"password"`
-	ClearPassword bool            `json:"clearPassword"`
+	Profile          DatabaseProfile `json:"profile"`
+	Password         string          `json:"password"`
+	SentinelPassword string          `json:"sentinelPassword,omitempty"`
+	ClearPassword    bool            `json:"clearPassword"`
 }
 
 func databaseBinding(node AgentNode) string {
@@ -90,7 +91,11 @@ func (v *DatabaseProfile) normalize() error {
 	} else if v.Host == "" || len(v.Host) > 255 || strings.ContainsAny(v.Host, "\r\n\x00/?#@;\\ ") || v.Port < 1 || v.Port > 65535 {
 		return errors.New("请填写可访问的数据库主机和 1 至 65535 的端口")
 	}
-	if err := dbdrivers.ValidateOptions(dbdrivers.Driver{Engine: engine}, v.Options); err != nil {
+	if engine == "redis" {
+		if _, err := dbdrivers.ParseRedisOptions(v.Database, v.Options); err != nil {
+			return err
+		}
+	} else if err := dbdrivers.ValidateOptions(dbdrivers.Driver{Engine: engine}, v.Options); err != nil {
 		return err
 	}
 	if err := v.Pool.Validate(); err != nil {
@@ -169,12 +174,31 @@ func (s *Studio) databaseSettings(tx gdb.TX, input DatabaseSettings, load bool) 
 		}
 		binding = databaseBinding(node)
 	}
+	// Sentinel authentication is opt-in. Store both passwords in the same
+	// endpoint-bound encrypted record. Legacy single secrets stay unchanged.
+	auth := v.Options["sentinelAuth"] == "true"
+	if input.SentinelPassword != "" && (!auth || input.ClearPassword || len(input.SentinelPassword) > 8192 || strings.ContainsRune(input.SentinelPassword, 0)) {
+		return v, "", "", errors.New("Sentinel 密码格式无效")
+	}
+	if auth && (password != "" || input.SentinelPassword != "") {
+		if input.SentinelPassword == "" {
+			return v, "", "", errors.New("修改认证信息时请同时填写 Sentinel 密码")
+		}
+		data, err := json.Marshal([2]string{password, input.SentinelPassword})
+		if err != nil {
+			return v, "", "", err
+		}
+		password = string(data)
+	}
 	if !input.ClearPassword && password == "" && oldSecret != "" {
 		var err error
 		password, err = s.decodeDatabaseSecret(v.passwordKey(binding), oldSecret)
 		if err != nil {
 			return v, "", "", errors.New("数据库目标、驱动、连接方式或证书已变更，或无法解密原密码。请重新输入或清除密码")
 		}
+	}
+	if auth && password == "" {
+		return v, "", "", errors.New("请填写 Sentinel 密码或关闭 Sentinel 认证")
 	}
 	v.HasPassword = password != ""
 	return v, password, binding, nil
@@ -309,9 +333,17 @@ func (s *Studio) databaseConnect(ctx context.Context, input DatabaseSettings, te
 			return err
 		}
 		profile, binding = v, b
+		var sentinelPassword string
+		if v.Options["sentinelAuth"] == "true" {
+			var pair [2]string
+			if json.Unmarshal([]byte(password), &pair) != nil || pair[1] == "" {
+				return errors.New("无法读取 Sentinel 认证信息，请重新填写")
+			}
+			password, sentinelPassword = pair[0], pair[1]
+		}
 		request = agentwire.DatabaseRequest{Operation: "open", SessionID: p.ID(), Endpoint: &agentwire.DatabaseEndpoint{
 			Engine: dbdrivers.ProfileEngine(v.Engine, v.DriverID), DriverID: v.DriverID, Host: v.Host, Port: v.Port, Database: v.Database, SSL: v.SSL,
-			User: v.User, Password: password, ReadOnly: v.ReadOnly, TrustedCertificate: v.TrustedCertificate, Options: v.Options, Pool: v.Pool,
+			User: v.User, Password: password, SentinelPassword: sentinelPassword, ReadOnly: v.ReadOnly, TrustedCertificate: v.TrustedCertificate, Options: v.Options, Pool: v.Pool,
 		}}
 		if test {
 			request.Operation = "test"

@@ -19,6 +19,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   toggle: [node: Branch]
   activate: [scope: Scope]
+  menu: [event: MouseEvent | KeyboardEvent]
   databases: [names: string[], parent: Scope]
   choose: [owner: Scope, index: number, name: string]
 }>()
@@ -38,6 +39,7 @@ const activate = () => { if (props.node.owner && !placeholder.value) emit('activ
       @click.capture="activate" @focusin="activate">
       <span v-if="placeholder" class="placeholder truncate">未选择</span>
       <button v-else class="namespace-node" :aria-label="group ? name : label + ' ' + name" :aria-expanded="open" :title="name"
+        @contextmenu.prevent="emit('menu', $event)" @keydown.shift.f10.prevent="emit('menu', $event)"
         @click="emit('toggle', node)" @keydown.left.prevent="open && emit('toggle', node)"
         @keydown.right.prevent="!open && emit('toggle', node)">
         <ChevronRight class="caret" :size="13" />
@@ -57,9 +59,9 @@ const activate = () => { if (props.node.owner && !placeholder.value) emit('activ
     </div>
     <div v-if="open && !placeholder" :class="node.kind && 'namespace-children'" role="group" :aria-label="node.kind ? name : undefined">
       <slot :node="node" />
-      <p v-if="group && !node.folders.length && !node.children.length" class="empty">当前驱动未提供此类对象</p>
+      <p v-if="group && !node.serverTools && !node.folders.length && !node.children.length" class="empty">当前驱动未提供此类对象</p>
       <NamespaceBranch v-for="child in node.children" :key="child.id" v-bind="props" :node="child"
-        @toggle="emit('toggle', $event)" @activate="emit('activate', $event)"
+        @toggle="emit('toggle', $event)" @activate="emit('activate', $event)" @menu="emit('menu', $event)"
         @databases="(names, parent) => emit('databases', names, parent)"
         @choose="(owner, index, value) => emit('choose', owner, index, value)">
         <template #default="slotProps"><slot v-bind="slotProps" /></template>

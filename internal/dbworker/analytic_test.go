@@ -38,6 +38,14 @@ func testCatalogDatabase(t *testing.T, cache string) {
 				t.Fatal(err)
 			}
 			defer s.Close()
+			if engine == "doris" {
+				for _, sql := range []string{"SHOW FRONTENDS", "SHOW BACKENDS", "SHOW FULL PROCESSLIST", `SHOW PROC "/current_queries"`, `SHOW PROC "/statistic"`} {
+					response := run(t, s, p.DBRequest{Action: "pooledRead", SQL: sql})
+					if len(response.Rows) != 1 || *response.Rows[0][0] != sql || response.Schema != parent || response.Catalog != "sales" {
+						t.Fatalf("unexpected inspection result: %+v", response)
+					}
+				}
+			}
 			levels := info.Metadata.Namespaces
 			if info.Catalog != "sales" || info.Schema != parent || len(levels) != 2 ||
 				levels[0].Field != "schema" || !levels[0].Selectable || levels[1].Field != "catalog" || !levels[1].Selectable {

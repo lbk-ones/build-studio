@@ -39,12 +39,22 @@ const server = await createServer({
 })
 after(() => server.close())
 const { useWorkspace, closeTargets, completeColumns, canAutoReconnect } = await server.ssrLoadModule('/src/database/workspace.ts')
-const { metadataSource, parserFor, irisCompletion, expandStar } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
+const { metadataSource, parserFor, irisCompletion, expandStar, resolveTable } = await server.ssrLoadModule('/src/database/sqlCompletion.ts')
 const { templatesFor } = await server.ssrLoadModule('/src/database/sqlTemplates.ts')
 const { formatSQL, compatibleFormat } = await server.ssrLoadModule('/src/database/sqlFormat.ts')
 const { exportRequest, importPolicy, inspectMapping, replaySQL } = await server.ssrLoadModule('/src/database/transfer.ts')
 const { editBlock, editRequest, fieldHint, fieldsFor, locked, paramType, validateField } = await server.ssrLoadModule('/src/database/gridEdit.ts')
 const { db, DatabaseError } = await server.ssrLoadModule('mock:api')
+
+test('two-part table references respect the current catalog even when another catalog was loaded first', async () => {
+  for (const engine of ['duckdb', 'trino', 'sqlserver']) {
+    const current = { catalog: 'db.1', schema: 'a.b', name: 'n%_."x', type: 'TABLE' }
+    const other = { ...current, catalog: 'db.2' }
+    const hints = { connection: () => current, tables: () => [other, current] }
+    assert.equal(await resolveTable(engine, hints, [current.schema, current.name]), current)
+    assert.equal(await resolveTable(engine, hints, [other.catalog, other.schema, other.name]), other)
+  }
+})
 
 test('the two title bars share one pin state and only reflect successful native changes', async () => {
   const { Window } = await server.ssrLoadModule('@wailsio/runtime')
@@ -510,6 +520,64 @@ test('refresh only repeats the selected original read, preserving other results,
   ws.session.connection.schema = 'other'
   await assert.rejects(refresh(), /范围/)
   assert.equal(requests.length, 6)
+})
+
+test('manual refresh reloads only the selected original query from later pages and preserves the page on failure', async t => {
+  const requests = []
+  let fail = false
+  const ws = open(t, async (_, req) => {
+    requests.push(req)
+    if (fail) throw new Error('reload failed')
+    if (req.action === 'fetch') return response({ rows: [['page two']], more: true, cursor: 'previous' })
+    return response({ rows: [[String(requests.length)]], cursor: requests.length === 2 ? 'previous' : 'c' + requests.length, more: true })
+  })
+  const item = ws.tab.value
+  await ws.execute(item, splitSQL('SELECT 1; SELECT 2'), 'script')
+  const [other, entry] = item.results
+  item.sql = 'DELETE FROM books'
+  await ws.flip(1)
+  assert.equal(ws.page.value.number, 2)
+  const refresh = () => ws.refreshResult(entry, new AbortController().signal, () => false, 'manual')
+  fail = true
+  await assert.rejects(refresh(), /reload failed/)
+  assert.equal(ws.page.value.number, 2)
+  assert.deepEqual(ws.page.value.response.rows, [['page two']])
+  assert.equal(entry.cursor, 'previous')
+  fail = false
+  assert.equal(await refresh(), true)
+  await ws.metadata({ action: 'tables' })
+  assert.deepEqual(requests.filter(req => req.action === 'query').map(req => req.sql), ['SELECT 1', 'SELECT 2', 'SELECT 2', 'SELECT 2'])
+  assert.deepEqual(requests.filter(req => req.action === 'release'), [{ action: 'release', cursor: 'previous' }])
+  assert.equal(ws.result.value, entry)
+  assert.equal(ws.page.value.number, 1)
+  assert.deepEqual(ws.page.value.response.rows, [['5']])
+  assert.equal(item.results[0], other)
+  assert.equal(ws.history.value.length, 2)
+  assert.equal(item.sql, 'DELETE FROM books')
+})
+
+test('manual refresh ignores late rows after a catalog change and never replays a write', async t => {
+  const pending = Promise.withResolvers()
+  const calls = []
+  const ws = open(t, async (_, req) => {
+    calls.push(req)
+    return calls.length === 3 ? pending.promise : response()
+  })
+  await ws.execute(ws.tab.value, splitSQL('UPDATE books SET id=1; SELECT 2'), 'script')
+  const refresh = () => ws.refreshResult(ws.result.value, new AbortController().signal, () => false, 'manual')
+  ws.tab.value.selected = 0
+  await assert.rejects(refresh(), /范围/)
+  assert.equal(calls.length, 2)
+  ws.tab.value.selected = 1
+  const loading = refresh()
+  await nextTick()
+  assert.equal(await refresh(), false)
+  ws.session.connection.catalog = 'other'
+  pending.resolve(response({ rows: [['obsolete']], more: true, cursor: 'obsolete' }))
+  assert.equal(await loading, false)
+  await ws.metadata({ action: 'tables' })
+  assert.deepEqual(ws.page.value.response.rows, [['1']])
+  assert.deepEqual(calls[3], { action: 'release', cursor: 'obsolete' })
 })
 
 test('automatic refresh excludes writes, sequence allocation, named locks and side effects', async t => {

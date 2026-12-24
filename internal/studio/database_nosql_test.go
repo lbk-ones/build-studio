@@ -99,8 +99,9 @@ func TestNativeDatabase(t *testing.T) {
 	if !dbdrivers.NativeEngine(cfg.Engine) || cfg.Probe != "" || cfg.ReadOnly {
 		t.Skip("requires writable native service")
 	}
+	allowed := append([]string{net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))}, cfg.AllowedHosts...)
 	s, node, _ := databaseTestAgent(t, agentruntime.DatabaseConfig{
-		Enabled: true, AllowedHosts: []string{net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))},
+		Enabled: true, AllowedHosts: allowed,
 	})
 	for _, target := range []string{agentruntime.LocalDatabaseID, node} {
 		t.Run(target, func(t *testing.T) {
@@ -123,6 +124,47 @@ func TestNativeDatabase(t *testing.T) {
 			var write, query, cleanup, kind string
 			switch cfg.Engine {
 			case "redis":
+				snapshot := call(p.DBRequest{Action: "nativeRead", SQL: "INFO", ObjectType: "REDIS MONITOR", Limit: 1000})
+				if len(snapshot.Rows) == 0 || snapshot.Columns[0].Name != "node" || cellAt(snapshot, 0, 1) == "" {
+					t.Fatal("missing Redis monitoring data")
+				}
+				t.Logf("Redis mode=%q, monitored nodes=%d", cfg.Options["redisMode"], len(snapshot.Rows))
+				if cfg.Options["redisMode"] == "cluster" {
+					if len(snapshot.Rows) < 2 || len(call(p.DBRequest{Action: "catalogs"}).Objects) != 1 {
+						t.Fatal("expected a multi-primary cluster with only DB 0")
+					}
+					if _, err := s.DatabaseRun(t.Context(), info.SessionID, p.DBRequest{Action: "nativeRead", SQL: "@1 PING"}); err == nil {
+						t.Fatal("cluster accepted DB 1")
+					}
+					for i := 0; i < 20; i++ {
+						key := fmt.Sprintf("%s:{%d}:带 空格", name, i)
+						call(p.DBRequest{Action: "query", SQL: fmt.Sprintf("SET %q value EX 90", key)})
+						defer call(p.DBRequest{Action: "query", SQL: fmt.Sprintf("DEL %q", key)})
+					}
+					keys := make(map[string]bool)
+					for offset := 0; offset < 20; offset += 5 {
+						page := call(p.DBRequest{Action: "objects", ObjectType: "KEY", Search: name + ":", Offset: offset, Limit: 5})
+						for _, key := range page.Objects {
+							keys[key.Name] = true
+						}
+					}
+					if len(keys) != 20 {
+						t.Fatalf("cross-shard SCAN returned %d keys", len(keys))
+					}
+				} else if len(call(p.DBRequest{Action: "catalogs"}).Objects) > 1 {
+					key := name + ":空 格"
+					for i := 0; i < 2; i++ {
+						call(p.DBRequest{Action: "query", SQL: fmt.Sprintf("@%d SET %q %d EX 90", i, key, i)})
+						defer call(p.DBRequest{Action: "query", SQL: fmt.Sprintf("@%d DEL %q", i, key)})
+					}
+					for i := 0; i < 2; i++ {
+						page := call(p.DBRequest{Action: "nativeRead", SQL: fmt.Sprintf("@%d GET %q", i, key)})
+						if cellAt(page, 0, 0) != strconv.Itoa(i) {
+							t.Fatal("Redis logical databases mixed")
+						}
+					}
+				}
+				name += "_hash"
 				kind = "KEY"
 				write = "HSET " + name + " a 1 b 2"
 				query = fmt.Sprintf("@%s HGETALL %q", info.Catalog, name)

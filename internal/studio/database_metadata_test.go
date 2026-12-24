@@ -1,13 +1,74 @@
 package studio
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"build-studio/internal/agentruntime"
+	"build-studio/internal/dbdrivers"
 	p "build-studio/pkg/agentprotocol"
 )
+
+// Run only on disposable instances with permission to create namespaces.
+// The same wildcard-bearing identifier must survive listing, description
+// and data access in each namespace, without falling back to the default.
+func TestDatabaseNamespaceIdentity(t *testing.T) {
+	cfg := databaseServerFixture(t, "")
+	if cfg.ReadOnly || cfg.Probe != "" || !slices.Contains([]string{"h2", "sqlite", "postgresql", "duckdb", "mysql", "mariadb"}, cfg.Engine) {
+		t.Skip("requires a disposable namespace fixture")
+	}
+	s, agent, _ := databaseTestAgent(t, agentruntime.DatabaseConfig{Enabled: true, FileAccess: true})
+	_, session := connectTestDatabase(t, s, agent, cfg)
+	d := &nativeDatabase{t, s, session, session}
+	namespace, quote := dbdrivers.Identifiers(cfg.Engine, session.Compatibility)
+	mysql := cfg.Engine == "mysql" || cfg.Engine == "mariadb"
+	quoted := func(name string) string { return quote + strings.ReplaceAll(name, quote, quote+quote) + quote }
+	name := "图_表% ." + quote + "x"
+	prefix := "bs_" + p.ID()[:8] + "_"
+	var targets []p.DBRequest
+	for i := 1; i <= 2; i++ {
+		owner := fmt.Sprintf("%s%d", prefix, i)
+		q := p.DBRequest{Catalog: session.Catalog, Schema: session.Schema, Table: name, ObjectType: "TABLE"}
+		switch {
+		case mysql:
+			d.create("CREATE DATABASE "+quoted(owner), "DROP DATABASE "+quoted(owner))
+			q.Catalog = owner
+		case cfg.Engine == "sqlite":
+			d.exec("ATTACH DATABASE ':memory:' AS " + quoted(owner))
+			q.Catalog = owner
+		default:
+			d.create("CREATE SCHEMA "+quoted(owner), "DROP SCHEMA "+quoted(owner))
+			q.Schema = owner
+		}
+		full := quoted(owner) + "." + quoted(name)
+		d.create(fmt.Sprintf("CREATE TABLE %s (col%d INTEGER)", full, i), "DROP TABLE "+full)
+		d.exec(fmt.Sprintf("INSERT INTO %s VALUES (%d)", full, i))
+		targets = append(targets, q)
+	}
+	for i, q := range targets {
+		q.Action = "tables"
+		r := d.call(session.SessionID, q)
+		if len(r.Objects) != 1 || r.Objects[0].Name != name || r.Objects[0].Catalog != q.Catalog || r.Objects[0].Schema != q.Schema {
+			t.Fatalf("wrong namespace for %s/%s: %+v", q.Catalog, q.Schema, r.Objects)
+		}
+		q.Action = "describe"
+		r = d.call(session.SessionID, q)
+		if len(r.Columns) != 1 || !strings.EqualFold(r.Columns[0].Name, fmt.Sprintf("col%d", i+1)) {
+			t.Fatalf("wrong columns: %+v", r.Columns)
+		}
+		q.Action = "browse"
+		target := quoted(fmt.Sprintf("%s%d", prefix, i+1)) + "." + quoted(name)
+		if namespace == "both" {
+			target = quoted(q.Catalog) + "." + target
+		}
+		q.SQL = "SELECT * FROM " + target
+		if got := cellAt(d.call(session.SessionID, q), 0, 0); got != fmt.Sprint(i+1) {
+			t.Fatalf("wrong value for %s/%s: %q", q.Catalog, q.Schema, got)
+		}
+	}
+}
 
 // Exercise the same discovery, filtered lists and member requests as the
 // navigator. A successful unfiltered JDBC getTables call is not sufficient.

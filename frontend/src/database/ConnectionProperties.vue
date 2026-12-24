@@ -48,7 +48,12 @@ const options = computed(() => Object.keys(profile.value.options ?? {}).join('�
           <template v-if="!file">
             <dt>数据库 TLS</dt><dd>{{ profile.ssl ? (profile.trustedCertificate ? '已开启，指定可信证书' : '已开启') : '未开启' }}</dd>
           </template>
-          <template v-if="options"><dt>附加参数名</dt><dd>{{ options }}</dd></template>
+          <template v-if="engine === 'redis'">
+            <dt>连接模式</dt><dd>{{ profile.options?.redisMode === 'cluster' ? 'Cluster 集群' : profile.options?.redisMode === 'sentinel' ? 'Sentinel 哨兵' : '单机' }}</dd>
+            <template v-if="profile.options?.redisMaster"><dt>主节点名称</dt><dd>{{ profile.options.redisMaster }}</dd></template>
+            <template v-if="profile.options?.redisNodes"><dt>其他节点</dt><dd>{{ profile.options.redisNodes }}</dd></template>
+          </template>
+          <template v-else-if="options"><dt>附加参数名</dt><dd>{{ options }}</dd></template>
         </dl>
       </section>
       <section>

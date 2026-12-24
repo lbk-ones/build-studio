@@ -403,6 +403,7 @@ export interface DatabaseProfile {
 export interface DatabaseSettings {
     "profile": DatabaseProfile;
     "password": string;
+    "sentinelPassword"?: string;
     "clearPassword": boolean;
 }
 

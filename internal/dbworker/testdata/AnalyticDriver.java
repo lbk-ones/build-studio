@@ -11,6 +11,7 @@ import javax.sql.rowset.*;
 public final class AnalyticDriver implements Driver {
     private boolean doris;
     private String parent, database = "sales";
+    private ResultSet inspection;
 
     private static <T> T proxy(Class<T> type, InvocationHandler handler) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(),new Class<?>[]{type},handler));
@@ -24,6 +25,11 @@ public final class AnalyticDriver implements Driver {
                 case "executeQuery" -> query((String)params[0]);
                 case "execute" -> {
                     String sql = (String)params[0];
+                    if (doris && Set.of("SHOW FRONTENDS","SHOW BACKENDS","SHOW FULL PROCESSLIST",
+                            "SHOW PROC \"/current_queries\"","SHOW PROC \"/statistic\"").contains(sql)) {
+                        inspection = rows("command",new String[]{sql});
+                        yield true;
+                    }
                     if (sql.equals(doris ? "SWITCH `lake``x`" : "SET CATALOG `lake``x`")) {
                         parent = "lake`x";
                         database = null;
@@ -32,6 +38,7 @@ public final class AnalyticDriver implements Driver {
                     yield false;
                 }
                 case "getUpdateCount" -> 1;
+                case "getResultSet" -> inspection;
                 case "close","setFetchSize","setQueryTimeout" -> null;
                 default -> throw new SQLFeatureNotSupportedException(op.getName());
             });
