@@ -62,6 +62,14 @@ export function AgentOperations(id: string, page: number): $CancellablePromise<s
     return $Call.ByID(3159402983, id, page);
 }
 
+/**
+ * AgentReleaseTags supplies suggestions only. The feed can include pre-releases,
+ * so it must never be used to determine the latest stable desktop or Agent build.
+ */
+export function AgentReleaseTags(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(2331599311);
+}
+
 export function AgentTerminalOpen(id: string, cols: number, rows: number, filesOnly: boolean): $CancellablePromise<studio$0.SSHConnection> {
     return $Call.ByID(3086421973, id, cols, rows, filesOnly);
 }

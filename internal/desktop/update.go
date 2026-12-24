@@ -9,51 +9,14 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/updater"
-	"github.com/wailsapp/wails/v3/pkg/updater/providers/github"
 )
 
 // Version is replaced by the linker in release builds.
 var Version = "0.1.0"
 
-const updateRepository = "lbk-ones/build-studio"
-
 type UpdateInfo struct {
 	Version string `json:"version"`
 	Notes   string `json:"notes"`
-}
-
-type verifiedGitHubProvider struct{ *github.Provider }
-
-func (p verifiedGitHubProvider) Check(ctx context.Context, request updater.CheckRequest) (*updater.Release, error) {
-	release, err := p.Provider.Check(ctx, request)
-	if err != nil || release == nil {
-		return release, err
-	}
-	if release.Verification == nil || release.Verification.DigestAlgo != "sha256" || len(release.Verification.Digest) != 32 {
-		return nil, fmt.Errorf("发布版本 %s 缺少适用安装包的 SHA-256 校验值", release.Version)
-	}
-	return release, nil
-}
-
-// releaseAsset matches the portable packages published by the release workflow.
-func releaseAsset(request updater.CheckRequest, assets []github.ReleaseAsset) int {
-	var name string
-	switch {
-	case request.Platform == "windows" && request.Arch == "amd64":
-		name = "buildstudio-windows-amd64.exe"
-	case request.Platform == "linux" && request.Arch == "amd64":
-		name = "buildstudio-linux-amd64.tar.gz"
-	case request.Platform == "darwin" && (request.Arch == "amd64" || request.Arch == "arm64"):
-		name = "buildstudio-darwin-universal.zip"
-	default:
-		return -1
-	}
-	for i, asset := range assets {
-		if asset.Name == name {
-			return i
-		}
-	}
-	return -1
 }
 
 func isReleaseBuild() bool {
@@ -65,15 +28,9 @@ func ConfigureUpdater(app *application.App) error {
 	if !isReleaseBuild() {
 		return nil
 	}
-	provider, err := github.New(github.Config{
-		Repository: updateRepository, ChecksumAsset: "SHA256SUMS", AssetMatcher: releaseAsset,
-	})
-	if err != nil {
-		return err
-	}
 	return app.Updater.Init(updater.Config{
 		CurrentVersion: Version,
-		Providers:      []updater.Provider{verifiedGitHubProvider{provider}},
+		Providers:      []updater.Provider{releaseProvider{}},
 		Window:         updater.WindowNone,
 	})
 }

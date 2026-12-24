@@ -63,6 +63,8 @@ export function columnWindow(fields: LayoutColumn[], left: number, width: number
 }
 
 export function rowWindow(count: number, top: number, height: number, size = rowHeight, overscan = 5) {
+  // A shorter refresh can arrive before the browser clamps its scroll offset.
+  if (top >= count * size) top = Math.max(0, count * size - height)
   const start = Math.max(0, Math.floor(top / size) - overscan)
   const limit = Math.min(count, Math.ceil((top + height) / size) + overscan)
   return Array.from({ length: Math.max(0, limit - start) }, (_, i) => i + start)

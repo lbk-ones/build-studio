@@ -12,7 +12,7 @@ function result(rows, fields = columns) {
   return entry
 }
 
-async function pane(t, entry, table = false) {
+async function pane(t, entry, table = false, props = {}) {
   const tab = reactive({
     selected: 0, results: [entry], order: '', kind: table ? 'table' : 'query',
     table: table ? { name: 'books', type: 'TABLE', catalog: 'app', schema: '' } : undefined,
@@ -20,6 +20,7 @@ async function pane(t, entry, table = false) {
   const session = { connection: { sessionId: 'local' }, profile: { engine: 'mysql', readOnly: true }, transaction: false }
   const copied = [], orders = [], flips = []
   globalThis.window = new EventTarget()
+  globalThis.document = new EventTarget()
   globalThis.copyGrid = value => copied.push(value)
   globalThis.ResizeObserver = class {
     constructor(callback) { this.callback = callback }
@@ -37,19 +38,21 @@ async function pane(t, entry, table = false) {
     './GridRowEditor.vue': 'export default () => null',
     './TransferDialog.vue': 'export default () => null',
     './PageSizeSelect.vue': 'export default () => null',
-    './RefreshControl.vue': 'export default () => null',
+    '@wailsio/runtime': 'export const Events = { On: () => () => {} }',
     'element-plus': 'export const ElDropdown = () => null, ElDropdownItem = ElDropdown, ElDropdownMenu = ElDropdown',
   })
   const ui = mountClient(t, () => {
     const components = getCurrentInstance().appContext.components
     components['el-button'] ??= (_, { slots, attrs }) => h('button', attrs, slots.default?.())
     components['el-input'] ??= () => null
+    components['el-input-number'] ??= () => null
     return h(Pane, {
       tab, session, busy: false, gridBusy: false, fullscreen: false, collapsed: false,
       onFlip(step) { flips.push(step); tab.results[tab.selected].page += step }, onSort(order) { orders.push(order) },
+      ...props,
     })
   })
-  t.after(() => { delete globalThis.window; delete globalThis.ResizeObserver; delete globalThis.copyGrid })
+  t.after(() => { delete globalThis.window; delete globalThis.document; delete globalThis.ResizeObserver; delete globalThis.copyGrid })
   const button = label => ui.all().find(el => el.props['aria-label'] === label)
   const click = async el => { el.props.onClick({ stopPropagation() {} }); await nextTick() }
   const toggle = async () => { await click(button('转置结果')); await nextTick() }
@@ -62,6 +65,55 @@ async function pane(t, entry, table = false) {
   await nextTick()
   return { ...ui, tab, button, click, toggle, key, copied, orders, flips, values, selected }
 }
+
+test('50-row refresh reuses untouched rows, updates visible values and keeps keyboard selection and scrolling live', async t => {
+  const rows = Array.from({ length: 50 }, (_, i) => [String(i), 'book ' + i])
+  const ui = await pane(t, result(rows))
+  await ui.key('ArrowRight')
+  const viewport = ui.find('viewport')
+  const untouched = ui.role('gridcell')[2].props.style
+  const next = rows.map(row => [...row])
+  next[0][1] = null
+  next[49][1] = 'new last value'
+  ui.tab.results[0].pages[0].response = markRaw({ columns: columns.map(c => ({ ...c })), rows: next })
+  await nextTick()
+  assert.equal(ui.find('viewport'), viewport)
+  assert.equal(ui.role('gridcell')[2].props.style, untouched)
+  assert.deepEqual(ui.selected(), ['NULL'])
+  assert.match(ui.role('gridcell')[1].props.class, /nil/)
+  await ui.key('ArrowDown', { shiftKey: true })
+  assert.deepEqual(ui.selected(), ['NULL', 'book 1'])
+  await ui.key('End', { ctrlKey: true })
+  assert.deepEqual(ui.selected(), ['new last value'])
+  await ui.key('c', { ctrlKey: true })
+  assert.equal(ui.copied.at(-1), 'new last value')
+  ui.tab.results[0].pages[0].response = markRaw({ columns, rows: [['1', 'only']] })
+  await nextTick()
+  assert.deepEqual(ui.selected(), ['only'])
+})
+
+test('table toolbar reuses the result refresh unless the connection or column metadata changed', async t => {
+  const entry = result([['1', 'one']])
+  entry.refresh = { sessionId: 'local' }
+  const calls = []
+  const ui = await pane(t, entry, true, {
+    active: true,
+    refreshResult: async (_, signal, editing, mode) => { calls.push(mode); return true },
+    onRefresh: () => calls.push('browse'),
+  })
+  ui.tab.tableSessionId = 'local'
+  ui.tab.description = { columns }
+  await nextTick()
+  await ui.click(ui.button('刷新表数据'))
+  ui.tab.description = { columns: columns.slice(0, 1) }
+  await nextTick()
+  await ui.click(ui.button('刷新表数据'))
+  ui.tab.description = { columns }
+  ui.tab.tableSessionId = 'previous'
+  await nextTick()
+  await ui.click(ui.button('刷新表数据'))
+  assert.deepEqual(calls, ['manual', 'browse', 'browse'])
+})
 
 test('transpose preserves logical records, NULLs, empty strings and complete long values through keyboard and copy', async t => {
   const long = '长文本'.repeat(800) + '末尾'

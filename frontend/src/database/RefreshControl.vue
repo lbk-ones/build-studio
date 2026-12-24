@@ -59,6 +59,7 @@ async function refreshNow() {
     manual.value = undefined
   }
 }
+defineExpose({ refreshNow })
 function stop(why?: string) {
   if (job.value) refreshTasks.stop(job.value, why)
   custom.value = false

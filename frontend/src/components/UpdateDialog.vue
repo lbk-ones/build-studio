@@ -1,8 +1,16 @@
 <script setup lang="ts">
+import { Browser } from '@wailsio/runtime'
+import { releasesPage, releaseTag } from '../releases'
+import { errorText, useStudio } from '../studio'
 import { useUpdate } from '../update'
 import Modal from './Modal.vue'
 
 const update = useUpdate()
+const store = useStudio()
+function showRelease() {
+  const tag = releaseTag(update.release?.version ?? '')
+  if (tag) void Browser.OpenURL(releasesPage + '/tag/' + tag).catch(error => store.tell(errorText(error)))
+}
 </script>
 
 <template>
@@ -15,6 +23,7 @@ const update = useUpdate()
       <summary>更新说明</summary>
       <p>{{ update.release.notes }}</p>
     </details>
+    <el-button v-else-if="update.release" type="primary" link class="release-notes" @click="showRelease">在 GitHub 查看更新说明</el-button>
     <template #footer>
       <el-button :disabled="update.busy" @click="update.dialogOpen = false">取消</el-button>
       <el-button v-if="update.stage === 'idle'" type="primary" @click="update.check()">重新检查</el-button>

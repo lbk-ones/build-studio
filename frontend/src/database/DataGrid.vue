@@ -39,7 +39,7 @@ const props = defineProps<{
   sourceSql?: string; references?: string[][]; busy: boolean; page: number; canPrevious: boolean; inTransaction: boolean
 }>()
 const emit = defineEmits<{
-  next: []; previous: []; refresh: []; sql: [text: string]; running: [active: boolean]; transaction: [active: boolean]
+  next: []; previous: []; refresh: [source?: 'toolbar']; sql: [text: string]; running: [active: boolean]; transaction: [active: boolean]
   reloadColumns: []
   sort: [clause: string]; filter: [clause: string]; pageSize: [size: number]; allFields: []; dropView: []
 }>()
@@ -294,6 +294,18 @@ function lineStyle(index: number) {
   const offset = transposed.value && pinWidth.value && !index ? pos.top : index * (transposed.value ? headerHeight : rowHeight)
   return { top: headerHeight + offset + 'px' }
 }
+// Only compare visible values and their placement. A new response allocates
+// fresh rows and columns even when only one cell has actually changed.
+function rowMemo(index: number, cells: { f: LayoutColumn }[]) {
+  // Headers (including transposed rows) have independent sort and edit controls.
+  if (index < 0 || transposed.value) return [{}]
+  const row = rows.value[index]
+  const marked = rowMarked(index)
+  const deps: unknown[] = [filter.value, pin.value, pin.value < 0 ? 0 : pos.left, layout.value.fields.length,
+    focus.value.row === index ? focus.value.col : -1, marked ? range.value.left : -1, marked ? range.value.right : -1]
+  for (const { f } of cells) deps.push(f.index, f.order, f.left, f.width, row[f.index])
+  return deps
+}
 function recordStyle(row: number) {
   const { label, width } = vertical.value
   return { left: label + row * width + 'px', width: width + 'px' }
@@ -525,7 +537,7 @@ function draft(direction?: 'ASC' | 'DESC') {
 <template>
   <section ref="surface" class="db-grid">
     <div class="tools">
-      <button v-if="table" title="刷新表数据" aria-label="刷新表数据" :disabled="busy" @click="emit('refresh')"><RefreshCw :size="14" /></button>
+      <button v-if="table" title="刷新表数据" aria-label="刷新表数据" :disabled="busy" @click="emit('refresh', 'toolbar')"><RefreshCw :size="14" /></button>
       <button v-if="projected" :disabled="busy" title="保留已应用的筛选和排序，重新查询全部字段" @click="emit('allFields')">恢复全部字段</button>
       <button v-if="!table && hidden.size && pageSort.length" @click="hidden.clear()">显示全部字段</button>
       <template v-if="!table && pending">
@@ -569,7 +581,8 @@ function draft(direction?: 'ASC' | 'DESC') {
         :aria-colcount="transposed ? result.rows.length : layout.fields.length" :aria-label="transposed ? '转置查询数据' : '查询数据'"
         aria-multiselectable="true" class="viewport" @scroll="measure(); menu = undefined" @keydown="key">
         <div class="sheet" :class="{ transposed }" :style="sheet">
-          <div v-for="line in lines" :key="line.index" role="row" :aria-rowindex="line.index >= 0 ? line.index + 1 : undefined"
+          <div v-for="line in lines" :key="line.index" v-memo="rowMemo(line.index, line.cells)"
+            role="row" :aria-rowindex="line.index >= 0 ? line.index + 1 : undefined"
             :class="line.index < 0 ? 'heads' : ['data-row', { even: line.index % 2 === 1, frozen: transposed && !line.index && pinWidth }]"
             :style="lineStyle(line.index)">
             <button v-if="line.index < 0" class="gutter corner" title="选择全部 · Ctrl+A" :style="transposed ? { width: vertical.label + 'px' } : undefined"
@@ -832,17 +845,15 @@ function draft(direction?: 'ASC' | 'DESC') {
 .grid-footer { border-bottom: 0; border-top: 1px solid var(--line); min-height: 30px; padding-block: 1px; font-size: 11px; color: #69738a; gap: 7px; white-space: nowrap; overflow-x: auto; }
 .grid-footer > :deep(.ep-dropdown) { flex: none; }
 /* Keep the column header, one data row and the scrollbar visible in short query panes. */
-@container query-results (height < 180px) {
-  .db-grid {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto minmax(76px, 1fr) auto;
-    grid-template-areas: "find find" "body body" "tools pages";
-  }
-  .find { grid-area: find; }
-  .grid-body { grid-area: body; }
-  .tools { grid-area: tools; min-height: 30px; padding-block: 1px; border: 0; border-top: 1px solid var(--line); }
-  .grid-footer { grid-area: pages; border-left: 1px solid var(--line); gap: 3px; }
+.db-grid.compact {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: auto minmax(76px, 1fr) auto;
+  grid-template-areas: "find find" "body body" "tools pages";
 }
+.compact > .find { grid-area: find; }
+.compact > .grid-body { grid-area: body; }
+.compact > .tools { grid-area: tools; min-height: 30px; padding-block: 1px; border: 0; border-top: 1px solid var(--line); }
+.compact > .grid-footer { grid-area: pages; border-left: 1px solid var(--line); gap: 3px; }
 @container (max-width: 620px) {
   .grid-footer { gap: 2px; }
   .grid-footer .light, .grid-footer .selection-count { display: none; }

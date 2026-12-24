@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock3, DatabaseZap, ListTree, LoaderCircle, LocateFixed, Maximize2, Minimize2, Table2, X } from 'lucide-vue-next'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import type { RefreshResult, Session, Tab } from './workspace'
+import { completeColumns } from './descriptionCache'
 import { baseTable, sqlEngine } from './dialect'
 import { touch } from './paging'
 import { alt, mod } from './sqlShortcuts'
@@ -47,7 +48,21 @@ const emit = defineEmits<{
   structure: [path?: string[]]
 }>()
 const strip = ref<HTMLElement>()
+const pane = ref<HTMLElement>()
+const short = ref(false)
+const compact = computed(() => props.tab.kind === 'query' && short.value)
+// A size query spanning the grid made Chromium lay out every visible cell
+// on each busy/idle transition. Only switch layouts when the pane resizes.
+let observer: ResizeObserver | undefined
+onMounted(() => {
+  const el = pane.value
+  if (!el) return
+  observer = new ResizeObserver(() => { short.value = el.clientHeight < 180 })
+  observer.observe(el)
+})
+onBeforeUnmount(() => observer?.disconnect())
 const grid = ref<InstanceType<typeof DataGrid>>()
+const refreshControl = ref<InstanceType<typeof RefreshControl>>()
 defineExpose({ focusResult: () => grid.value?.focusGrid() })
 const result = computed(() => props.tab.results[props.tab.selected])
 const page = computed(() => result.value?.pages[result.value.page])
@@ -66,6 +81,18 @@ const changedDialect = computed(() => {
   const { profile, connection } = props.session
   return data.value && sqlEngine(profile, data.value.compatibility) !== sqlEngine(profile, connection.compatibility)
 })
+function refreshTable(source?: 'toolbar') {
+  // Reuse the result's refresh job and viewport for repeated reads. After
+  // edits, reconnects or schema changes, rebuild the browse request as usual.
+  const { tab, session } = props
+  if (source === 'toolbar' && refreshControl.value && resizable.value && !grid.value?.editing &&
+      tab.tableSessionId === session.connection.sessionId && !tab.columnsError && !tab.loadingColumns &&
+      completeColumns(tab.description, data.value)) {
+    void refreshControl.value.refreshNow()
+    return
+  }
+  emit('refresh')
+}
 function activate(index: number) {
   if (props.gridBusy) return
   props.tab.selected = index
@@ -78,7 +105,7 @@ watch(() => result.value?.id, () => {
 </script>
 
 <template>
-  <section class="results" :class="{ contracted: collapsed, 'query-results': tab.kind === 'query' }">
+  <section ref="pane" class="results" :class="{ contracted: collapsed, compact }">
     <div class="result-head">
       <button v-if="editorTitle" class="db-btn back-editor" :disabled="gridBusy"
         :title="'返回编辑器「' + editorTitle + '」 (' + alt + ' + ←)'" :aria-label="'返回编辑器 ' + editorTitle"
@@ -114,7 +141,7 @@ watch(() => result.value?.id, () => {
         <Clock3 :size="12" />{{ result.duration.toLocaleString() }} ms
       </div>
       <RefreshControl v-if="refreshResult && result?.refresh && data?.columns.length && !changedDialect && !collapsed && active"
-        :key="result.id" :active="active" :result="result" :tab="tab" :session="session" :refresh="refreshResult"
+        ref="refreshControl" :key="result.id" :active="active" :result="result" :tab="tab" :session="session" :refresh="refreshResult"
         :busy="busy" :cancelled="cancelled" :editing="!!grid?.editing" />
       <button v-if="tab.kind === 'table' && baseTable(tab.table) && !session.profile.readOnly && !session.connection.readOnly"
         class="db-btn" :disabled="blocked || busy" title="批量生成模拟数据，预览后确认写入" aria-label="插入 Mock 数据" @click="emit('mock')">
@@ -142,7 +169,7 @@ watch(() => result.value?.id, () => {
       <details><summary>查看提交的 SQL</summary><pre>{{ result.sql }}</pre></details>
     </div>
     <div v-else-if="data?.columns.length && page" class="grid-host">
-      <DataGrid ref="grid" :key="result.id" :view-owner="tab.kind === 'table' ? tab : result"
+      <DataGrid ref="grid" :key="result.id" :class="{ compact }" :view-owner="tab.kind === 'table' ? tab : result"
         :result="data" :profile="session.profile" :session-id="session.connection.sessionId" :main-busy="mainBusy" :transfer-busy="!!session.busy"
         :table="tab.kind === 'table' && !changedDialect ? tab.table : undefined" :description="tab.description"
         :loading-columns="tab.loadingColumns" :columns-error="tab.columnsError"
@@ -150,7 +177,7 @@ watch(() => result.value?.id, () => {
         @reload-columns="emit('reloadColumns')"
         :source-sql="result.title === '执行计划' || changedDialect ? '' : result.sql" :busy="busy" :references="references"
         :page="page.number" :can-previous="result.page > 0" :in-transaction="tab.mode === 'independent' ? !!tab.transaction : session.transaction"
-        @refresh="emit('refresh')" @next="emit('flip', 1)" @previous="emit('flip', -1)"
+        @refresh="refreshTable" @next="emit('flip', 1)" @previous="emit('flip', -1)"
         @sql="text => emit('sql', text)" @running="active => emit('running', active)"
         @sort="clause => emit('sort', clause)" @filter="clause => emit('filter', clause)"
         :order="tab.order" :applied-order="result.appliedOrder ?? ''" :projected="!!result.appliedFields?.length"
@@ -198,11 +225,8 @@ watch(() => result.value?.id, () => {
 .timing { flex-shrink: 0; color: var(--muted); font-size: 11px; padding-right: 5px; }
 .timing span { padding-right: 8px; margin-right: 4px; border-right: 1px solid #d8dbe8; }
 .grid-host { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden; }
-.query-results { container: query-results / size; }
-@container query-results (height < 180px) {
-  .result-head { height: 28px; }
-  .grid-host { overflow-y: auto; }
-}
+.compact .result-head { height: 28px; }
+.compact .grid-host { overflow-y: auto; }
 .result-warning { white-space: pre-wrap; overflow: auto; max-height: 30%; padding: 5px 11px; color: #9c6715; background: #fff7e5; font-size: 11px; }
 .result-info { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 10px 18px; text-align: center; color: #8a93ae; overflow: auto; }
 .result-info b { font-size: 13px; color: #606984; }

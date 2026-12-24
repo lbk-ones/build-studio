@@ -2,62 +2,40 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Browser } from '@wailsio/runtime'
 import Modal from './Modal.vue'
-import { errorText } from '../studio'
+import { api, errorText } from '../studio'
+import { agentDownloadURL, releasesPage } from '../releases'
 
 const props = defineProps<{ platform?: string; arch?: string }>()
 const emit = defineEmits<{ close: [] }>()
 
-const releasesPage = 'https://github.com/lbk-ones/build-studio/releases'
-const releasesAPI = 'https://api.github.com/repos/lbk-ones/build-studio/releases?per_page=100'
 const platforms = [
   { value: 'windows', label: 'Windows' },
   { value: 'linux', label: 'Linux' },
   { value: 'darwin', label: 'macOS' },
 ]
-type Release = {
-  tag_name: string
-  published_at: string | null
-  draft: boolean
-  prerelease: boolean
-  assets: { name: string }[]
-}
 
 const platform = ref(platforms.find(item => item.value === props.platform)?.value ?? 'linux')
 const arch = ref(props.arch === 'arm64' ? 'arm64' : 'amd64')
 const version = ref('latest')
-const releases = ref<Release[]>([])
+const releases = ref<string[]>([])
 const loading = ref(false)
 const loadProblem = ref('')
 const openProblem = ref('')
-let request: AbortController | undefined
+let request: ReturnType<typeof api.AgentReleaseTags> | undefined
 
-const filename = computed(() => `buildstudio-agent-${platform.value}-${arch.value}.${platform.value === 'windows' ? 'exe' : 'tar.gz'}`)
-const selectedRelease = computed(() => version.value === 'latest'
-  ? releases.value.find(item => !item.prerelease && item.assets.some(asset => asset.name === filename.value))
-  : releases.value.find(item => item.tag_name === version.value))
-const downloadURL = computed(() => {
-  const release = selectedRelease.value
-  if (!release?.assets.some(asset => asset.name === filename.value)) return ''
-  return `${releasesPage}/download/${encodeURIComponent(release.tag_name)}/${filename.value}`
-})
+const downloadURL = computed(() => agentDownloadURL(version.value, platform.value, arch.value))
 
 async function loadReleases() {
   loading.value = true
   loadProblem.value = ''
-  const controller = new AbortController()
-  request = controller
-  const timeout = setTimeout(() => controller.abort(), 10000)
+  const pending = api.AgentReleaseTags()
+  request = pending
   try {
-    const response = await fetch(releasesAPI, { headers: { Accept: 'application/vnd.github+json' }, signal: controller.signal })
-    if (!response.ok) throw new Error(`GitHub 返回 HTTP ${response.status}`)
-    const items: Release[] = await response.json()
-    releases.value = items.filter(item => !item.draft)
-      .sort((a, b) => (b.published_at ?? '').localeCompare(a.published_at ?? ''))
-  } catch (reason) {
-    if (request === controller) loadProblem.value = controller.signal.aborted ? '获取 GitHub 发布版本超时' : errorText(reason)
+    releases.value = await pending ?? []
+  } catch {
+    if (request === pending) loadProblem.value = '未能读取近期版本，仍可下载最新版或输入版本号。'
   } finally {
-    clearTimeout(timeout)
-    if (request === controller) {
+    if (request === pending) {
       request = undefined
       loading.value = false
     }
@@ -76,7 +54,7 @@ async function openGitHub(url: string) {
 
 onMounted(loadReleases)
 onUnmounted(() => {
-  request?.abort()
+  void request?.cancel().catch(() => {})
   request = undefined
 })
 </script>
@@ -85,11 +63,11 @@ onUnmounted(() => {
   <Modal title="下载 Agent 程序" @close="emit('close')">
     <el-form label-position="top" class="form-stack" @submit.prevent="openGitHub(downloadURL)">
       <el-form-item label="版本">
-        <el-select v-model="version" aria-label="Agent 版本" filterable :loading="loading">
+        <el-select v-model="version" aria-label="Agent 版本" filterable allow-create default-first-option>
           <el-option value="latest" label="最新版（正式版）" />
-          <el-option v-for="release in releases" :key="release.tag_name" :value="release.tag_name"
-            :label="release.tag_name + (release.prerelease ? ' · 预发布' : '')" />
+          <el-option v-for="tag in releases" :key="tag" :value="tag" :label="tag" />
         </el-select>
+        <small>可输入历史版本号，如 v1.0.32。近期版本中可能包含尚未上传全部安装包的预发布版。</small>
       </el-form-item>
       <div class="form-grid">
         <el-form-item label="目标系统">
@@ -105,13 +83,13 @@ onUnmounted(() => {
         </el-form-item>
       </div>
       <div v-if="loadProblem" class="inline-error" role="alert">{{ loadProblem }} <el-button text @click="loadReleases">重试</el-button></div>
-      <small v-else-if="loading" role="status">正在读取 GitHub 发布版本…</small>
-      <small v-else-if="downloadURL" role="status">{{ selectedRelease?.tag_name }} · {{ filename }}</small>
-      <small v-else role="status">GitHub 暂未发布与所选版本、系统和架构匹配的 Agent 安装包。</small>
+      <small v-else-if="loading" role="status">正在读取近期版本…</small>
+      <small v-if="downloadURL" role="status">{{ downloadURL.split('/').at(-1) }}</small>
+      <small v-else role="alert">请输入有效版本号，如 v1.0.32。</small>
       <div v-if="openProblem" class="inline-error" role="alert">{{ openProblem }}</div>
       <div class="dialog-actions">
         <el-button @click="openGitHub(releasesPage)">查看 GitHub 发布</el-button>
-        <el-button type="primary" native-type="submit" :disabled="!downloadURL || loading">从 GitHub 下载</el-button>
+        <el-button type="primary" native-type="submit" :disabled="!downloadURL">从 GitHub 下载</el-button>
       </div>
     </el-form>
   </Modal>
